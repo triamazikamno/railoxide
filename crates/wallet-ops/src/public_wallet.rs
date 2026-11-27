@@ -67,11 +67,10 @@ pub use native_shield::{
     prepare_native_shield_max, select_native_shield_route, stealth_native_shield_contracts,
 };
 #[cfg(test)]
-pub(crate) use signer::admitted_gas_payer_signer;
-#[cfg(test)]
 use signer::vaulted_public_signer;
 pub(crate) use signer::{
-    VaultedPublicSigner, admitted_public_signer, admitted_public_signer_authorized,
+    VaultedPublicSigner, admitted_gas_payer_signer, admitted_public_signer,
+    admitted_public_signer_authorized,
 };
 pub use submission::public_action_replacement_bumped_fee;
 pub use submission::{

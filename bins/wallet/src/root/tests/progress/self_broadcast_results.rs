@@ -188,11 +188,14 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             private_broadcaster_progress_is_successful(&progress),
             expected == ResultKind::Confirmed
         );
+        let (status, _, _, warning) =
+            crate::root::private_broadcaster::gateway_self_broadcast_status(expected);
         assert_eq!(
-            crate::root::private_broadcaster::gateway_self_broadcast_status(expected).0,
+            status,
             wallet_ops::gateway::GatewayDraftStatus::Done,
             "A submitted executor remains a handed-off browser result, not a stopped action",
         );
+        assert_eq!(warning, expected == ResultKind::Submitted);
     }
 
     let mut result = test_self_broadcast_result(true);
@@ -267,15 +270,19 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             }
         );
     }
+    let sponsored_receipt = |success: bool| {
+        test_self_broadcast_result(success)
+            .tx
+            .receipt()
+            .unwrap()
+            .clone()
+    };
     for success in [false, true] {
         progress.sponsored_self_broadcast_outcome =
-            Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
-                test_self_broadcast_result(success)
-                    .tx
-                    .receipt()
-                    .unwrap()
-                    .clone(),
-            ));
+            Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
+                receipt: sponsored_receipt(success),
+                executor: None,
+            });
         assert_eq!(
             gateway_self_broadcast_result(&progress).unwrap().0,
             if success {
@@ -283,6 +290,53 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             } else {
                 ResultKind::Reverted
             }
+        );
+        assert_eq!(
+            private_broadcaster_progress_is_successful(&progress),
+            success
+        );
+    }
+
+    // A sponsored executor payload's receipt is inclusion, as for an ordinary self-broadcast.
+    for (state, expected) in [
+        (
+            wallet_ops::vault::ExecutorPayloadState::Pending,
+            ResultKind::Submitted,
+        ),
+        (
+            wallet_ops::vault::ExecutorPayloadState::Resolved,
+            ResultKind::Confirmed,
+        ),
+    ] {
+        let outcome = SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
+            receipt: sponsored_receipt(true),
+            executor: Some(state),
+        };
+        finish_private_self_broadcast_progress_result(
+            &mut progress,
+            TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+            true,
+            outcome.execution_status(),
+        );
+        progress.sponsored_self_broadcast_outcome = Some(outcome);
+        assert_eq!(
+            gateway_self_broadcast_result(&progress).unwrap().0,
+            expected
+        );
+        assert_eq!(
+            private_broadcaster_progress_is_successful(&progress),
+            expected == ResultKind::Confirmed
+        );
+        let receipt_step = progress.steps.last().expect("receipt step");
+        assert_eq!(
+            receipt_step.message.as_deref(),
+            (expected == ResultKind::Submitted)
+                .then_some(SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE)
+        );
+        assert!(
+            progress.steps[..progress.steps.len() - 1]
+                .iter()
+                .all(|step| step.status == PublicActionStepStatus::Done)
         );
     }
 }

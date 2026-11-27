@@ -96,18 +96,14 @@ pub(super) fn self_broadcast_progress_context_rows(
             wallet_ops::SelfBroadcastTxOutcome::ExecutorReceipt { .. }
         ) {
             // The receipt tells a revert at the time. It is recorded nowhere.
-            let execution = match result.tx.execution_status() {
-                Some(true) => "confirmed",
-                Some(false) => "reverted",
-                None => "not confirmed",
-            };
-            values.push(("Execution", execution.into()));
+            values.push(execution_row(result.tx.execution_status()));
         }
     } else if let Some(output) = &progress.recipient_output {
         values.push(("Recipient receives", output.to_string()));
     }
-    if let Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt)) =
-        &progress.sponsored_self_broadcast_outcome
+    if let Some(
+        outcome @ SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { receipt, executor },
+    ) = &progress.sponsored_self_broadcast_outcome
     {
         values.extend([
             (
@@ -122,6 +118,9 @@ pub(super) fn self_broadcast_progress_context_rows(
             ("Transaction hash", receipt.tx_hash.clone()),
             ("Block", receipt.block_number.to_string()),
         ]);
+        if executor.is_some() {
+            values.push(execution_row(outcome.execution_status()));
+        }
     }
     values
         .into_iter()
@@ -131,6 +130,15 @@ pub(super) fn self_broadcast_progress_context_rows(
             suffix: None,
         })
         .collect()
+}
+
+fn execution_row(status: Option<bool>) -> (&'static str, String) {
+    let execution = match status {
+        Some(true) => "confirmed",
+        Some(false) => "reverted",
+        None => "not confirmed",
+    };
+    ("Execution", execution.into())
 }
 
 pub(super) fn render_self_broadcast_progress_context(

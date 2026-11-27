@@ -107,20 +107,12 @@ impl WalletRoot {
         if !progress.accepts_update(kind, key, generation_id) {
             return;
         }
-        ensure_private_broadcaster_progress_stage(progress, final_stage);
-        finish_private_self_broadcast_progress_steps_at_stage(
-            &mut progress.steps,
+        finish_private_self_broadcast_progress_result(
+            progress,
             final_stage,
+            result.tx.receipt().is_some(),
             result.tx.execution_status(),
         );
-        if result.tx.receipt().is_some()
-            && result.tx.execution_status().is_none()
-            && let Some(step) = progress.steps.last_mut()
-        {
-            step.message = Some(Arc::from(
-                "The execution is not confirmed yet. This operation remains available in Stealth accounts.",
-            ));
-        }
         progress
             .self_broadcast_attempts
             .clone_from(&result.attempts);
@@ -150,14 +142,13 @@ impl WalletRoot {
         if !progress.accepts_update(kind, key, generation_id) {
             return;
         }
-        progress.sponsored_self_broadcast_outcome = Some(outcome.clone());
         match outcome {
-            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt) => {
-                ensure_private_broadcaster_progress_stage(progress, final_stage);
-                finish_private_self_broadcast_progress_steps_at_stage(
-                    &mut progress.steps,
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { .. } => {
+                finish_private_self_broadcast_progress_result(
+                    progress,
                     final_stage,
-                    Some(receipt.status),
+                    true,
+                    outcome.execution_status(),
                 );
             }
             SponsoredSelfBroadcastSessionOutcome::Stopped { .. } => {
@@ -165,6 +156,7 @@ impl WalletRoot {
                 progress.stopped = true;
             }
         }
+        progress.sponsored_self_broadcast_outcome = Some(outcome);
         progress.sponsored_self_broadcast_command_tx = None;
         progress.task_abort_handle = None;
         progress.stop_available = false;

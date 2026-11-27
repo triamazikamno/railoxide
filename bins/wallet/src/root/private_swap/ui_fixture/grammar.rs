@@ -21,6 +21,7 @@ fn parse_keyword(value: &str) -> Option<Mode> {
         "unshield" => Mode::Unshield,
         "hardware-derive" => Mode::HardwareDerive,
         "broadcaster-review" => Mode::BroadcasterReview,
+        "sponsored-signers" => Mode::SponsoredSigners,
         "retry-review" => Mode::RetryReview,
         "quote-error" => Mode::QuoteError,
         "native-buy" => Mode::NativeBuy,

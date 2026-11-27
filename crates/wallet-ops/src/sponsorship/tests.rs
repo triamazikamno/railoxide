@@ -110,7 +110,9 @@ fn authorization_limit_accepts_lower_exact_economics_and_rejects_changes() {
     let wrapped_native = Address::from([4; 20]);
     let payer = Address::from([5; 20]);
     let signer = Address::from([6; 20]);
-    let relay_adapt = Address::from([7; 20]);
+    let route = SponsoredRoute::Executor {
+        delegate: Address::from([7; 20]),
+    };
     let additional_spend = U256::from(7_u8);
     let signer_native_balance_snapshot = U256::from(1_000_000_u64);
     let action_fingerprint = FixedBytes::from([7; 32]);
@@ -129,7 +131,7 @@ fn authorization_limit_accepts_lower_exact_economics_and_rejects_changes() {
         SponsoredActionKind::Send,
         wrapped_native,
         payer,
-        relay_adapt,
+        route,
         2,
         1,
         signer_native_balance_snapshot,
@@ -149,7 +151,7 @@ fn authorization_limit_accepts_lower_exact_economics_and_rejects_changes() {
         SponsoredActionKind::Send,
         wrapped_native,
         payer,
-        relay_adapt,
+        route,
         exact_payment,
         2,
         1,
@@ -177,8 +179,15 @@ fn authorization_limit_accepts_lower_exact_economics_and_rejects_changes() {
             coinbase_payer: Address::from([8; 20]),
             ..exact
         },
+        // Another delegate, or the other route.
         SponsoredAuthorization {
-            relay_adapt_contract: Address::from([8; 20]),
+            route: SponsoredRoute::Executor {
+                delegate: Address::from([8; 20]),
+            },
+            ..exact
+        },
+        SponsoredAuthorization {
+            route: SponsoredRoute::Direct,
             ..exact
         },
         SponsoredAuthorization {
@@ -254,7 +263,6 @@ fn authorization_limit_rejects_exact_economics_above_maximum() {
     let wrapped_native = Address::from([4; 20]);
     let payer = Address::from([5; 20]);
     let signer = Address::from([6; 20]);
-    let relay_adapt = Address::from([7; 20]);
     let action_fingerprint = FixedBytes::from([8; 32]);
     let max_total = sponsorship_payment(1_000_000, 2, U256::ZERO, SponsoredIncentive::Standard)
         .expect("maximum payment")
@@ -265,7 +273,7 @@ fn authorization_limit_rejects_exact_economics_above_maximum() {
         SponsoredActionKind::Unshield,
         wrapped_native,
         payer,
-        relay_adapt,
+        SponsoredRoute::Direct,
         2,
         1,
         U256::ZERO,
@@ -279,7 +287,7 @@ fn authorization_limit_rejects_exact_economics_above_maximum() {
         SponsoredActionKind::Unshield,
         wrapped_native,
         payer,
-        relay_adapt,
+        SponsoredRoute::Direct,
         maximum_payment,
         2,
         1,
@@ -376,7 +384,8 @@ fn blocked_shield_and_missing_prerequisites_are_rejected() {
         has_relays: true,
         wrapped_native_token: Some(Address::from([1; 20])),
         coinbase_payer: Some(Address::from([2; 20])),
-        relay_adapt_contract: Some(Address::from([3; 20])),
+        executor_profile: true,
+        executor_owner: true,
         payer_verified: true,
         signer_eligible: true,
         poi_spendable_wrapped_native: U256::from(10_u8),
@@ -438,10 +447,17 @@ fn blocked_shield_and_missing_prerequisites_are_rejected() {
         ),
         (
             SponsoredAdmission {
-                relay_adapt_contract: None,
+                executor_profile: false,
                 ..valid
             },
-            SponsorshipError::MissingRelayAdapt,
+            SponsorshipError::MissingExecutorProfile,
+        ),
+        (
+            SponsoredAdmission {
+                executor_owner: false,
+                ..valid
+            },
+            SponsorshipError::MissingExecutorOwner,
         ),
         (
             SponsoredAdmission {
@@ -459,5 +475,32 @@ fn blocked_shield_and_missing_prerequisites_are_rejected() {
         ),
     ] {
         assert_eq!(validate_sponsored_admission(admission), Err(expected));
+    }
+    // Admission runs before route selection, so a Ledger, Trezor or stealth signer is refused
+    // whichever route its action would take.
+    let stealth = crate::vault::PublicAccountSource::ExecutorDerived(
+        crate::vault::ExecutorPublicAccountSource {
+            chain_id: 1,
+            index: 0,
+            operation: crate::vault::ExecutorOperationId::random().unwrap(),
+        },
+    );
+    for (source, eligible) in [
+        (crate::vault::PublicAccountSource::Derived, true),
+        (crate::vault::PublicAccountSource::Imported, true),
+        (crate::vault::PublicAccountSource::HardwareDerived, false),
+        (stealth, false),
+    ] {
+        assert_eq!(
+            validate_sponsored_admission(SponsoredAdmission {
+                signer_eligible: sponsored_signer_eligible(&source),
+                ..valid
+            }),
+            if eligible {
+                Ok(())
+            } else {
+                Err(SponsorshipError::SignerIneligible)
+            }
+        );
     }
 }

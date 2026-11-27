@@ -157,8 +157,12 @@ impl SponsoredFundingEstimate {
     }
 }
 
-pub(in crate::root) const fn sponsored_self_broadcast_availability_reason(
+/// Why sponsorship is unavailable. `signer` is the selected signer's source, when one is
+/// selected.
+pub(in crate::root) fn sponsored_self_broadcast_availability_reason(
     chain: Option<&wallet_ops::settings::EffectiveChainConfig>,
+    has_executor_owner: bool,
+    signer: Option<&PublicAccountSource>,
 ) -> Option<&'static str> {
     let Some(chain) = chain else {
         return Some("Selected chain settings are unavailable.");
@@ -178,10 +182,73 @@ pub(in crate::root) const fn sponsored_self_broadcast_availability_reason(
     if private.coinbase_payer.is_none() {
         return Some("This chain has no configured reviewed coinbase payer.");
     }
-    if private.deployment.relay_adapt_contract.is_none() {
-        return Some("This chain has no legacy RelayAdapt contract.");
+    if let Some(reason) = sponsored_executor_route_reason(chain, has_executor_owner) {
+        return Some(reason);
+    }
+    if signer.is_some_and(|source| !wallet_ops::sponsored_signer_eligible(source)) {
+        return Some(
+            "Ledger, Trezor and stealth accounts can't sign sponsored transactions. Select a seed-derived or imported account.",
+        );
     }
     None
+}
+
+/// Why the executor route that sponsorship settles through is unavailable.
+fn sponsored_executor_route_reason(
+    chain: &wallet_ops::settings::EffectiveChainConfig,
+    has_executor_owner: bool,
+) -> Option<&'static str> {
+    if chain.accepted_executor_profile().is_none() {
+        return Some(
+            "Sponsored self-broadcast needs the accepted RelayAdapt7702 contract on this network.",
+        );
+    }
+    if !has_executor_owner {
+        return Some(
+            "Sponsored self-broadcast needs this wallet's stealth account, which this session doesn't have.",
+        );
+    }
+    None
+}
+
+/// Shown under the signer picker when sponsorship hides accounts from it.
+pub(in crate::root) const SPONSORED_SIGNER_HIDDEN_NOTE: &str =
+    "Ledger, Trezor and stealth accounts can't sign sponsored transactions.";
+
+/// A reviewed sponsorship limit, with the executor operation its approval reserves on the
+/// executor route.
+#[derive(Clone, Copy)]
+pub(in crate::root) struct SponsoredApproval {
+    pub(in crate::root) limit: SponsoredAuthorizationLimit,
+    pub(in crate::root) executor_operation: Option<wallet_ops::vault::ExecutorOperationId>,
+}
+
+impl SponsoredApproval {
+    /// Binds a fresh operation when `limit` takes the executor route, so a hardware wallet's
+    /// approval and the reservation name the same one.
+    pub(in crate::root) fn new(
+        limit: SponsoredAuthorizationLimit,
+    ) -> Result<Self, wallet_ops::vault::ExecutorStoreError> {
+        let executor_operation = matches!(limit.route, wallet_ops::SponsoredRoute::Executor { .. })
+            .then(wallet_ops::vault::ExecutorOperationId::random)
+            .transpose()?;
+        Ok(Self {
+            limit,
+            executor_operation,
+        })
+    }
+}
+
+/// The signer choices for `funding`: sponsorship leaves out accounts that can't sign sponsored
+/// transactions.
+pub(in crate::root) fn self_broadcast_gas_payer_accounts_for_funding(
+    mut accounts: Vec<PublicAccountMetadata>,
+    funding: SelfBroadcastFundingMode,
+) -> Vec<PublicAccountMetadata> {
+    if funding == SelfBroadcastFundingMode::PrivateSponsorship {
+        accounts.retain(|account| wallet_ops::sponsored_signer_eligible(&account.source));
+    }
+    accounts
 }
 
 pub(in crate::root) fn sponsored_funding_choice_visible(
@@ -439,18 +506,20 @@ pub(in crate::root) fn self_broadcast_gas_payer_random_candidate(
             != SelfBroadcastNativeBalanceState::Zero
 }
 
+/// Keeps a still-active selection that `offered` leaves out; only a gone one defaults from it.
 pub(in crate::root) fn normalized_self_broadcast_gas_payer_uuid(
     selected_uuid: Option<&Arc<str>>,
-    accounts: &[PublicAccountMetadata],
+    active: &[PublicAccountMetadata],
+    offered: &[PublicAccountMetadata],
 ) -> Option<Arc<str>> {
     selected_uuid
         .filter(|uuid| {
-            accounts
+            active
                 .iter()
                 .any(|account| account.public_account_uuid.as_str() == uuid.as_ref())
         })
         .cloned()
-        .or_else(|| default_self_broadcast_gas_payer_uuid(accounts))
+        .or_else(|| default_self_broadcast_gas_payer_uuid(offered))
 }
 
 pub(in crate::root) fn self_broadcast_gas_payer_select_items(

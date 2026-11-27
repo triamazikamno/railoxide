@@ -5,7 +5,7 @@ impl WalletRoot {
         &mut self,
         key: UnshieldAssetKey,
         spend_authorization: DesktopPrivateSpendAuthorization,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        sponsored: Option<&SponsoredApproval>,
         fee_review: Option<&PrivateFeeReview>,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -14,7 +14,7 @@ impl WalletRoot {
             key,
             spend_authorization,
             None,
-            authorization_limit,
+            sponsored,
             fee_review,
             window,
             cx,
@@ -26,7 +26,7 @@ impl WalletRoot {
         key: UnshieldAssetKey,
         spend_authorization: DesktopPrivateSpendAuthorization,
         gas_payer_password: Option<Zeroizing<String>>,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        sponsored: Option<&SponsoredApproval>,
         fee_review: Option<&PrivateFeeReview>,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -46,7 +46,9 @@ impl WalletRoot {
         let Some(mut draft) = self.unshield_spend_draft(key, cx) else {
             return;
         };
-        draft.sponsored_authorization_limit = authorization_limit;
+        draft.sponsored_authorization_limit = sponsored.map(|approval| approval.limit);
+        let sponsored_executor_operation =
+            sponsored.and_then(|approval| approval.executor_operation);
         let requires_executor = Self::unshield_requires_executor(&draft);
         if (requires_executor && draft.executor_review.is_none())
             || draft
@@ -329,6 +331,11 @@ impl WalletRoot {
                     if let Some(progress) = self.private_broadcaster_progress.as_mut() {
                         progress.sponsored_funding = true;
                         progress.sponsored_self_broadcast_command_tx = sponsored_command_tx;
+                        progress.stealth_account = sponsored_executor_operation.map(|operation| {
+                            crate::root::stealth_accounts::StealthAccountTarget::new(
+                                &session, operation,
+                            )
+                        });
                     }
                 } else {
                     self.start_private_self_broadcast_progress(
@@ -465,6 +472,8 @@ impl WalletRoot {
                         self.clear_private_broadcaster_progress_state();
                         return;
                     };
+                    let authorization_limit = sponsored_authorization_limit
+                        .expect("sponsored authorization limit was created");
                     let request = DesktopSponsoredUnshieldSelfBroadcastRequest {
                         transaction_tracking,
                         chain_id,
@@ -487,8 +496,8 @@ impl WalletRoot {
                         verify_proof: true,
                         gas_fee: self_broadcast_gas_fee,
                         incentive: sponsored_incentive,
-                        authorization_limit: sponsored_authorization_limit
-                            .expect("sponsored authorization limit was created"),
+                        authorization_limit,
+                        executor_operation: sponsored_executor_operation,
                         progress_tx: Some(progress_tx),
                         command_rx: sponsored_command_rx
                             .expect("sponsored command receiver was created"),
@@ -615,9 +624,10 @@ impl WalletRoot {
                                 UnshieldResult::Sponsored(result)
                                     if matches!(
                                         result.outcome,
-                                        SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
-                                            ref receipt
-                                        ) if receipt.status
+                                        SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
+                                            ref receipt,
+                                            ..
+                                        } if receipt.status
                                     ) =>
                                 {
                                     visible_public_account

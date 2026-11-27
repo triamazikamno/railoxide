@@ -177,7 +177,7 @@ pub(in crate::root) fn send_form_submitted(form: &SendFormState) -> bool {
         Some(SendResult::Sponsored(result))
             if matches!(
                 result.outcome,
-                SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(ref receipt)
+                SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { ref receipt, .. }
                     if receipt.status
             )
         )
@@ -194,7 +194,7 @@ pub(in crate::root) fn unshield_form_submitted(form: &UnshieldFormState) -> bool
         Some(UnshieldResult::Sponsored(result))
             if matches!(
                 result.outcome,
-                SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(ref receipt)
+                SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { ref receipt, .. }
                     if receipt.status
             )
         )

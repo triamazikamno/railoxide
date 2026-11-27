@@ -24,15 +24,26 @@ impl WalletRoot {
                 return;
             }
         };
+        let Ok(sponsored) = self.sponsored_approval_for_form(
+            DeliveryFormKind::Send,
+            key,
+            draft.sponsored_authorization_limit,
+            cx,
+        ) else {
+            return;
+        };
         let requires_gas_payer_password = self.selected_wallet_source().is_hardware_derived()
             && self_broadcast_requires_software_gas_payer_password(
                 draft.delivery_mode,
                 draft.self_broadcast_gas_payer_source,
             );
-        let intent = if requires_gas_payer_password {
+        // On the executor route the payer is authorized with the executor approval instead.
+        let intent = if requires_gas_payer_password
+            && sponsored.is_none_or(|approval| approval.executor_operation.is_none())
+        {
             SpendAuthorizationIntent::PrivateSendSelfBroadcastGasPassword(
                 key,
-                draft.sponsored_authorization_limit,
+                sponsored,
                 self.send_forms
                     .get(&key)
                     .and_then(|form| form.gateway_execution.clone()),
@@ -40,7 +51,7 @@ impl WalletRoot {
         } else {
             SpendAuthorizationIntent::PrivateSend(
                 key,
-                draft.sponsored_authorization_limit,
+                sponsored,
                 self.send_forms
                     .get(&key)
                     .and_then(|form| form.gateway_execution.clone()),
@@ -196,6 +207,11 @@ impl WalletRoot {
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
                 self.effective_chain_configs.get(asset.chain_id),
+                self.chain_has_executor_owner(asset.chain_id),
+                self.selected_self_broadcast_gas_payer_account(
+                    self_broadcast_gas_payer_uuid.as_deref(),
+                )
+                .map(|account| &account.source),
             )
         {
             self.set_send_form_error(key, reason, cx);
@@ -385,7 +401,7 @@ impl WalletRoot {
         &mut self,
         key: UnshieldAssetKey,
         spend_authorization: DesktopPrivateSpendAuthorization,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        sponsored: Option<&SponsoredApproval>,
         fee_review: Option<&PrivateFeeReview>,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -394,7 +410,7 @@ impl WalletRoot {
             key,
             spend_authorization,
             None,
-            authorization_limit,
+            sponsored,
             fee_review,
             window,
             cx,
@@ -406,17 +422,19 @@ impl WalletRoot {
         key: UnshieldAssetKey,
         spend_authorization: DesktopPrivateSpendAuthorization,
         gas_payer_password: Option<Zeroizing<String>>,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        sponsored: Option<&SponsoredApproval>,
         fee_review: Option<&PrivateFeeReview>,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Debug UI fixture: the `broadcaster-review` mode's quote is a stand-in and a
-        // `delivery:` mode's form is held, so approving must prove and send nothing.
+        // Debug UI fixture: the `broadcaster-review` mode's quote is a stand-in, a `delivery:`
+        // mode's form is held and `sponsored-signers` is for display, so approving must prove
+        // and send nothing.
         #[cfg(debug_assertions)]
         {
             if crate::root::private_swap::ui_fixture_holds_send_review()
                 || crate::root::private_swap::ui_fixture_holds_delivery()
+                || crate::root::private_swap::ui_fixture_sponsored_signers()
             {
                 self.set_send_form_error(key, "The UI fixture's form sends nothing.", cx);
                 return;
@@ -428,7 +446,9 @@ impl WalletRoot {
         let Some(mut draft) = self.send_spend_draft(key, cx) else {
             return;
         };
-        draft.sponsored_authorization_limit = authorization_limit;
+        draft.sponsored_authorization_limit = sponsored.map(|approval| approval.limit);
+        let sponsored_executor_operation =
+            sponsored.and_then(|approval| approval.executor_operation);
         let SendSpendDraft {
             custom_fee_amount,
             asset,
@@ -522,8 +542,21 @@ impl WalletRoot {
                     DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed {
                         password, ..
                     } => Some(password.clone()),
+                    // An executor-route sponsorship's approval carries its reviewed payer.
+                    DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) => {
+                        match self_broadcast_public_account_uuid
+                            .as_deref()
+                            .ok_or_else(|| eyre::eyre!("Select the reviewed gas payer"))
+                            .and_then(|uuid| hardware.gas_payer_password(uuid))
+                        {
+                            Ok(password) => Some(password),
+                            Err(error) => {
+                                self.set_send_form_error(key, error.to_string(), cx);
+                                return;
+                            }
+                        }
+                    }
                     DesktopPrivateSpendAuthorization::PreauthorizedSigner(_)
-                    | DesktopPrivateSpendAuthorization::HardwareExecutor(_)
                     | DesktopPrivateSpendAuthorization::HardwarePublic => {
                         self.set_send_form_error(
                             key,
@@ -639,6 +672,11 @@ impl WalletRoot {
                     if let Some(progress) = self.private_broadcaster_progress.as_mut() {
                         progress.sponsored_funding = true;
                         progress.sponsored_self_broadcast_command_tx = sponsored_command_tx;
+                        progress.stealth_account = sponsored_executor_operation.map(|operation| {
+                            crate::root::stealth_accounts::StealthAccountTarget::new(
+                                &session, operation,
+                            )
+                        });
                     }
                 } else {
                     self.start_private_self_broadcast_progress(
@@ -757,6 +795,8 @@ impl WalletRoot {
                         self.clear_private_broadcaster_progress_state();
                         return;
                     };
+                    let authorization_limit = sponsored_authorization_limit
+                        .expect("sponsored authorization limit was created");
                     let request = DesktopSponsoredSendSelfBroadcastRequest {
                         transaction_tracking,
                         chain_id,
@@ -776,8 +816,8 @@ impl WalletRoot {
                         verify_proof: true,
                         gas_fee: self_broadcast_gas_fee,
                         incentive: sponsored_incentive,
-                        authorization_limit: sponsored_authorization_limit
-                            .expect("sponsored authorization limit was created"),
+                        authorization_limit,
+                        executor_operation: sponsored_executor_operation,
                         progress_tx: Some(progress_tx),
                         command_rx: sponsored_command_rx
                             .expect("sponsored command receiver was created"),

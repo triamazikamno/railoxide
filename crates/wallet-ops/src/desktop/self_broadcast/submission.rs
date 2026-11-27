@@ -511,11 +511,19 @@ pub(in crate::desktop) fn self_broadcast_gas_payer(
     view_session: &vault::DesktopViewSession,
     public_account_uuid: &str,
 ) -> Result<Address> {
+    self_broadcast_gas_payer_account(vault_store, view_session, public_account_uuid)
+        .map(|account| account.address)
+}
+
+pub(in crate::desktop) fn self_broadcast_gas_payer_account(
+    vault_store: &vault::DesktopVaultStore,
+    view_session: &vault::DesktopViewSession,
+    public_account_uuid: &str,
+) -> Result<vault::PublicAccountMetadata> {
     vault_store
         .list_active_public_accounts_for_session(view_session)
         .wrap_err("load active public accounts")?
         .into_iter()
         .find(|account| account.public_account_uuid == public_account_uuid)
-        .map(|account| account.address)
         .ok_or_else(|| eyre!("selected gas payer is not an active Public account"))
 }

@@ -47,6 +47,8 @@ pub struct Settings {
     pub show_sponsorship: bool,
     pub sponsorship_unavailable: Option<String>,
     pub no_signers: bool,
+    /// A muted note under the signer picker, such as why some accounts aren't offered.
+    pub signer_note: Option<String>,
     pub signer_error: Option<String>,
     pub incentive_error: Option<String>,
     pub random_enabled: bool,
@@ -340,6 +342,9 @@ pub fn settings(
                             .child(div().min_w_0().flex_1().child(signer)),
                     ),
             )
+            .when_some(settings.signer_note, |this, note| {
+                this.child(app_muted_text(note).whitespace_normal())
+            })
             .when(settings.no_signers, |this| {
                 this.child(
                     app_muted_text(if sponsored {

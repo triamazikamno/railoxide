@@ -34,8 +34,9 @@ mod preparation;
 /// Keeps the tracing target of the moved methods at this module's path.
 const LOG_TARGET: &str = module_path!();
 
-/// Funding selection precedes allocation. Existing sponsored Send and Unshield
-/// select their legacy route before reaching this owner.
+/// Funding selection precedes allocation. Builder sponsorship (`sponsored: true`) reaches
+/// this owner only through [`ExecutorOwner::prepare_sponsored_operation`], for a sponsored
+/// Send or Unshield.
 #[derive(Clone)]
 pub enum ExecutorDelivery {
     PublicBroadcaster(Box<PublicBroadcasterCandidate>),
@@ -46,7 +47,17 @@ pub enum ExecutorDelivery {
 impl ExecutorDelivery {
     /// Admit this delivery for an operation needing `profile`'s capability. Returns the
     /// profile its delegation authorization targets: a broadcaster's advertised delegate.
+    /// Builder sponsorship is refused.
     pub fn admit(&self, profile: ExecutorProfile) -> Result<ExecutorProfile> {
+        self.admit_with(profile, false)
+    }
+
+    /// [`Self::admit`], also admitting builder sponsorship when `allow_sponsored` is set.
+    fn admit_with(
+        &self,
+        profile: ExecutorProfile,
+        allow_sponsored: bool,
+    ) -> Result<ExecutorProfile> {
         match self {
             Self::PublicBroadcaster(candidate) => {
                 let target = candidate
@@ -61,13 +72,9 @@ impl ExecutorDelivery {
                 candidate.parsed_required_poi_list_keys()?;
                 Ok(target)
             }
-            Self::SelfBroadcast {
-                sponsored: false, ..
-            } => Ok(profile),
-            Self::SelfBroadcast {
-                sponsored: true, ..
-            } => Err(eyre!(
-                "builder sponsorship is unavailable for executor operations"
+            Self::SelfBroadcast { sponsored, .. } if allow_sponsored || !*sponsored => Ok(profile),
+            Self::SelfBroadcast { .. } => Err(eyre!(
+                "builder sponsorship is available only for private Send and Unshield"
             )),
             Self::ManualExport => Err(eyre!(
                 "manual calldata export cannot represent executor delegation authorizations"
@@ -83,8 +90,9 @@ impl ExecutorDelivery {
     }
 }
 
-/// Outside private sponsorship, unwrap-to-native and native top-up Unshields run only
-/// through the executor; there is no legacy `RelayAdapt` fallback.
+/// Unwrap-to-native and native top-up Unshields run only through the executor. A sponsored
+/// one reserves its executor in the sponsored flow, so this is false for it. No path has a
+/// legacy `RelayAdapt` fallback.
 #[must_use]
 pub const fn unshield_requires_executor(
     unwrap: bool,

@@ -25,11 +25,30 @@ pub enum SponsoredSelfBroadcastStopReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SponsoredSelfBroadcastSessionOutcome {
-    CanonicalReceipt(TxReceiptOutput),
+    /// The receipt reports inclusion. On the executor route `executor` is the payload's state
+    /// after one account read; `None` on the direct route.
+    CanonicalReceipt {
+        receipt: TxReceiptOutput,
+        executor: Option<vault::ExecutorPayloadState>,
+    },
     Stopped {
         reason: SponsoredSelfBroadcastStopReason,
         bundle_was_accepted: bool,
     },
+}
+
+impl SponsoredSelfBroadcastSessionOutcome {
+    /// As [`SelfBroadcastTxOutcome::execution_status`]: an executor payload's successful
+    /// receipt establishes completion only once the account's nonce is read past it.
+    #[must_use]
+    pub const fn execution_status(&self) -> Option<bool> {
+        match self {
+            Self::CanonicalReceipt { receipt, executor } => {
+                receipt_execution_status(receipt.status, *executor)
+            }
+            Self::Stopped { .. } => None,
+        }
+    }
 }
 
 pub struct SponsoredSelfBroadcastSessionRequest {
@@ -39,6 +58,8 @@ pub struct SponsoredSelfBroadcastSessionRequest {
     pub session: Arc<WalletSession>,
     pub signed_raw_transaction: Vec<u8>,
     pub pending_spent_inputs: Vec<Utxo>,
+    /// On the executor route, the owner and the issued payload the signed transaction carries.
+    pub executor: Option<(Arc<ExecutorOwner>, ExecutorTransactionIdentity)>,
     pub command_rx: watch::Receiver<SponsoredSelfBroadcastCommand>,
 }
 
@@ -65,6 +86,11 @@ pub(crate) fn sponsored_self_broadcast_cancel_grace(block_time: Duration) -> Dur
 /// It observes through `query_rpc_pool`, the pool over the operation's isolated Sensitive route
 /// `sensitive_route` that prepared and submitted it. When `activity` is present, its hash is
 /// recorded there before the first relay handoff.
+///
+/// On the executor route every relay attempt first links the hash to the issued payload, and
+/// no local pending-spent lock is taken: the payload reserves its inputs, and executor
+/// reconciliation decides the outcome. A failed link contacts no relay and ends the session
+/// with that error.
 async fn run_sponsored_self_broadcast_session(
     request: SponsoredSelfBroadcastSessionRequest,
     activity: Option<&ActivitySubmission>,
@@ -130,18 +156,49 @@ async fn run_sponsored_self_broadcast_session(
         tx_hash,
         observer: tokio::sync::Mutex::new(None),
         session: &request.session,
-        pending_spent_inputs: &request.pending_spent_inputs,
+        hold: SponsoredInputHold::new(request.executor, &request.pending_spent_inputs),
         activity,
     };
 
-    run_sponsored_self_broadcast_session_with_backend(
+    let outcome = run_sponsored_self_broadcast_session_with_backend(
         &backend,
         block_time,
         tx_hash,
         signed_raw_transaction.as_str(),
         request.command_rx,
     )
-    .await
+    .await?;
+    Ok(sponsored_outcome_with_executor_state(outcome, &backend.hold, client).await)
+}
+
+/// `outcome` as the session reports it. On the executor route a canonical receipt is followed
+/// by one account read, as an ordinary self-broadcast does, to tell whether the payload
+/// executed.
+pub(crate) async fn sponsored_outcome_with_executor_state(
+    outcome: SponsoredSelfBroadcastSessionOutcome,
+    hold: &SponsoredInputHold<'_>,
+    client: &OperationHttpClient,
+) -> SponsoredSelfBroadcastSessionOutcome {
+    match (outcome, hold) {
+        (
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { receipt, .. },
+            SponsoredInputHold::Executor { owner, identity },
+        ) => {
+            // A sponsored signer is a software or imported account, so it holds no executor
+            // signing guard.
+            let state = owner
+                .reconcile_account(identity.operation(), client)
+                .await
+                .ok()
+                .and_then(|report| report.record().payload_state(identity.payload()))
+                .unwrap_or(vault::ExecutorPayloadState::Pending);
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
+                receipt,
+                executor: Some(state),
+            }
+        }
+        (outcome, _) => outcome,
+    }
 }
 
 pub(super) fn resolve_sponsored_pending_spent_inputs(
@@ -166,6 +223,126 @@ pub(super) fn resolve_sponsored_pending_spent_inputs(
     Ok(resolved)
 }
 
+/// How a sponsored session protects its inputs while the signed transaction is in flight.
+pub(crate) enum SponsoredInputHold<'a> {
+    /// Direct route: local pending-spent locks, taken on relay acceptance and renewed.
+    PendingSpent(&'a [Utxo]),
+    /// Executor route: the issued payload already reserves its inputs durably. A local lock
+    /// could outlive a recovery winner, so each attempt links its hash to the payload instead.
+    Executor {
+        owner: Arc<ExecutorOwner>,
+        identity: ExecutorTransactionIdentity,
+    },
+}
+
+impl<'a> SponsoredInputHold<'a> {
+    /// The executor route's hold when `executor` is present, otherwise locks on `inputs`.
+    fn new(
+        executor: Option<(Arc<ExecutorOwner>, ExecutorTransactionIdentity)>,
+        inputs: &'a [Utxo],
+    ) -> Self {
+        match executor {
+            Some((owner, identity)) => Self::Executor { owner, identity },
+            None => Self::PendingSpent(inputs),
+        }
+    }
+
+    /// Runs before each relay attempt. On the executor route it records `tx_hash` for the
+    /// issued payload, which also reserves a released payload's notes again. An error means
+    /// that failed: the attempt contacts no relay and the session ends with the error.
+    pub(crate) fn before_attempt(&self, tx_hash: FixedBytes<32>) -> Result<()> {
+        let Self::Executor { owner, identity } = self else {
+            return Ok(());
+        };
+        owner
+            .record_submission(*identity, tx_hash)
+            .wrap_err("could not link the sponsored transaction to its executor payload")
+    }
+
+    /// The inputs that relay acceptance and renewal lock locally, none on the executor route.
+    pub(crate) const fn pending_spent_inputs(&self) -> Option<&[Utxo]> {
+        match self {
+            Self::PendingSpent(inputs) => Some(*inputs),
+            Self::Executor { .. } => None,
+        }
+    }
+}
+
+/// The issued payload `transaction` carries, which must be `payload`, the final build's.
+/// Anything else is refused before signing.
+pub(crate) fn sponsored_executor_identity(
+    owner: &ExecutorOwner,
+    transaction: &TransactionRequest,
+    (operation, payload): (vault::ExecutorOperationId, FixedBytes<32>),
+) -> Result<ExecutorTransactionIdentity> {
+    match owner.transaction_identity(transaction)? {
+        Some(identity) if identity.operation() == operation && identity.payload() == payload => {
+            Ok(identity)
+        }
+        _ => Err(eyre!(
+            "sponsored transaction does not carry its final issued executor payload"
+        )),
+    }
+}
+
+/// The reserved `executor`, which must agree with `prepared`'s authorized route and final
+/// payload. `None` on the direct route.
+fn sponsored_route_executor(
+    executor: Option<Arc<PreparedExecutorOperation>>,
+    prepared: &PreparedSponsoredCall,
+) -> Result<Option<Arc<PreparedExecutorOperation>>> {
+    match (
+        executor,
+        prepared.executor_payload,
+        prepared.authorization.route,
+    ) {
+        (None, None, SponsoredRoute::Direct) => Ok(None),
+        (Some(executor), Some((operation, _)), SponsoredRoute::Executor { .. })
+            if executor.operation() == operation =>
+        {
+            Ok(Some(executor))
+        }
+        _ => Err(SponsorshipError::AuthorizationMismatch.into()),
+    }
+}
+
+/// `prepared`'s pinned inputs. On the executor route they resolve through `executor`'s own
+/// reservation, which `unspent_utxos` hides, and its preparation is revalidated.
+fn sponsored_pending_spent_inputs(
+    session: &WalletSession,
+    executor: Option<&PreparedExecutorOperation>,
+    prepared: &PreparedSponsoredCall,
+) -> Result<Vec<Utxo>> {
+    let available = match executor {
+        Some(executor) => session.unspent_utxos_for_executor(executor)?,
+        None => session.unspent_utxos(),
+    };
+    let inputs = resolve_sponsored_pending_spent_inputs(available, &prepared.selected_inputs)?;
+    if inputs.len() != prepared.input_count {
+        return Err(eyre!(
+            "prepared sponsored input count does not match selected input identities"
+        ));
+    }
+    Ok(inputs)
+}
+
+/// On the executor route, the session's owner and the identity of the final issued payload,
+/// which `transaction` must carry.
+fn sponsored_signing_binding(
+    session: &WalletSession,
+    prepared: &PreparedSponsoredCall,
+    transaction: &TransactionRequest,
+) -> Result<Option<(Arc<ExecutorOwner>, ExecutorTransactionIdentity)>> {
+    let Some(payload) = prepared.executor_payload else {
+        return Ok(None);
+    };
+    let owner = session
+        .executor_owner()
+        .ok_or(SponsorshipError::MissingExecutorOwner)?;
+    let identity = sponsored_executor_identity(&owner, transaction, payload)?;
+    Ok(Some((owner, identity)))
+}
+
 pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
     mut request: DesktopPreparedSponsoredSelfBroadcastRequest,
     activity: Option<&ActivitySubmission>,
@@ -184,6 +361,7 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
     if request.prepared.authorization.delivery != PrivateDeliveryMode::SelfBroadcast {
         return Err(SponsorshipError::DeliveryUnsupported.into());
     }
+    let reserved = sponsored_route_executor(request.executor.take(), &request.prepared)?;
 
     let signer_address = self_broadcast_gas_payer(
         &request.vault_store,
@@ -213,15 +391,8 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
         .get_transaction_count(signer_address)
         .await
         .map_err(|_| eyre!("sponsored self-broadcast nonce query failed"))?;
-    let pending_spent_inputs = resolve_sponsored_pending_spent_inputs(
-        request.session.unspent_utxos(),
-        &request.prepared.selected_inputs,
-    )?;
-    if pending_spent_inputs.len() != request.prepared.input_count {
-        return Err(eyre!(
-            "prepared sponsored input count does not match selected input identities"
-        ));
-    }
+    let pending_spent_inputs =
+        sponsored_pending_spent_inputs(&request.session, reserved.as_deref(), &request.prepared)?;
 
     if let Some(reason) = sponsored_pending_stop_reason(&request.command_rx) {
         return Ok(SponsoredSelfBroadcastSessionOutcome::Stopped {
@@ -231,32 +402,22 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
     }
 
     let vault_password = request.vault_password.take();
+    let gas_payer_authorization = request.gas_payer_authorization.take();
     let signer =
-        if let Some(authorization @ DesktopPrivateSpendAuthorization::HardwareExecutor(hardware)) =
-            request.gas_payer_authorization.as_ref()
-            && hardware.is_gas_payment_for(&request.public_account_uuid)
+        if let Some(authorization @ DesktopPrivateSpendAuthorization::HardwareExecutor(_)) =
+            gas_payer_authorization.as_ref()
         {
-            let account = request
-                .vault_store
-                .list_public_accounts_for_session(&request.view_session, true)?
-                .into_iter()
-                .find(|account| {
-                    account.public_account_uuid == request.public_account_uuid
-                        && account.is_available_on_chain(request.chain_id)
-                })
-                .ok_or_else(|| eyre!("reviewed gas payer is unavailable"))?;
-            let owner = request
-                .session
-                .executor_owner()
-                .ok_or_else(|| eyre!("Open the owning wallet and chain before signing"))?;
-            let (signer, guard) = Box::pin(owner.admit_authorized_gas_signer(
+            // A hardware wallet's executor approval carries the reviewed payer it was given.
+            Box::pin(crate::public_wallet::admitted_gas_payer_signer(
+                &request.vault_store,
                 &request.view_session,
-                &account,
                 authorization,
+                &request.public_account_uuid,
+                request.session.executor_owner().as_ref(),
+                request.chain_id,
                 client,
             ))
-            .await?;
-            VaultedPublicSigner::Executor(signer, guard)
+            .await?
         } else {
             admitted_public_signer(
                 &request.vault_store,
@@ -272,31 +433,28 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
             )
             .await?
         };
+    // Gas-signer admission is the last consumer of the executor approval and payer password.
+    drop(gas_payer_authorization);
+    drop(vault_password);
     signer
         .while_active(async {
-            drop(vault_password);
             if signer.address() != signer_address {
                 return Err(eyre!(
                     "selected public account signer address does not match account metadata"
                 ));
             }
-            let data: Bytes = request
-                .prepared
-                .data
-                .parse()
-                .wrap_err("decode prepared sponsored calldata")?;
             let authorization = request.prepared.authorization;
+            // Kept as prepared, so an executor's delegation authorization stays on it.
             let tx_req = self_broadcast_transaction_request(
                 request.chain_id,
                 signer_address,
-                TransactionRequest::default()
-                    .to(request.prepared.to)
-                    .input(data.into()),
+                request.prepared.transaction.clone(),
                 authorization.max_fee_per_gas,
                 authorization.max_priority_fee_per_gas,
                 nonce,
             )?
             .with_gas_limit(authorization.transaction_gas_limit);
+            let executor = sponsored_signing_binding(&request.session, &request.prepared, &tx_req)?;
 
             update_transaction_generation_stage(
                 request.progress_tx.as_ref(),
@@ -340,6 +498,7 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
                     session: request.session,
                     signed_raw_transaction,
                     pending_spent_inputs,
+                    executor,
                     command_rx: request.command_rx,
                 },
                 activity,
@@ -369,7 +528,11 @@ pub(super) trait SponsoredSelfBroadcastBackend {
     async fn establish_observation(&self) -> Result<()> {
         Ok(())
     }
-    async fn submit_bundle(&self, signed_raw_transaction: &str, tx_hash: FixedBytes<32>) -> bool;
+    async fn submit_bundle(
+        &self,
+        signed_raw_transaction: &str,
+        tx_hash: FixedBytes<32>,
+    ) -> Result<bool>;
     async fn canonical_state(&self, tx_hash: FixedBytes<32>) -> SponsoredCanonicalState;
     async fn mark_inputs_pending_spent(&self, tx_hash: FixedBytes<32>) -> Result<()>;
 }
@@ -393,8 +556,30 @@ struct LiveSponsoredSelfBroadcastBackend<'a> {
     tx_hash: FixedBytes<32>,
     observer: tokio::sync::Mutex<Option<PublicTransactionObservationGuard>>,
     session: &'a WalletSession,
-    pending_spent_inputs: &'a [Utxo],
+    hold: SponsoredInputHold<'a>,
     activity: Option<&'a ActivitySubmission>,
+}
+
+impl LiveSponsoredSelfBroadcastBackend<'_> {
+    /// The first pending-spent lock site, at an attempt's first relay acceptance. The executor
+    /// route takes no lock.
+    async fn mark_inputs_on_acceptance(&self, tx_hash: FixedBytes<32>) {
+        let Some(inputs) = self.hold.pending_spent_inputs() else {
+            return;
+        };
+        if tokio::time::timeout(
+            SPONSORED_PENDING_MARK_TIMEOUT,
+            self.session.mark_pending_spent_utxos(inputs, Some(tx_hash)),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                target: LOG_TARGET,
+                "timed out marking sponsored inputs pending-spent after relay acceptance"
+            );
+        }
+    }
 }
 
 #[async_trait]
@@ -417,12 +602,17 @@ impl SponsoredSelfBroadcastBackend for LiveSponsoredSelfBroadcastBackend<'_> {
         Ok(())
     }
 
-    async fn submit_bundle(&self, signed_raw_transaction: &str, tx_hash: FixedBytes<32>) -> bool {
+    async fn submit_bundle(
+        &self,
+        signed_raw_transaction: &str,
+        tx_hash: FixedBytes<32>,
+    ) -> Result<bool> {
         if let Some(context) = self.transaction_tracking
             && context.ensure_open().is_err()
         {
-            return false;
+            return Ok(false);
         }
+        self.hold.before_attempt(tx_hash)?;
         if let Some(activity) = self.activity {
             activity.add_attempt(tx_hash);
         }
@@ -430,21 +620,7 @@ impl SponsoredSelfBroadcastBackend for LiveSponsoredSelfBroadcastBackend<'_> {
             self.client,
             self.relays,
             signed_raw_transaction,
-            || async {
-                if tokio::time::timeout(
-                    SPONSORED_PENDING_MARK_TIMEOUT,
-                    self.session
-                        .mark_pending_spent_utxos(self.pending_spent_inputs, Some(tx_hash)),
-                )
-                .await
-                .is_err()
-                {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        "timed out marking sponsored inputs pending-spent after relay acceptance"
-                    );
-                }
-            },
+            || self.mark_inputs_on_acceptance(tx_hash),
         )
         .await
         {
@@ -463,7 +639,7 @@ impl SponsoredSelfBroadcastBackend for LiveSponsoredSelfBroadcastBackend<'_> {
                     failed_relays = fanout.failures.len(),
                     "sponsored self-broadcast bundle submitted"
                 );
-                true
+                Ok(true)
             }
             Err(error) => {
                 for failure in &error.failures {
@@ -479,7 +655,7 @@ impl SponsoredSelfBroadcastBackend for LiveSponsoredSelfBroadcastBackend<'_> {
                     failed_relays = error.failures.len(),
                     "sponsored self-broadcast bundle was not accepted"
                 );
-                false
+                Ok(false)
             }
         }
     }
@@ -506,8 +682,11 @@ impl SponsoredSelfBroadcastBackend for LiveSponsoredSelfBroadcastBackend<'_> {
     }
 
     async fn mark_inputs_pending_spent(&self, tx_hash: FixedBytes<32>) -> Result<()> {
+        let Some(inputs) = self.hold.pending_spent_inputs() else {
+            return Ok(());
+        };
         self.session
-            .renew_pending_spent_utxos(self.pending_spent_inputs, tx_hash)
+            .renew_pending_spent_utxos(inputs, tx_hash)
             .await
     }
 }
@@ -519,7 +698,7 @@ async fn submit_sponsored_bundle_latching_stop(
     command_rx: &mut watch::Receiver<SponsoredSelfBroadcastCommand>,
     command_open: &mut bool,
     stop_reason: &mut Option<SponsoredSelfBroadcastStopReason>,
-) -> bool {
+) -> Result<bool> {
     let submission = backend.submit_bundle(signed_raw_transaction, tx_hash);
     tokio::pin!(submission);
     loop {
@@ -603,7 +782,7 @@ pub(super) async fn run_sponsored_self_broadcast_session_with_backend(
         &mut command_open,
         &mut stop_reason,
     )
-    .await;
+    .await?;
     if stop_reason == Some(SponsoredSelfBroadcastStopReason::Shutdown) {
         return Ok(SponsoredSelfBroadcastSessionOutcome::Stopped {
             reason: SponsoredSelfBroadcastStopReason::Shutdown,
@@ -697,9 +876,11 @@ pub(super) async fn run_sponsored_self_broadcast_session_with_backend(
                 ));
             }
             if let Some(receipt) = state.receipt {
-                return Ok(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
+                // The caller reads an executor payload's state.
+                return Ok(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
                     receipt,
-                ));
+                    executor: None,
+                });
             }
             if let Some((provider_index, head)) = state.head {
                 if let Some(reason) = stop_reason
@@ -757,7 +938,7 @@ pub(super) async fn run_sponsored_self_broadcast_session_with_backend(
                 &mut command_open,
                 &mut stop_reason,
             )
-            .await;
+            .await?;
             heartbeat_deadline = last_submission_started + block_time;
             if accepted {
                 bundle_was_accepted = true;

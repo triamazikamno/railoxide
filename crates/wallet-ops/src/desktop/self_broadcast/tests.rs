@@ -620,6 +620,8 @@ struct MockSponsoredBackend {
 #[derive(Default)]
 struct MockSponsoredBackendState {
     submit_results: VecDeque<bool>,
+    /// Every attempt fails to link its hash to the executor payload.
+    record_error: bool,
     submissions: Vec<String>,
     heads: VecDeque<Option<u64>>,
     fallback_head: Option<u64>,
@@ -666,7 +668,11 @@ impl SponsoredSelfBroadcastBackend for MockSponsoredBackend {
         Ok(())
     }
 
-    async fn submit_bundle(&self, signed_raw_transaction: &str, _tx_hash: FixedBytes<32>) -> bool {
+    async fn submit_bundle(
+        &self,
+        signed_raw_transaction: &str,
+        _tx_hash: FixedBytes<32>,
+    ) -> Result<bool> {
         assert_eq!(self.observation_establishment_count(), 1);
         let active = self.active_submissions.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_active_submissions
@@ -680,7 +686,13 @@ impl SponsoredSelfBroadcastBackend for MockSponsoredBackend {
         let result = {
             let mut state = self.state.lock().expect("mock state");
             state.submissions.push(signed_raw_transaction.to_owned());
-            state.submit_results.pop_front().unwrap_or(false)
+            if state.record_error {
+                Err(eyre!(
+                    "could not link the sponsored transaction to its executor payload"
+                ))
+            } else {
+                Ok(state.submit_results.pop_front().unwrap_or(false))
+            }
         };
         self.active_submissions.fetch_sub(1, Ordering::SeqCst);
         result
@@ -848,6 +860,38 @@ async fn sponsored_session_retries_on_heads_and_missed_slot_heartbeat_without_ov
 
     task.abort();
     let _ = task.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn sponsored_session_ends_without_retrying_when_the_hash_cannot_be_recorded() {
+    let backend = MockSponsoredBackend::new(MockSponsoredBackendState {
+        record_error: true,
+        heads: VecDeque::from([Some(10), Some(11), Some(12)]),
+        fallback_head: Some(12),
+        ..MockSponsoredBackendState::default()
+    });
+    let (_command_tx, command_rx) = watch::channel(SponsoredSelfBroadcastCommand::Running);
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(10),
+        run_sponsored_self_broadcast_session_with_backend(
+            &backend,
+            Duration::from_secs(4),
+            FixedBytes::from([0x12; 32]),
+            "0xunrecorded",
+            command_rx,
+        ),
+    )
+    .await
+    .expect("session ends instead of retrying")
+    .expect_err("a failed record ends the session");
+
+    assert!(error.chain().any(|cause| {
+        cause
+            .to_string()
+            .contains("could not link the sponsored transaction")
+    }));
+    assert_eq!(backend.submission_count(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1029,7 +1073,7 @@ async fn sponsored_canonical_revert_is_authoritative_after_relay_acceptance() {
     .await
     .expect("session outcome");
 
-    let SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt) = outcome else {
+    let SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { receipt, .. } = outcome else {
         panic!("expected canonical receipt");
     };
     assert!(!receipt.status);

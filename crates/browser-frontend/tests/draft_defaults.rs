@@ -36,6 +36,30 @@ fn unshield_defaults_follow_asset_and_mode_changes_but_preserve_manual_output() 
 }
 
 #[test]
+fn self_broadcast_signer_default_fills_only_a_blank_choice() {
+    let imported = json!({"default_signer":"imported"});
+    let mut input = json!({"delivery":{"mode":"self_broadcast", "signer":null}});
+    assert!(defaults::select_default_signer(&mut input, &imported));
+    assert_eq!(input["delivery"]["signer"], "imported");
+
+    let mut input = json!({"delivery":{"mode":"self_broadcast", "signer":"ledger"}});
+    assert!(!defaults::select_default_signer(&mut input, &imported));
+    assert_eq!(input["delivery"]["signer"], "ledger");
+
+    let mut input = json!({"delivery":{"mode":"self_broadcast", "signer":null}});
+    assert!(!defaults::select_default_signer(
+        &mut input,
+        &json!({"default_signer":null})
+    ));
+    assert!(input["delivery"]["signer"].is_null());
+
+    let broadcaster = json!({"kind":"private_send", "broadcaster":{"mode":"random"}});
+    let mut input = broadcaster.clone();
+    assert!(!defaults::select_default_signer(&mut input, &imported));
+    assert_eq!(input, broadcaster);
+}
+
+#[test]
 fn shield_defaults_follow_saved_preference_but_preserve_manual_profile() {
     for saved in [false, true] {
         let mut input = json!({"kind":"shield"});

@@ -98,6 +98,11 @@ pub(super) use ui_fixture::{
     own_deposit_stand_ins as ui_fixture_own_deposit_stand_ins,
     shield_hint_stand_ins as ui_fixture_shield_hint_stand_ins,
 };
+#[cfg(debug_assertions)]
+pub(super) use ui_fixture::{
+    sponsored_signer_accounts as ui_fixture_sponsored_signer_accounts,
+    sponsored_signers as ui_fixture_sponsored_signers,
+};
 /// The debug UI fixture's queries in a release build, which has no fixture.
 #[cfg(not(debug_assertions))]
 mod ui_fixture {

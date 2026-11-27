@@ -53,7 +53,8 @@ impl ExecutorOwner {
             .chain
             .accepted_executor_profile()
             .ok_or_else(|| eyre!("executor execution is unavailable for this configuration"))?;
-        let profile = prepared.delivery.admit(profile)?;
+        // Only `prepare_sponsored_operation` builds a sponsored preparation; its fields are private.
+        let profile = prepared.delivery.admit_with(profile, true)?;
         if !self.closed.same_channel(&prepared.owner)
             || prepared.generation != self.generation
             || prepared.wallet_id != self.view.wallet_id()
@@ -136,6 +137,46 @@ impl ExecutorOwner {
                 swap_approval: None,
                 destination_operation: None,
             },
+            false,
+            client,
+        )
+        .await
+    }
+
+    /// The only reservation entry that admits builder sponsorship: a sponsored Send or Unshield
+    /// whose outer transaction `sender` signs.
+    pub async fn prepare_sponsored_operation(
+        &self,
+        operation: ExecutorOperationId,
+        action: crate::SponsoredActionKind,
+        sender: Address,
+        authorization: &crate::DesktopPrivateSpendAuthorization,
+        assets: &[ExecutorAsset],
+        purpose_summary: Option<&str>,
+        client: &OperationHttpClient,
+    ) -> Result<PreparedExecutorOperation> {
+        if !matches!(
+            action,
+            crate::SponsoredActionKind::Send | crate::SponsoredActionKind::Unshield
+        ) {
+            return Err(eyre!(
+                "builder sponsorship is available only for private Send and Unshield"
+            ));
+        }
+        self.prepare_reserved_operation(
+            operation,
+            ExecutorDelivery::SelfBroadcast {
+                sender,
+                sponsored: true,
+            },
+            authorization,
+            assets,
+            OperationReservation::Operation {
+                purpose_summary,
+                swap_approval: None,
+                destination_operation: None,
+            },
+            true,
             client,
         )
         .await
@@ -168,7 +209,7 @@ impl ExecutorOwner {
     }
 
     /// [`Self::prepare_operation`] with the reservation `reservation` describes. A reservation
-    /// that already exists keeps its own approval.
+    /// that already exists keeps its own approval. Builder sponsorship needs `allow_sponsored`.
     pub(in crate::desktop::executors) async fn prepare_reserved_operation(
         &self,
         operation: ExecutorOperationId,
@@ -176,6 +217,7 @@ impl ExecutorOwner {
         authorization: &crate::DesktopPrivateSpendAuthorization,
         assets: &[ExecutorAsset],
         reservation: OperationReservation<'_>,
+        allow_sponsored: bool,
         client: &OperationHttpClient,
     ) -> Result<PreparedExecutorOperation> {
         self.require_executor_authorization(
@@ -188,7 +230,7 @@ impl ExecutorOwner {
             .chain
             .accepted_executor_profile()
             .ok_or_else(|| eyre!("executor execution is unavailable for this configuration"))?;
-        let profile = delivery.admit(profile)?;
+        let profile = delivery.admit_with(profile, allow_sponsored)?;
         if let ExecutorDelivery::SelfBroadcast { sender, .. } = &delivery
             && self
                 .vault

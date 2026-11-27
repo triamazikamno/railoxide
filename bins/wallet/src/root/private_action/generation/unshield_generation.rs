@@ -53,15 +53,26 @@ impl WalletRoot {
                 return;
             }
         };
+        let Ok(sponsored) = self.sponsored_approval_for_form(
+            DeliveryFormKind::Unshield,
+            key,
+            draft.sponsored_authorization_limit,
+            cx,
+        ) else {
+            return;
+        };
         let requires_gas_payer_password = self.selected_wallet_source().is_hardware_derived()
             && self_broadcast_requires_software_gas_payer_password(
                 draft.delivery_mode,
                 draft.self_broadcast_gas_payer_source,
             );
-        let intent = if requires_gas_payer_password {
+        // On the executor route the payer is authorized with the executor approval instead.
+        let intent = if requires_gas_payer_password
+            && sponsored.is_none_or(|approval| approval.executor_operation.is_none())
+        {
             SpendAuthorizationIntent::PrivateUnshieldSelfBroadcastGasPassword(
                 key,
-                draft.sponsored_authorization_limit,
+                sponsored,
                 self.unshield_forms
                     .get(&key)
                     .and_then(|form| form.gateway_execution.clone()),
@@ -69,7 +80,7 @@ impl WalletRoot {
         } else {
             SpendAuthorizationIntent::PrivateUnshield(
                 key,
-                draft.sponsored_authorization_limit,
+                sponsored,
                 self.unshield_forms
                     .get(&key)
                     .and_then(|form| form.gateway_execution.clone()),
@@ -251,6 +262,11 @@ impl WalletRoot {
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
                 self.effective_chain_configs.get(asset.chain_id),
+                self.chain_has_executor_owner(asset.chain_id),
+                self.selected_self_broadcast_gas_payer_account(
+                    self_broadcast_gas_payer_uuid.as_deref(),
+                )
+                .map(|account| &account.source),
             )
         {
             self.set_unshield_form_error(key, reason, cx);

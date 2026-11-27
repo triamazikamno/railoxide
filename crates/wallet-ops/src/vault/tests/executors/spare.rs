@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) mod hardware;
 mod public_account;
+mod sponsored;
 mod swap_fork;
 mod swap_observation;
 mod swap_order;

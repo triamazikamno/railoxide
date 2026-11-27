@@ -1,6 +1,22 @@
 use super::*;
 use railgun_wallet::tx::{CompositeExecution, CompositePlanShape};
 
+/// The reserved executor of the request tests' executor route.
+fn test_executor() -> ExecutorContext {
+    ExecutorContext {
+        chain_id: 1,
+        executor: Address::from([0x30; 20]),
+        delegate: Address::from([0x32; 20]),
+        execution_nonce: U256::from(7_u8),
+    }
+}
+
+fn test_executor_route() -> SponsoredRoute {
+    SponsoredRoute::Executor {
+        delegate: test_executor().delegate,
+    }
+}
+
 fn test_sponsored_authorization(
     action: SponsoredActionKind,
     wrapped_native: Address,
@@ -10,7 +26,7 @@ fn test_sponsored_authorization(
         action,
         wrapped_native,
         payer,
-        Address::from([0x30; 20]),
+        test_executor_route(),
         sponsorship_payment(100, 2, U256::ZERO, SponsoredIncentive::Standard).expect("payment"),
         2,
         1,
@@ -22,12 +38,13 @@ fn test_zero_payment_authorization(
     action: SponsoredActionKind,
     wrapped_native: Address,
     payer: Address,
+    route: SponsoredRoute,
 ) -> SponsoredAuthorization {
     sponsored_authorization(
         action,
         wrapped_native,
         payer,
-        Address::from([0x30; 20]),
+        route,
         sponsorship_payment(100, 2, U256::from(200_u16), SponsoredIncentive::Standard)
             .expect("zero-delta payment"),
         2,
@@ -104,14 +121,12 @@ fn sponsored_send_intent_reserves_one_exact_payer_leg() {
             viewing_public_key: [9; 32],
         },
     }
-    .mixed_request(&authorization, None, false, None)
+    .mixed_request(&authorization, None, false, None, Some(test_executor()))
     .expect("sponsored send request");
 
     assert_eq!(
         request.adapter,
-        Some(CompositeAdapter::RelayAdapt(
-            authorization.relay_adapt_contract
-        ))
+        Some(CompositeAdapter::Executor(test_executor()))
     );
     assert_eq!(request.private_sends.len(), 1);
     assert_eq!(request.public_unshields.len(), 1);
@@ -142,26 +157,91 @@ fn sponsored_send_intent_reserves_one_exact_payer_leg() {
 #[test]
 fn zero_delta_send_omits_sponsorship_output_and_payer_calls() {
     let wrapped_native = Address::from([0x21; 20]);
-    let authorization = test_zero_payment_authorization(
-        SponsoredActionKind::Send,
-        wrapped_native,
-        Address::from([0x22; 20]),
-    );
-    let request = SponsoredPrivateIntent::Send {
+    let payer = Address::from([0x22; 20]);
+    let intent = SponsoredPrivateIntent::Send {
         token: Address::from([0x23; 20]),
         amount: U256::from(7_u8),
         recipient: AddressData {
             master_public_key: U256::from(8_u8),
             viewing_public_key: [9; 32],
         },
-    }
-    .mixed_request(&authorization, None, false, None)
-    .expect("zero-delta send request");
+    };
+    let direct = test_zero_payment_authorization(
+        SponsoredActionKind::Send,
+        wrapped_native,
+        payer,
+        SponsoredRoute::Direct,
+    );
+    let request = intent
+        .mixed_request(&direct, None, false, None, None)
+        .expect("zero-delta send request");
 
     assert_eq!(request.private_sends.len(), 1);
     assert_eq!(request.public_unshields, [] as [CompositeUnshieldLeg; 0]);
     assert!(request.relay_actions.is_none());
     assert_eq!(request.adapter, None);
+
+    // On the executor route the same build still settles through `execute`, with no calls.
+    let executor = test_zero_payment_authorization(
+        SponsoredActionKind::Send,
+        wrapped_native,
+        payer,
+        test_executor_route(),
+    );
+    let request = intent
+        .mixed_request(&executor, None, false, None, Some(test_executor()))
+        .expect("zero-payment executor send request");
+    assert_eq!(request.private_sends.len(), 1);
+    assert_eq!(request.public_unshields, [] as [CompositeUnshieldLeg; 0]);
+    assert!(request.relay_actions.is_none());
+    assert_eq!(
+        request.adapter,
+        Some(CompositeAdapter::Executor(test_executor()))
+    );
+}
+
+#[test]
+fn sponsored_request_follows_only_its_authorized_route() {
+    let wrapped_native = Address::from([0x21; 20]);
+    let payer = Address::from([0x22; 20]);
+    let intent = SponsoredPrivateIntent::Send {
+        token: Address::from([0x23; 20]),
+        amount: U256::from(7_u8),
+        recipient: AddressData {
+            master_public_key: U256::from(8_u8),
+            viewing_public_key: [9; 32],
+        },
+    };
+    let paid = test_sponsored_authorization(SponsoredActionKind::Send, wrapped_native, payer);
+    let other_delegate = ExecutorContext {
+        delegate: Address::from([0x33; 20]),
+        ..test_executor()
+    };
+    for (authorization, executor) in [
+        // A direct route has no payment to route.
+        (
+            SponsoredAuthorization {
+                route: SponsoredRoute::Direct,
+                ..paid
+            },
+            None,
+        ),
+        (
+            SponsoredAuthorization {
+                route: SponsoredRoute::Direct,
+                ..paid
+            },
+            Some(test_executor()),
+        ),
+        // An executor route needs its reserved account, delegated to the authorized delegate.
+        (paid, None),
+        (paid, Some(other_delegate)),
+    ] {
+        assert!(matches!(
+            intent.mixed_request(&authorization, None, false, None, executor),
+            Err(SponsorshipError::AuthorizationMismatch)
+        ));
+    }
 }
 
 #[test]
@@ -221,7 +301,7 @@ fn sponsored_wrapped_native_unshield_coalesces_primary_and_payer_output() {
         recipient,
         unwrap: true,
     }
-    .mixed_request(&authorization, None, false, None)
+    .mixed_request(&authorization, None, false, None, Some(test_executor()))
     .expect("sponsored unshield request");
 
     assert!(request.private_sends.is_empty());
@@ -254,6 +334,7 @@ fn zero_delta_direct_unshield_omits_payer_calls() {
         SponsoredActionKind::Unshield,
         wrapped_native,
         Address::from([0x27; 20]),
+        SponsoredRoute::Direct,
     );
     let request = SponsoredPrivateIntent::Unshield {
         token,
@@ -261,7 +342,7 @@ fn zero_delta_direct_unshield_omits_payer_calls() {
         recipient,
         unwrap: false,
     }
-    .mixed_request(&authorization, None, false, None)
+    .mixed_request(&authorization, None, false, None, None)
     .expect("zero-delta direct unshield request");
 
     assert!(request.private_sends.is_empty());
@@ -281,6 +362,7 @@ fn zero_delta_unwrap_retains_recipient_calls_without_payer_calls() {
         SponsoredActionKind::Unshield,
         wrapped_native,
         Address::from([0x27; 20]),
+        test_executor_route(),
     );
     let amount = U256::from(10_000_u64);
     let request = SponsoredPrivateIntent::Unshield {
@@ -289,10 +371,15 @@ fn zero_delta_unwrap_retains_recipient_calls_without_payer_calls() {
         recipient,
         unwrap: true,
     }
-    .mixed_request(&authorization, None, false, None)
+    .mixed_request(&authorization, None, false, None, Some(test_executor()))
     .expect("zero-delta unwrap request");
 
+    // Full credit with unwrap stays an executor plan, delivering only to the recipient.
     let recipient_amount = native_top_up_net_after_protocol_fee(amount);
+    assert_eq!(
+        request.adapter,
+        Some(CompositeAdapter::Executor(test_executor()))
+    );
     assert_eq!(request.public_unshields.len(), 1);
     assert_eq!(
         request
@@ -320,6 +407,7 @@ fn zero_delta_wrapped_native_unshield_stays_direct() {
         SponsoredActionKind::Unshield,
         wrapped_native,
         Address::from([0x27; 20]),
+        SponsoredRoute::Direct,
     );
     let request = SponsoredPrivateIntent::Unshield {
         token: wrapped_native,
@@ -327,7 +415,7 @@ fn zero_delta_wrapped_native_unshield_stays_direct() {
         recipient,
         unwrap: false,
     }
-    .mixed_request(&authorization, None, false, None)
+    .mixed_request(&authorization, None, false, None, None)
     .expect("zero-delta wrapped-native unshield request");
 
     assert_eq!(request.public_unshields.len(), 1);
@@ -356,7 +444,7 @@ fn sponsored_wrapped_native_output_coalesces_recipient_and_payer_output() {
         recipient,
         unwrap: false,
     }
-    .mixed_request(&authorization, None, false, None)
+    .mixed_request(&authorization, None, false, None, Some(test_executor()))
     .expect("sponsored wrapped-native output request");
 
     assert_eq!(request.public_unshields.len(), 1);
@@ -402,7 +490,13 @@ fn sponsored_dai_unshield_coalesces_native_top_up_with_builder_payment() {
         recipient,
         unwrap: false,
     }
-    .mixed_request(&authorization, Some(&top_up), false, None)
+    .mixed_request(
+        &authorization,
+        Some(&top_up),
+        false,
+        None,
+        Some(test_executor()),
+    )
     .expect("sponsored top-up request");
 
     assert_eq!(request.public_unshields.len(), 2);
@@ -458,7 +552,13 @@ fn sponsored_wrapped_native_top_up_coalesces_all_recipient_and_builder_routing()
         recipient,
         unwrap: false,
     }
-    .mixed_request(&authorization, Some(&top_up), false, None)
+    .mixed_request(
+        &authorization,
+        Some(&top_up),
+        false,
+        None,
+        Some(test_executor()),
+    )
     .expect("sponsored wrapped-native top-up request");
 
     assert_eq!(request.public_unshields.len(), 1);
@@ -554,6 +654,154 @@ fn sponsored_output_validation_aggregates_chunks_for_one_logical_leg() {
 }
 
 #[test]
+fn sponsored_plan_output_binds_the_reserved_executor() {
+    use broadcaster_core::contracts::railgun::ActionData;
+
+    let executor = test_executor().executor;
+    let other = Address::from([0x40; 20]);
+    let authorization = test_sponsored_authorization(
+        SponsoredActionKind::Send,
+        Address::from([0x21; 20]),
+        Address::from([0x22; 20]),
+    );
+    let plan = |to: Address, action_data: Option<ActionData>, uses_relay_adapt: bool| {
+        MixedPrivateActionPlan {
+            call: TransactionCall {
+                to,
+                data: Bytes::new(),
+            },
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            chunks: Vec::new(),
+            private_outputs: Vec::new(),
+            public_outputs: Vec::new(),
+            action_data,
+            selected_inputs: Vec::new(),
+            shape: CompositePlanShape {
+                execution: CompositeExecution::Executor(test_executor()),
+                transaction_count: 1,
+                input_count: 1,
+                private_output_count: 1,
+                public_output_count: 0,
+                relay_call_count: 0,
+                uses_relay_adapt,
+            },
+        }
+    };
+    let actions = CompositeRelayActions {
+        min_gas_limit: U256::ZERO,
+        calls: vec![
+            CompositeRelayAction::UnwrapBase {
+                amount: U256::from(5_u8),
+            },
+            CompositeRelayAction::Transfer {
+                token: CompositeRelayActionToken::BaseNative,
+                recipient: authorization.coinbase_payer,
+                amount: U256::from(5_u8),
+            },
+        ],
+    };
+    // The builder's random action-data salt is not part of the comparison.
+    let routed = |account| {
+        actions
+            .action_data(account, FixedBytes::from([3; 31]))
+            .expect("action data")
+    };
+    let no_calls = || ActionData {
+        random: FixedBytes::ZERO,
+        requireSuccess: true,
+        minGasLimit: U256::ZERO,
+        calls: Vec::new(),
+    };
+
+    for (plan, executor, actions) in [
+        (
+            plan(executor, Some(routed(executor)), true),
+            Some(executor),
+            Some(&actions),
+        ),
+        // A zero-payment executor plan settles through `execute` with no calls.
+        (plan(executor, Some(no_calls()), true), Some(executor), None),
+        (plan(other, None, false), None, None),
+    ] {
+        assert_eq!(
+            validate_sponsorship_plan_output(&plan, &authorization, executor, None, actions),
+            Ok(())
+        );
+    }
+    for (plan, executor, actions) in [
+        // Another target, or calls routed through another account.
+        (
+            plan(other, Some(routed(executor)), true),
+            Some(executor),
+            Some(&actions),
+        ),
+        (
+            plan(executor, Some(routed(other)), true),
+            Some(executor),
+            Some(&actions),
+        ),
+        (plan(executor, None, true), Some(executor), None),
+        (
+            plan(executor, Some(routed(executor)), true),
+            Some(executor),
+            None,
+        ),
+        // A direct plan names no adapter.
+        (plan(other, Some(no_calls()), false), None, None),
+    ] {
+        assert_eq!(
+            validate_sponsorship_plan_output(&plan, &authorization, executor, None, actions),
+            Err(SponsorshipError::SponsoredPlanShapeChangeRequired)
+        );
+    }
+}
+
+#[test]
+fn sponsored_executor_estimate_adds_the_executor_overhead() {
+    let wrapped_native =
+        crate::amounts::wrapped_native_token_for_chain(1).expect("ethereum wrapped native");
+    let authorization = test_zero_payment_authorization(
+        SponsoredActionKind::Send,
+        wrapped_native,
+        Address::from([0x22; 20]),
+        test_executor_route(),
+    );
+    let request = SponsoredPrivateIntent::Send {
+        token: wrapped_native,
+        amount: U256::from(7_u8),
+        recipient: AddressData {
+            master_public_key: U256::from(8_u8),
+            viewing_public_key: [9; 32],
+        },
+    }
+    .mixed_request(&authorization, None, false, None, Some(test_executor()))
+    .expect("executor send request");
+    let preview = TransactionBuilder {
+        chain_type: 0,
+        chain_id: 1,
+        railgun_contract: Address::ZERO,
+    }
+    .preview_mixed_private_action_plan(
+        &[test_utxo(wrapped_native, U256::from(1_000_u64))],
+        &request,
+    )
+    .expect("executor preview");
+    let without_executor = MixedPrivateActionRequest {
+        adapter: None,
+        ..request.clone()
+    };
+    let model = RailgunGasModel::for_chain(1);
+    // The overhead the executor Unshield's initial estimate adds with `with_executor(true)`.
+    for mode in [GasEstimateMode::Expected, GasEstimateMode::UpperBound] {
+        assert_eq!(
+            sponsored_approximate_gas(model, mode, &request, &preview),
+            sponsored_approximate_gas(model, mode, &without_executor, &preview) + model.executor()
+        );
+    }
+}
+
+#[test]
 fn pinned_input_and_shape_failures_have_named_outcome() {
     let error = sponsored_rebuild_error(BuildError::PinnedInputsInsufficient(U256::ONE));
     assert_eq!(
@@ -562,7 +810,7 @@ fn pinned_input_and_shape_failures_have_named_outcome() {
     );
     let error = sponsored_rebuild_error(BuildError::CompositePlanShapeChanged {
         expected: Box::new(CompositePlanShape {
-            execution: CompositeExecution::RelayAdapt(Address::ZERO),
+            execution: CompositeExecution::Executor(sponsored_preview_executor(1, Address::ZERO)),
             transaction_count: 1,
             input_count: 1,
             private_output_count: 1,
@@ -571,7 +819,7 @@ fn pinned_input_and_shape_failures_have_named_outcome() {
             uses_relay_adapt: true,
         }),
         actual: Box::new(CompositePlanShape {
-            execution: CompositeExecution::RelayAdapt(Address::ZERO),
+            execution: CompositeExecution::Executor(sponsored_preview_executor(1, Address::ZERO)),
             transaction_count: 2,
             input_count: 1,
             private_output_count: 1,
@@ -608,7 +856,6 @@ fn test_chain_config(wrapped_native: Address) -> EffectiveDesktopChainConfig {
     EffectiveDesktopChainConfig {
         rpc_route: RpcChainRoute::new(1, Vec::<Url>::new()),
         railgun_contract: Address::ZERO,
-        relay_adapt_contract: Some(Address::ZERO),
         wrapped_native_token: Some(wrapped_native),
         finality_depth: 1,
         gas: settings::EffectiveChainGasSettings {
@@ -649,28 +896,6 @@ fn sponsored_quote_uses_buffered_shape_without_extra_percentage_headroom() {
         recipient,
         unwrap: false,
     };
-    let provisional = |mode| {
-        sponsored_provisional_payment_for_intent(
-            1,
-            &chain,
-            &utxos,
-            wrapped_native,
-            payer,
-            Address::ZERO,
-            signer,
-            intent,
-            None,
-            150_000_000,
-            10_000_000,
-            U256::ZERO,
-            SponsoredIncentive::Economy,
-            mode,
-        )
-        .expect("provisional payment")
-    };
-    let expected = provisional(GasEstimateMode::Expected);
-    let ceiling = provisional(GasEstimateMode::UpperBound);
-
     let quote = quote_sponsored_unshield_authorization_limit(
         1,
         &effective_chain,
@@ -688,6 +913,35 @@ fn sponsored_quote_uses_buffered_shape_without_extra_percentage_headroom() {
         signer,
     )
     .expect("sponsored quote");
+    let delegate = effective_chain
+        .accepted_executor_profile()
+        .expect("ethereum executor profile")
+        .delegate();
+    // No signer balance leaves a payment to route, so the quote takes the executor route.
+    assert_eq!(quote.route, SponsoredRoute::Executor { delegate });
+    let executor = Some(sponsored_preview_executor(1, delegate));
+    let provisional = |mode| {
+        sponsored_provisional_payment_for_intent(
+            1,
+            &chain,
+            &utxos,
+            wrapped_native,
+            payer,
+            quote.route,
+            executor,
+            signer,
+            intent,
+            None,
+            150_000_000,
+            10_000_000,
+            U256::ZERO,
+            SponsoredIncentive::Economy,
+            mode,
+        )
+        .expect("provisional payment")
+    };
+    let expected = provisional(GasEstimateMode::Expected);
+    let ceiling = provisional(GasEstimateMode::UpperBound);
 
     assert_eq!(quote.max_transaction_gas_limit, ceiling.outer_gas_limit);
     assert!(quote.max_transaction_gas_limit > expected.outer_gas_limit);
@@ -703,12 +957,7 @@ fn sponsored_quote_uses_buffered_shape_without_extra_percentage_headroom() {
         SponsoredActionKind::Unshield,
         wrapped_native,
         payer,
-        effective_chain
-            .require_railgun()
-            .unwrap()
-            .deployment
-            .relay_adapt_contract
-            .expect("ethereum relay adapt"),
+        quote.route,
         sponsorship_payment(
             exact_gas_limit,
             quote.max_fee_per_gas,
@@ -721,7 +970,7 @@ fn sponsored_quote_uses_buffered_shape_without_extra_percentage_headroom() {
         signer,
     );
     let exact_request = intent
-        .mixed_request(&exact, None, false, None)
+        .mixed_request(&exact, None, false, None, executor)
         .expect("exact request");
     let exact_total = sponsored_total_wrapped_native_spend(
         intent,
@@ -751,7 +1000,6 @@ fn sponsored_quote_uses_buffered_shape_without_extra_percentage_headroom() {
 fn sponsored_unchanged_request_signs_the_exact_gas_limit() {
     let wrapped_native = Address::from([0x91; 20]);
     let payer = Address::from([0x92; 20]);
-    let relay_adapt = Address::from([0x93; 20]);
     let signer = Address::from([0x94; 20]);
     let token = Address::from([0x95; 20]);
     let recipient = Address::from([0x96; 20]);
@@ -769,7 +1017,7 @@ fn sponsored_unchanged_request_signs_the_exact_gas_limit() {
             SponsoredActionKind::Unshield,
             wrapped_native,
             payer,
-            relay_adapt,
+            SponsoredRoute::Direct,
             payment,
             max_fee_per_gas,
             max_priority_fee_per_gas,
@@ -798,7 +1046,7 @@ fn sponsored_unchanged_request_signs_the_exact_gas_limit() {
         format!(
             "{:?}",
             intent
-                .mixed_request(authorization, None, false, None)
+                .mixed_request(authorization, None, false, None, None)
                 .expect("request")
         )
     };
@@ -813,7 +1061,7 @@ fn sponsored_unchanged_request_signs_the_exact_gas_limit() {
             SponsoredActionKind::Unshield,
             wrapped_native,
             payer,
-            relay_adapt,
+            SponsoredRoute::Direct,
             max_fee_per_gas,
             max_priority_fee_per_gas,
             snapshot,
@@ -963,7 +1211,7 @@ fn sponsored_quote_does_not_report_an_intermediate_required_balance() {
 }
 
 #[test]
-fn sponsored_quote_requires_a_legacy_relay_adapt() {
+fn sponsored_quote_needs_an_executor_profile_not_the_legacy_contract() {
     let wrapped_native =
         crate::amounts::wrapped_native_token_for_chain(1).expect("ethereum wrapped native");
     let mut effective_chain =
@@ -982,28 +1230,208 @@ fn sponsored_quote_requires_a_legacy_relay_adapt() {
         wrapped_native,
         U256::from(10_000_000_000_000_000_000_u128),
     )];
+    let quote = |effective_chain: &settings::EffectiveChainConfig| {
+        quote_sponsored_unshield_authorization_limit(
+            1,
+            effective_chain,
+            &utxos,
+            wrapped_native,
+            U256::from(20_000_000_000_000_000_u128),
+            FeeHandlingMode::DeductFromAmount,
+            Address::from([0x84; 20]),
+            false,
+            None,
+            150_000_000,
+            10_000_000,
+            U256::ZERO,
+            SponsoredIncentive::Economy,
+            Address::from([0x85; 20]),
+        )
+    };
 
-    let error = quote_sponsored_unshield_authorization_limit(
-        1,
-        &effective_chain,
-        &utxos,
-        wrapped_native,
-        U256::from(20_000_000_000_000_000_u128),
-        FeeHandlingMode::DeductFromAmount,
-        Address::from([0x84; 20]),
-        false,
-        None,
-        150_000_000,
-        10_000_000,
-        U256::ZERO,
-        SponsoredIncentive::Economy,
-        Address::from([0x85; 20]),
-    )
-    .expect_err("a chain without the legacy contract cannot be sponsored");
+    quote(&effective_chain).expect("a chain without the legacy contract is sponsored");
+    effective_chain
+        .railgun
+        .as_mut()
+        .expect("ethereum railgun")
+        .deployment
+        .relay_adapt_7702_contract = Address::repeat_byte(7);
+    let error = quote(&effective_chain).expect_err("a chain without an executor is not sponsored");
     assert_eq!(
         error.downcast_ref::<SponsorshipError>(),
-        Some(&SponsorshipError::MissingRelayAdapt)
+        Some(&SponsorshipError::MissingExecutorProfile)
     );
+}
+
+#[test]
+fn sponsored_preparation_refuses_a_changed_route() {
+    let profile = settings::build_effective_chain_configs(&settings::WalletSettings::default())
+        .expect("effective chains")
+        .get(1)
+        .expect("ethereum config")
+        .accepted_executor_profile();
+    let executor = SponsoredRoute::Executor {
+        delegate: profile.expect("ethereum executor profile").delegate(),
+    };
+    assert_eq!(validate_sponsored_route(executor, profile, true), Ok(()));
+    assert_eq!(
+        validate_sponsored_route(SponsoredRoute::Direct, profile, false),
+        Ok(())
+    );
+    for (route, profile, needs_executor) in [
+        // The accepted profile changed, or the chain has none now.
+        (
+            SponsoredRoute::Executor {
+                delegate: Address::repeat_byte(7),
+            },
+            profile,
+            false,
+        ),
+        (executor, None, false),
+        // Unwrap or a native top-up can't be direct.
+        (SponsoredRoute::Direct, profile, true),
+    ] {
+        assert_eq!(
+            validate_sponsored_route(route, profile, needs_executor),
+            Err(SponsorshipError::AuthorizationMismatch)
+        );
+    }
+}
+
+#[test]
+fn sponsored_quote_routes_by_credit_unwrap_and_top_up() {
+    let wrapped_native =
+        crate::amounts::wrapped_native_token_for_chain(1).expect("ethereum wrapped native");
+    let effective_chain =
+        settings::build_effective_chain_configs(&settings::WalletSettings::default())
+            .expect("effective chains")
+            .get(1)
+            .cloned()
+            .expect("ethereum config");
+    let delegate = effective_chain
+        .accepted_executor_profile()
+        .expect("ethereum executor profile")
+        .delegate();
+    let executor_route = SponsoredRoute::Executor { delegate };
+    let chain = test_chain_config(wrapped_native);
+    let payer = effective_chain
+        .require_railgun()
+        .unwrap()
+        .coinbase_payer
+        .expect("coinbase payer");
+    let signer = Address::from([0x86; 20]);
+    let recipient = Address::from([0x87; 20]);
+    let amount = U256::from(20_000_000_000_000_000_u128);
+    let (max_fee_per_gas, max_priority_fee_per_gas) = (150_000_000, 10_000_000);
+    let full_credit = U256::from(1_000_000_000_000_000_000_000_u128);
+    // An unfunded wrapped-native Send spends one note for the Send and one for the sponsorship leg.
+    let utxos = [0, 1].map(|position| {
+        test_utxo_at(
+            wrapped_native,
+            U256::from(10_000_000_000_000_000_000_u128),
+            position,
+        )
+    });
+    let send_recipient = AddressData {
+        master_public_key: U256::from(8_u8),
+        viewing_public_key: [9; 32],
+    };
+    let send = |balance| {
+        quote_sponsored_send_authorization_limit(
+            1,
+            &effective_chain,
+            &utxos,
+            wrapped_native,
+            amount,
+            &send_recipient,
+            max_fee_per_gas,
+            max_priority_fee_per_gas,
+            balance,
+            SponsoredIncentive::Economy,
+            signer,
+        )
+        .expect("send quote")
+    };
+    // Each route's own ceiling with no payment to route.
+    let ceiling_cap = |route, executor| {
+        sponsored_provisional_payment_for_intent(
+            1,
+            &chain,
+            &utxos,
+            wrapped_native,
+            payer,
+            route,
+            executor,
+            signer,
+            SponsoredPrivateIntent::Send {
+                token: wrapped_native,
+                amount,
+                recipient: send_recipient,
+            },
+            None,
+            max_fee_per_gas,
+            max_priority_fee_per_gas,
+            full_credit,
+            SponsoredIncentive::Economy,
+            GasEstimateMode::UpperBound,
+        )
+        .expect("ceiling")
+        .outer_gas_cap
+    };
+
+    let unfunded = send(U256::ZERO);
+    assert_eq!(unfunded.route, executor_route);
+    assert!(
+        !unfunded
+            .maximum_payment()
+            .unwrap()
+            .builder_payment
+            .is_zero()
+    );
+
+    // Credit that covers the direct ceiling but not the executor's keeps the action direct.
+    let direct_cap = ceiling_cap(SponsoredRoute::Direct, None);
+    assert!(
+        direct_cap
+            < ceiling_cap(
+                executor_route,
+                Some(sponsored_preview_executor(1, delegate))
+            )
+    );
+    let between = send(direct_cap);
+    assert_eq!(between.route, SponsoredRoute::Direct);
+    assert!(between.maximum_payment().unwrap().builder_payment.is_zero());
+
+    // Unwrap and a native top-up take the executor route even with full credit.
+    let top_up = DesktopNativeTopUpPlan {
+        recipient,
+        wrapped_native_token: wrapped_native,
+        native_amount: U256::from(100_u64),
+        wrapped_native_amount: native_top_up_wrapped_native_amount(U256::from(100_u64)),
+    };
+    let unshield_route = |unwrap, native_top_up| {
+        quote_sponsored_unshield_authorization_limit(
+            1,
+            &effective_chain,
+            &utxos,
+            wrapped_native,
+            amount,
+            FeeHandlingMode::DeductFromAmount,
+            recipient,
+            unwrap,
+            native_top_up,
+            max_fee_per_gas,
+            max_priority_fee_per_gas,
+            full_credit,
+            SponsoredIncentive::Economy,
+            signer,
+        )
+        .expect("unshield quote")
+        .route
+    };
+    assert_eq!(unshield_route(true, None), executor_route);
+    assert_eq!(unshield_route(false, Some(&top_up)), executor_route);
+    assert_eq!(unshield_route(false, None), SponsoredRoute::Direct);
 }
 
 #[test]
@@ -1021,12 +1449,13 @@ fn sponsored_wrapped_native_quote_binds_canonical_coalesced_total() {
         .unwrap()
         .coinbase_payer
         .expect("coinbase payer");
-    let relay_adapt: Address = effective_chain
-        .require_railgun()
-        .unwrap()
-        .deployment
-        .relay_adapt_contract
-        .expect("ethereum relay adapt");
+    let executor = Some(sponsored_preview_executor(
+        1,
+        effective_chain
+            .accepted_executor_profile()
+            .expect("ethereum executor profile")
+            .delegate(),
+    ));
     let signer = Address::from([0x71; 20]);
     let recipient = Address::from([0x72; 20]);
     let entered_amount = U256::from(1_596_000_000_000_211_u128);
@@ -1069,14 +1498,14 @@ fn sponsored_wrapped_native_quote_binds_canonical_coalesced_total() {
             SponsoredActionKind::Unshield,
             wrapped_native,
             payer,
-            relay_adapt,
+            quote.route,
             payment,
             quote.max_fee_per_gas,
             quote.max_priority_fee_per_gas,
             signer,
         );
         let request = intent
-            .mixed_request(&authorization, None, false, None)
+            .mixed_request(&authorization, None, false, None, executor)
             .expect("canonical request");
         let (_, canonical_total) = optional_sponsored_wrapped_native_leg_amount(&request)
             .expect("valid sponsored leg")

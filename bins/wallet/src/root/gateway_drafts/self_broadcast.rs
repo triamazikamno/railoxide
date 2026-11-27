@@ -1,9 +1,10 @@
 //! Self-broadcast inputs are evaluated without creating native editable forms.
 use super::*;
 use crate::root::private_action::{
-    PrivateEstimateOutput, PublicBalanceFundingEstimate, SelfBroadcastFundingMode,
-    SelfBroadcastNativeBalanceState, SponsoredAssetFee, SponsoredFundingEstimateState,
-    default_self_broadcast_gas_payer_uuid, self_broadcast_gas_payer_label,
+    PrivateEstimateOutput, PublicBalanceFundingEstimate, SPONSORED_SIGNER_HIDDEN_NOTE,
+    SelfBroadcastFundingMode, SelfBroadcastNativeBalanceState, SponsoredAssetFee,
+    SponsoredFundingEstimateState, default_self_broadcast_gas_payer_uuid,
+    self_broadcast_gas_payer_accounts_for_funding, self_broadcast_gas_payer_label,
     self_broadcast_gas_payer_random_candidate, self_broadcast_initial_gas_values,
     self_broadcast_native_balance_amount, self_broadcast_native_balance_label,
     self_broadcast_native_balance_state, sponsored_estimate_failure_state,
@@ -533,7 +534,10 @@ impl WalletRoot {
             .into_iter()
             .find(|account| Some(account.public_account_uuid.as_str()) == signer.as_deref())
             .ok_or_else(|| eyre::eyre!("Choose a Public account for this transaction."))?;
-        if let Some(reason) = signer_unavailable_reason(&signer) {
+        if let Some(reason) = signer_unavailable_reason(
+            &signer,
+            matches!(funding, GatewayPrivateFunding::Sponsorship { .. }),
+        ) {
             eyre::bail!(reason);
         }
         let options = self.gateway_self_broadcast_options(input);
@@ -764,19 +768,8 @@ impl WalletRoot {
     ) -> GatewayPrivateSelfBroadcastOptions {
         let mut options = GatewayPrivateSelfBroadcastOptions::default();
         let accounts = self.gateway_private_signers(&input.wallet);
-        let eligible_accounts = accounts
-            .iter()
-            .filter(|account| signer_unavailable_reason(account).is_none())
-            .cloned()
-            .collect::<Vec<_>>();
-        options.default_signer =
-            default_self_broadcast_gas_payer_uuid(&eligible_accounts).map(|uuid| uuid.to_string());
         options.show_sponsorship =
             sponsored_funding_choice_visible(self.effective_chain_configs.get(input.chain_id));
-        options.sponsorship_unavailable = sponsored_self_broadcast_availability_reason(
-            self.effective_chain_configs.get(input.chain_id),
-        )
-        .map(str::to_owned);
         let (selected, sponsored) = match &input.delivery {
             GatewayPrivateDelivery::SelfBroadcast {
                 delivery:
@@ -789,6 +782,20 @@ impl WalletRoot {
             ),
             GatewayPrivateDelivery::Broadcaster(_) => (None, false),
         };
+        let eligible_accounts = accounts
+            .iter()
+            .filter(|account| signer_unavailable_reason(account, sponsored).is_none())
+            .cloned()
+            .collect::<Vec<_>>();
+        options.default_signer =
+            default_self_broadcast_gas_payer_uuid(&eligible_accounts).map(|uuid| uuid.to_string());
+        // An ineligible signer is reported on the signer, so the funding choice stays open.
+        options.sponsorship_unavailable = sponsored_self_broadcast_availability_reason(
+            self.effective_chain_configs.get(input.chain_id),
+            self.chain_has_executor_owner(input.chain_id),
+            None,
+        )
+        .map(str::to_owned);
         if let GatewayPrivateDelivery::SelfBroadcast {
             delivery: GatewayPrivateSelfBroadcastInput::SelfBroadcast { fee, funding, .. },
         } = &input.delivery
@@ -804,7 +811,18 @@ impl WalletRoot {
                         .map(str::to_owned);
             }
         }
-        options.signers = accounts
+        // Sponsorship offers only accounts that can sign sponsored transactions, as the desktop.
+        let offered = self_broadcast_gas_payer_accounts_for_funding(
+            accounts.clone(),
+            if sponsored {
+                SelfBroadcastFundingMode::PrivateSponsorship
+            } else {
+                SelfBroadcastFundingMode::PublicBalance
+            },
+        );
+        options.signer_note =
+            (offered.len() < accounts.len()).then(|| SPONSORED_SIGNER_HIDDEN_NOTE.to_owned());
+        options.signers = offered
             .iter()
             .map(|account| {
                 let mut choice = GatewayPrivateSignerChoice::default();
@@ -816,7 +834,8 @@ impl WalletRoot {
                     input.chain_id,
                     &account.public_account_uuid,
                 );
-                choice.unavailable = signer_unavailable_reason(account).map(str::to_owned);
+                choice.unavailable =
+                    signer_unavailable_reason(account, sponsored).map(str::to_owned);
                 choice.random_candidate = choice.unavailable.is_none()
                     && if sponsored {
                         Some(account.public_account_uuid.as_str()) != selected
@@ -833,8 +852,16 @@ impl WalletRoot {
             .collect();
         options.signer_error = selected.and_then(|uuid| {
             match options.signers.iter().find(|choice| choice.id == uuid) {
+                // An active account the funding doesn't offer is refused with its reason.
                 None => Some(
-                    "The selected Public account is unavailable. Choose a signer again.".into(),
+                    accounts
+                        .iter()
+                        .find(|account| account.public_account_uuid == uuid)
+                        .and_then(|account| signer_unavailable_reason(account, sponsored))
+                        .unwrap_or(
+                            "The selected Public account is unavailable. Choose a signer again.",
+                        )
+                        .into(),
                 ),
                 Some(choice) if choice.unavailable.is_some() => choice.unavailable.clone(),
                 Some(_)
@@ -854,7 +881,15 @@ impl WalletRoot {
     }
 }
 
-fn signer_unavailable_reason(account: &PublicAccountMetadata) -> Option<&'static str> {
+/// Why `account` can't sign this draft's transaction; `sponsored` drafts take only accounts that
+/// can sign sponsored transactions.
+fn signer_unavailable_reason(
+    account: &PublicAccountMetadata,
+    sponsored: bool,
+) -> Option<&'static str> {
+    if sponsored && !wallet_ops::sponsored_signer_eligible(&account.source) {
+        return Some(SPONSORED_SIGNER_HIDDEN_NOTE);
+    }
     (account.source == PublicAccountSource::HardwareDerived && !cfg!(feature = "hardware"))
         .then_some("Hardware signing is unavailable in this desktop build.")
 }

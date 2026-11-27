@@ -12,5 +12,6 @@ mod poi_contexts;
 mod public_broadcaster;
 mod self_broadcast;
 mod signer;
+mod sponsored_executor_fork;
 mod sync_start;
 mod utxos;

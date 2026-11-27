@@ -231,7 +231,7 @@ impl WalletRoot {
                 self.generate_send_calldata_authorized(
                     key,
                     authorization,
-                    authorization_limit,
+                    authorization_limit.as_ref(),
                     fee_review.as_deref(),
                     window,
                     cx,
@@ -256,7 +256,7 @@ impl WalletRoot {
                 self.request_private_send_hardware_authorization_with_gas_password(
                     key,
                     password,
-                    authorization_limit,
+                    authorization_limit.as_ref(),
                     execution,
                     window,
                     cx,
@@ -272,7 +272,7 @@ impl WalletRoot {
                 self.generate_unshield_calldata_authorized(
                     key,
                     authorization,
-                    authorization_limit,
+                    authorization_limit.as_ref(),
                     fee_review.as_deref(),
                     window,
                     cx,
@@ -297,7 +297,7 @@ impl WalletRoot {
                 self.request_private_unshield_hardware_authorization_with_gas_password(
                     key,
                     password,
-                    authorization_limit,
+                    authorization_limit.as_ref(),
                     execution,
                     window,
                     cx,

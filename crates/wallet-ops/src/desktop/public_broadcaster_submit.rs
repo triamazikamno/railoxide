@@ -4,7 +4,7 @@ use super::public_broadcaster_node::{
 };
 use super::*;
 use alloy::sol_types::SolCall;
-use broadcaster_core::contracts::railgun::{RelayAdapt7702, relayCall};
+use broadcaster_core::contracts::railgun::RelayAdapt7702;
 use broadcaster_core::transact::{
     BroadcasterAuthorization, BroadcasterTransactRequestType, compute_railgun_txid,
     railgun_txid_leaf_hash,
@@ -200,8 +200,7 @@ pub(crate) fn public_broadcaster_transact_params(
             "broadcaster executor delivery requires the current execute wrapper"
         ));
     }
-    let mut other =
-        sdk_broadcaster_route_fields(uses_executor || data.starts_with(&relayCall::SELECTOR));
+    let mut other = sdk_broadcaster_route_fields(uses_executor);
     if authorization.is_some() {
         let gas_limit = transaction.gas.ok_or_else(|| {
             eyre!("executor broadcaster delivery requires an estimated gas limit")

@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wallet_ops::{
-    PublicBroadcasterResultKind, SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress,
-    SubmissionRouteState, TransactionGenerationStage,
+    PublicBroadcasterResultKind, SubmissionRouteProgress, SubmissionRouteState,
+    TransactionGenerationStage,
 };
 
 use super::types::{
@@ -286,13 +286,7 @@ pub(in crate::root) fn private_broadcaster_progress_is_successful(
                 || progress
                     .sponsored_self_broadcast_outcome
                     .as_ref()
-                    .is_some_and(|outcome| {
-                        matches!(
-                            outcome,
-                            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt)
-                                if receipt.status
-                        )
-                    })
+                    .is_some_and(|outcome| outcome.execution_status() == Some(true))
         }
     }
 }
@@ -433,6 +427,31 @@ pub(in crate::root) fn finish_private_self_broadcast_progress_steps_at_stage(
 ) {
     apply_private_broadcaster_progress_stage(steps, final_stage);
     finish_private_self_broadcast_progress_steps(steps, receipt_status);
+}
+
+pub(in crate::root) const SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE: &str =
+    "The execution is not confirmed yet. This operation remains available in Stealth accounts.";
+
+/// Ends a self-broadcast's steps at `final_stage` on its `execution_status`. A receipt whose
+/// execution is not confirmed points to Stealth accounts.
+pub(in crate::root) fn finish_private_self_broadcast_progress_result(
+    progress: &mut PrivateBroadcasterProgressState,
+    final_stage: TransactionGenerationStage,
+    has_receipt: bool,
+    execution_status: Option<bool>,
+) {
+    ensure_private_broadcaster_progress_stage(progress, final_stage);
+    finish_private_self_broadcast_progress_steps_at_stage(
+        &mut progress.steps,
+        final_stage,
+        execution_status,
+    );
+    if has_receipt
+        && execution_status.is_none()
+        && let Some(step) = progress.steps.last_mut()
+    {
+        step.message = Some(Arc::from(SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE));
+    }
 }
 
 pub(in crate::root) fn fail_private_broadcaster_progress_steps_at_stage(

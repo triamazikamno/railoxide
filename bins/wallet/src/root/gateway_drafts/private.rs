@@ -319,7 +319,8 @@ mod tests {
                     output(root, &input).err(),
                     Some(wallet_ops::ExecutorRouteUnavailable::NoExecutorOwner.to_string())
                 );
-                // Private sponsorship keeps its legacy RelayAdapt route.
+                // Sponsorship takes the executor route itself, so its own gate refuses the draft:
+                // there is no legacy route to offer it on.
                 input.delivery = GatewayPrivateDelivery::SelfBroadcast {
                     delivery: GatewayPrivateSelfBroadcastInput::SelfBroadcast {
                         signer: None,
@@ -336,6 +337,132 @@ mod tests {
                         native_top_up: None
                     })
                 ));
+                assert_eq!(
+                    root.gateway_self_broadcast_options(&input)
+                        .sponsorship_unavailable
+                        .as_deref(),
+                    Some(
+                        "Sponsored self-broadcast needs this wallet's stealth account, which this session doesn't have."
+                    )
+                );
+            });
+        });
+        cx.update(|window, _| window.remove_window());
+        drop(host);
+        drop(root);
+        cx.run_until_parked();
+        drop(entered);
+        drop(runtime);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn sponsored_drafts_offer_only_seed_derived_and_imported_signers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::root::private_action::SPONSORED_SIGNER_HIDDEN_NOTE;
+        let path = std::env::temp_dir().join(format!(
+            "gateway-private-sponsored-signers-{:032x}",
+            rand::random::<u128>()
+        ));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let entered = runtime.enter();
+        cx.update(gpui_component::init);
+        let mut root = None;
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let wallet =
+                crate::root::tests::public_accounts::fixture_root(&path, &runtime, window, cx);
+            root = Some(wallet.clone());
+            gpui_component::Root::new(wallet, window, cx)
+        });
+        let root = root.unwrap();
+        cx.update(|_, cx| {
+            root.update(cx, |root, _| {
+                let software = root.public_accounts[0].clone();
+                let mut ledger = software.clone();
+                ledger.public_account_uuid = "ledger".into();
+                ledger.source = PublicAccountSource::HardwareDerived;
+                let mut stealth = software.clone();
+                stealth.public_account_uuid = "stealth".into();
+                stealth.source = PublicAccountSource::ExecutorDerived(
+                    serde_json::from_value(serde_json::json!({
+                        "chain_id": 1,
+                        "index": 5,
+                        "operation": wallet_ops::vault::ExecutorOperationId::random().unwrap(),
+                    }))
+                    .unwrap(),
+                );
+                root.public_accounts = vec![software, ledger, stealth];
+                // The offered signers' unavailability and random eligibility, for a restored
+                // Ledger selection under `funding`.
+                let signers = |root: &WalletRoot, funding| {
+                    let mut input = GatewayPrivateDraftInput::default();
+                    input.wallet = "preview".into();
+                    input.chain_id = 1;
+                    input.delivery = GatewayPrivateDelivery::SelfBroadcast {
+                        delivery: GatewayPrivateSelfBroadcastInput::SelfBroadcast {
+                            signer: Some("ledger".into()),
+                            funding,
+                            fee: GatewayPrivateGasFee::Auto {},
+                        },
+                    };
+                    let options = root.gateway_self_broadcast_options(&input);
+                    let choices = options
+                        .signers
+                        .iter()
+                        .map(|choice| {
+                            (
+                                choice.id.clone(),
+                                choice.unavailable.clone(),
+                                choice.random_candidate,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    (
+                        options.default_signer,
+                        options.signer_note,
+                        options.signer_error,
+                        choices,
+                    )
+                };
+
+                // Sponsorship offers only the eligible account and notes why, and refuses the
+                // restored Ledger selection with the reason.
+                let reason = Some(SPONSORED_SIGNER_HIDDEN_NOTE.to_owned());
+                assert_eq!(
+                    signers(
+                        root,
+                        GatewayPrivateFunding::Sponsorship {
+                            incentive: GatewayPrivateIncentive::Standard {},
+                        }
+                    ),
+                    (
+                        Some("account-0".to_owned()),
+                        reason.clone(),
+                        reason,
+                        vec![("account-0".to_owned(), None, true)]
+                    )
+                );
+
+                // Public-balance funding offers them all, with no note.
+                let hardware = (!cfg!(feature = "hardware"))
+                    .then(|| "Hardware signing is unavailable in this desktop build.".to_owned());
+                assert_eq!(
+                    signers(root, GatewayPrivateFunding::PublicBalance {}),
+                    (
+                        None,
+                        None,
+                        hardware.clone(),
+                        vec![
+                            ("account-0".to_owned(), None, true),
+                            ("ledger".to_owned(), hardware, false),
+                            ("stealth".to_owned(), None, true),
+                        ]
+                    )
+                );
             });
         });
         cx.update(|window, _| window.remove_window());

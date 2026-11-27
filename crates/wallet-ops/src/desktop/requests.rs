@@ -103,22 +103,6 @@ impl RailgunSpendSigner for DesktopPrivateSpendSigner<'_> {
 }
 
 impl DesktopPrivateSpendAuthorization {
-    pub(super) fn split_hardware_gas_payment(
-        self,
-        view: &vault::DesktopViewSession,
-    ) -> Result<(Self, Option<Self>)> {
-        match self {
-            Self::HardwareExecutor(mut hardware) if hardware.is_gas_payment() => {
-                let private = hardware.take_private_signer(view)?;
-                Ok((
-                    Self::PreauthorizedSigner(private),
-                    Some(Self::HardwareExecutor(hardware)),
-                ))
-            }
-            other => Ok((other, None)),
-        }
-    }
-
     pub(crate) fn executor_spend_grant<'a>(
         &'a self,
         store: &vault::DesktopVaultStore,
@@ -555,6 +539,8 @@ pub struct DesktopSponsoredSendCalldataRequest {
     pub gas_fee: SelfBroadcastGasFeeSelection,
     pub incentive: SponsoredIncentive,
     pub authorization_limit: SponsoredAuthorizationLimit,
+    /// The operation to reserve when the limit's route is the executor.
+    pub executor_operation: Option<vault::ExecutorOperationId>,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
 }
 
@@ -576,6 +562,8 @@ pub struct DesktopSponsoredUnshieldCalldataRequest {
     pub gas_fee: SelfBroadcastGasFeeSelection,
     pub incentive: SponsoredIncentive,
     pub authorization_limit: SponsoredAuthorizationLimit,
+    /// The operation to reserve when the limit's route is the executor.
+    pub executor_operation: Option<vault::ExecutorOperationId>,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
 }
 
@@ -592,6 +580,8 @@ pub struct DesktopPreparedSponsoredSelfBroadcastRequest {
     pub trezor_pin_matrix_provider: Option<HardwareTrezorPinMatrixProvider>,
     pub public_account_uuid: String,
     pub prepared: PreparedSponsoredCall,
+    /// The reserved executor that `prepared` calls on the executor route.
+    pub executor: Option<Arc<PreparedExecutorOperation>>,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
     pub command_rx: watch::Receiver<SponsoredSelfBroadcastCommand>,
     pub event_tx: Option<SelfBroadcastSessionEventSender>,
@@ -618,6 +608,8 @@ pub struct DesktopSponsoredSendSelfBroadcastRequest {
     pub gas_fee: SelfBroadcastGasFeeSelection,
     pub incentive: SponsoredIncentive,
     pub authorization_limit: SponsoredAuthorizationLimit,
+    /// The operation to reserve when the limit's route is the executor.
+    pub executor_operation: Option<vault::ExecutorOperationId>,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
     pub command_rx: watch::Receiver<SponsoredSelfBroadcastCommand>,
     pub event_tx: Option<SelfBroadcastSessionEventSender>,
@@ -647,6 +639,8 @@ pub struct DesktopSponsoredUnshieldSelfBroadcastRequest {
     pub gas_fee: SelfBroadcastGasFeeSelection,
     pub incentive: SponsoredIncentive,
     pub authorization_limit: SponsoredAuthorizationLimit,
+    /// The operation to reserve when the limit's route is the executor.
+    pub executor_operation: Option<vault::ExecutorOperationId>,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
     pub command_rx: watch::Receiver<SponsoredSelfBroadcastCommand>,
     pub event_tx: Option<SelfBroadcastSessionEventSender>,

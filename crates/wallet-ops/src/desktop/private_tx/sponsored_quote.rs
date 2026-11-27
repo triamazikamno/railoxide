@@ -23,12 +23,20 @@ impl SponsoredPrivateIntent {
         }
     }
 
+    /// Unwrap-to-native and a native top-up always take the executor route.
+    pub(super) const fn needs_executor(self, native_top_up: bool) -> bool {
+        native_top_up || matches!(self, Self::Unshield { unwrap: true, .. })
+    }
+
+    /// The request on `authorization`'s route. An executor route needs `executor`, the reserved
+    /// account, or a preview's placeholder for it.
     pub(super) fn mixed_request(
         self,
         authorization: &SponsoredAuthorization,
         native_top_up: Option<&DesktopNativeTopUpPlan>,
         verify_proof: bool,
         rebuild: Option<MixedPrivateActionRebuildConstraint>,
+        executor: Option<ExecutorContext>,
     ) -> std::result::Result<MixedPrivateActionRequest, SponsorshipError> {
         let private_sends = match self {
             Self::Send {
@@ -117,6 +125,7 @@ impl SponsoredPrivateIntent {
                 }
             }
         }
+        let adapter = sponsored_adapter(authorization.route, executor, calls.is_empty())?;
         if !calls.is_empty() {
             coalesce_sponsored_wrapped_native_leg(
                 &mut public_unshields,
@@ -124,10 +133,6 @@ impl SponsoredPrivateIntent {
                 authorization.wrapped_native_token,
             )?;
         }
-        // A zero builder payment can leave a direct plan, which must not name an adapter.
-        let adapter = (!calls.is_empty()).then_some(CompositeAdapter::RelayAdapt(
-            authorization.relay_adapt_contract,
-        ));
         let relay_actions = (!calls.is_empty()).then_some(CompositeRelayActions {
             min_gas_limit: U256::ZERO,
             calls,
@@ -143,6 +148,23 @@ impl SponsoredPrivateIntent {
             spend_up_to: false,
             rebuild,
         })
+    }
+}
+
+/// The adapter a request on `route` names. A direct `transact` routes nothing. An executor plan
+/// settles through `execute` even with no calls, so its execution signature binds a
+/// zero-payment build too.
+fn sponsored_adapter(
+    route: SponsoredRoute,
+    executor: Option<ExecutorContext>,
+    no_calls: bool,
+) -> std::result::Result<Option<CompositeAdapter>, SponsorshipError> {
+    match (route, executor) {
+        (SponsoredRoute::Direct, None) if no_calls => Ok(None),
+        (SponsoredRoute::Executor { delegate }, Some(context)) if context.delegate == delegate => {
+            Ok(Some(CompositeAdapter::Executor(context)))
+        }
+        _ => Err(SponsorshipError::AuthorizationMismatch),
     }
 }
 
@@ -244,7 +266,7 @@ pub fn sponsored_unshield_action_fingerprint(
 }
 
 /// Gas in `mode` without the buffer, which [`sponsorship_payment_from_estimate`] adds.
-fn sponsored_approximate_gas(
+pub(super) fn sponsored_approximate_gas(
     model: &RailgunGasModel,
     mode: GasEstimateMode,
     request: &MixedPrivateActionRequest,
@@ -269,9 +291,100 @@ fn sponsored_approximate_gas(
             relay_call_count: preview.shape.relay_call_count,
             uses_relay_adapt: preview.shape.uses_relay_adapt,
             unwrap_count,
-            executor: false,
+            // The expected execution and delegation gas, as the executor Unshield estimates it.
+            executor: matches!(request.adapter, Some(CompositeAdapter::Executor(_))),
         },
     )
+}
+
+/// A proofless preview's executor. No account is reserved; previews only check the chain.
+pub(super) const fn sponsored_preview_executor(
+    chain_id: u64,
+    delegate: Address,
+) -> ExecutorContext {
+    ExecutorContext {
+        chain_id,
+        executor: Address::ZERO,
+        delegate,
+        execution_nonce: U256::ZERO,
+    }
+}
+
+/// Gas in `mode` of `intent` under `authorization`, previewed without proofs. Refuses a plan
+/// the POI-spendable wrapped native can't fund.
+fn sponsored_preview_gas(
+    tx_builder: &TransactionBuilder,
+    utxos: &[Utxo],
+    authorization: &SponsoredAuthorization,
+    intent: SponsoredPrivateIntent,
+    native_top_up: Option<&DesktopNativeTopUpPlan>,
+    executor: Option<ExecutorContext>,
+    mode: GasEstimateMode,
+) -> Result<u64> {
+    let wrapped_native = authorization.wrapped_native_token;
+    let request = intent.mixed_request(authorization, native_top_up, false, None, executor)?;
+    let public_wrapped_native_spend = request_public_token_spend(&request, wrapped_native)?;
+    let required_wrapped_native =
+        sponsored_total_wrapped_native_spend(intent, public_wrapped_native_spend, wrapped_native)?;
+    let poi_spendable_wrapped_native = poi_spendable_token_balance(utxos, wrapped_native);
+    if poi_spendable_wrapped_native < required_wrapped_native {
+        return Err(SponsorshipError::InsufficientWrappedNativeForQuote {
+            available: poi_spendable_wrapped_native,
+        }
+        .into());
+    }
+    let preview = tx_builder.preview_mixed_private_action_plan(utxos, &request)?;
+    Ok(sponsored_approximate_gas(
+        RailgunGasModel::for_chain(tx_builder.chain_id),
+        mode,
+        &request,
+        &preview,
+    ))
+}
+
+/// The quote's route, with a placeholder executor on the executor route. An action stays direct
+/// only without unwrap or a native top-up, and when the signer's credit covers its direct plan's
+/// ceiling, which leaves no payment for an executor to route. `direct` is that plan's
+/// zero-payment authorization. The executor route's ceiling is higher by its overhead.
+fn sponsored_quote_route(
+    tx_builder: &TransactionBuilder,
+    utxos: &[Utxo],
+    direct: &SponsoredAuthorization,
+    intent: SponsoredPrivateIntent,
+    native_top_up: bool,
+    gas_limit_buffer: u64,
+    profile: settings::ExecutorProfile,
+) -> Result<(SponsoredRoute, Option<ExecutorContext>)> {
+    if !intent.needs_executor(native_top_up) {
+        let gas = sponsored_preview_gas(
+            tx_builder,
+            utxos,
+            direct,
+            intent,
+            None,
+            None,
+            GasEstimateMode::UpperBound,
+        )?;
+        let ceiling = sponsorship_payment_from_estimate(
+            gas,
+            gas_limit_buffer,
+            direct.max_fee_per_gas,
+            direct.signer_native_balance_snapshot,
+            direct.incentive,
+        )?;
+        if ceiling.builder_payment.is_zero() {
+            return Ok((SponsoredRoute::Direct, None));
+        }
+    }
+    Ok((
+        SponsoredRoute::Executor {
+            delegate: profile.delegate(),
+        },
+        Some(sponsored_preview_executor(
+            tx_builder.chain_id,
+            profile.delegate(),
+        )),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,7 +394,8 @@ pub(super) fn sponsored_provisional_payment_for_intent(
     utxos: &[Utxo],
     wrapped_native: Address,
     payer: Address,
-    relay_adapt: Address,
+    route: SponsoredRoute,
+    executor: Option<ExecutorContext>,
     signer: Address,
     intent: SponsoredPrivateIntent,
     native_top_up: Option<&DesktopNativeTopUpPlan>,
@@ -296,36 +410,26 @@ pub(super) fn sponsored_provisional_payment_for_intent(
         chain_id,
         railgun_contract: chain.railgun_contract,
     };
-    let poi_spendable_wrapped_native = poi_spendable_token_balance(utxos, wrapped_native);
-    let gas_model = RailgunGasModel::for_chain(chain_id);
     let preview_gas = |payment: SponsorshipPayment| -> Result<u64> {
         let authorization = sponsored_authorization(
             intent.action(),
             wrapped_native,
             payer,
-            relay_adapt,
+            route,
             payment,
             max_fee_per_gas,
             max_priority_fee_per_gas,
             signer,
         );
-        let request = intent.mixed_request(&authorization, native_top_up, false, None)?;
-        let public_wrapped_native_spend = request_public_token_spend(&request, wrapped_native)?;
-        let required_wrapped_native = sponsored_total_wrapped_native_spend(
+        sponsored_preview_gas(
+            &tx_builder,
+            utxos,
+            &authorization,
             intent,
-            public_wrapped_native_spend,
-            wrapped_native,
-        )?;
-        if poi_spendable_wrapped_native < required_wrapped_native {
-            return Err(SponsorshipError::InsufficientWrappedNativeForQuote {
-                available: poi_spendable_wrapped_native,
-            }
-            .into());
-        }
-        let preview = tx_builder.preview_mixed_private_action_plan(utxos, &request)?;
-        Ok(sponsored_approximate_gas(
-            gas_model, mode, &request, &preview,
-        ))
+            native_top_up,
+            executor,
+            mode,
+        )
     };
     let initial_payment = sponsorship_payment(
         0,
@@ -383,9 +487,9 @@ fn quote_sponsored_authorization_limit(
         .require_railgun()?
         .coinbase_payer
         .ok_or(SponsorshipError::MissingCoinbasePayer)?;
-    let relay_adapt = chain
-        .relay_adapt_contract
-        .ok_or(SponsorshipError::MissingRelayAdapt)?;
+    let profile = effective_chain
+        .accepted_executor_profile()
+        .ok_or(SponsorshipError::MissingExecutorProfile)?;
     if effective_chain
         .require_railgun()?
         .sponsored_bundle_relays
@@ -393,6 +497,34 @@ fn quote_sponsored_authorization_limit(
     {
         return Err(SponsorshipError::MissingRelay.into());
     }
+    let direct = sponsored_authorization(
+        intent.action(),
+        wrapped_native,
+        payer,
+        SponsoredRoute::Direct,
+        sponsorship_payment(
+            0,
+            max_fee_per_gas,
+            signer_native_balance_snapshot,
+            incentive,
+        )?,
+        max_fee_per_gas,
+        max_priority_fee_per_gas,
+        signer,
+    );
+    let (route, executor) = sponsored_quote_route(
+        &TransactionBuilder {
+            chain_type: 0,
+            chain_id,
+            railgun_contract: chain.railgun_contract,
+        },
+        utxos,
+        &direct,
+        intent,
+        native_top_up.is_some(),
+        chain.gas.gas_limit_buffer,
+        profile,
+    )?;
     let provisional_payment = |mode| {
         sponsored_provisional_payment_for_intent(
             chain_id,
@@ -400,7 +532,8 @@ fn quote_sponsored_authorization_limit(
             utxos,
             wrapped_native,
             payer,
-            relay_adapt,
+            route,
+            executor,
             signer,
             intent,
             native_top_up,
@@ -440,14 +573,14 @@ fn quote_sponsored_authorization_limit(
         intent.action(),
         wrapped_native,
         payer,
-        relay_adapt,
+        route,
         ceiling_payment,
         max_fee_per_gas,
         max_priority_fee_per_gas,
         signer,
     );
     let maximum_request =
-        intent.mixed_request(&maximum_authorization, native_top_up, false, None)?;
+        intent.mixed_request(&maximum_authorization, native_top_up, false, None, executor)?;
     let public_wrapped_native_spend = maximum_request
         .public_unshields
         .iter()
@@ -465,7 +598,7 @@ fn quote_sponsored_authorization_limit(
         intent.action(),
         wrapped_native,
         payer,
-        relay_adapt,
+        route,
         max_fee_per_gas,
         max_priority_fee_per_gas,
         signer_native_balance_snapshot,

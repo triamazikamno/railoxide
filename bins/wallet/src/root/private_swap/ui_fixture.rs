@@ -367,6 +367,20 @@
 //!   Self-broadcast gas quotes remain live. Whatever asset the form holds, an approved Send or
 //!   Unshield stops with the fixture's error before executor account preparation, proof
 //!   generation or submission, so no record of that action is written.
+//! - `sponsored-signers` lets the Private tab's Send offer the same stand-in 1.0 as
+//!   `delivery:`, so the signer picker of Self-broadcast funded by Block builder sponsorship
+//!   can be looked at on an unfunded wallet. The network's private session must be started.
+//!   The self-broadcast signer pickers list two synthesized active Public accounts after the
+//!   wallet's own: Ledger, a Ledger account, and Stealth #7, a stealth account of the
+//!   network. The sponsorship choice takes the wallet's stealth account as present, for
+//!   display only. Public balance offers every account; switching to sponsorship hides the
+//!   two and says why under the picker. A selected Ledger or stealth account is hidden too,
+//!   and an eligible signer must be chosen. Switching straight back to Public balance shows
+//!   the original selection again. The synthesized accounts are never stored or signed with,
+//!   and choosing one leaves Submit disabled.
+//!   Estimates and gas quotes stay live over the wallet's own notes, so a sponsored estimate
+//!   is never ready. An approved Send stops with the fixture's error before executor account
+//!   preparation, proof generation or submission, so nothing is reserved, signed or written.
 //! - `hints:<state>` replaces the amount statistics of Shield's and Unshield's privacy hints with
 //!   a stand-in snapshot: fresh in `fresh`, `direct-exit` and `no-repeat`, out of date in
 //!   `out-of-date`. Nothing is fetched or stored. Public's Add account button becomes Preview
@@ -567,8 +581,8 @@ pub(in crate::root) use amount_hints::{
 pub(in crate::root) use wallet_stand_ins::hardware_unlock_warning;
 pub(in crate::root) use wallet_stand_ins::{
     fill_logs, hardware_derive, holds_delivery, holds_send_review, send_asset, setup_swap_token,
-    shows_utxos, tor_rotation, tron, unshield_asset, update_check, utxo_finality_context,
-    utxo_rows, walletconnect_request,
+    shows_utxos, sponsored_signer_accounts, sponsored_signers, tor_rotation, tron, unshield_asset,
+    update_check, utxo_finality_context, utxo_rows, walletconnect_request,
 };
 pub(super) use wallet_stand_ins::{locked_sell_value, max_asset};
 
@@ -617,6 +631,7 @@ enum Mode {
     BroadcasterProgress(BroadcasterProgress),
     BroadcasterReview,
     Delivery(Delivery),
+    SponsoredSigners,
     Hints(Hints),
     HardwareDerive,
     #[cfg(feature = "hardware")]

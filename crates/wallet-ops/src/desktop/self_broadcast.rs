@@ -56,12 +56,10 @@ impl SelfBroadcastTxOutcome {
     #[must_use]
     pub const fn execution_status(&self) -> Option<bool> {
         match self {
-            Self::Receipt(receipt) => Some(receipt.status),
-            Self::ExecutorReceipt { receipt, state } => match (receipt.status, state) {
-                (false, _) => Some(false),
-                (true, vault::ExecutorPayloadState::Resolved) => Some(true),
-                (true, vault::ExecutorPayloadState::Pending) => None,
-            },
+            Self::Receipt(receipt) => receipt_execution_status(receipt.status, None),
+            Self::ExecutorReceipt { receipt, state } => {
+                receipt_execution_status(receipt.status, Some(*state))
+            }
             Self::InclusionUnobserved { .. } => None,
         }
     }
@@ -72,6 +70,20 @@ impl SelfBroadcastTxOutcome {
             Self::Receipt(receipt) | Self::ExecutorReceipt { receipt, .. } => &receipt.tx_hash,
             Self::InclusionUnobserved { tx_hash } => tx_hash,
         }
+    }
+}
+
+/// Whether a receipt with `status` executed. `executor` is its payload's state, `None` for a
+/// plain transaction, whose receipt alone decides.
+const fn receipt_execution_status(
+    status: bool,
+    executor: Option<vault::ExecutorPayloadState>,
+) -> Option<bool> {
+    match (status, executor) {
+        (status, None) => Some(status),
+        (false, Some(_)) => Some(false),
+        (true, Some(vault::ExecutorPayloadState::Resolved)) => Some(true),
+        (true, Some(vault::ExecutorPayloadState::Pending)) => None,
     }
 }
 

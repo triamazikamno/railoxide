@@ -587,7 +587,9 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let self_broadcast_gas_payer_uuid = if mode == DeliveryMode::SelfBroadcast {
-            let default = self.default_self_broadcast_gas_payer_uuid();
+            let default = default_self_broadcast_gas_payer_uuid(
+                &self.self_broadcast_form_gas_payer_accounts(DeliveryFormKind::Unshield, key),
+            );
             if default.is_none() && self.active_self_broadcast_gas_payer_accounts().is_empty() {
                 return;
             }

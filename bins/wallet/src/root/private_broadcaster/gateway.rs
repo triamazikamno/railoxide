@@ -10,11 +10,11 @@ pub(in crate::root) fn gateway_self_broadcast_result(
 ) -> Option<(GatewayPrivateDraftResult, Option<String>)> {
     if let Some(outcome) = &progress.sponsored_self_broadcast_outcome {
         return Some(match outcome {
-            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt) => (
-                if receipt.status {
-                    GatewayPrivateDraftResult::Confirmed
-                } else {
-                    GatewayPrivateDraftResult::Reverted
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { receipt, .. } => (
+                match outcome.execution_status() {
+                    Some(true) => GatewayPrivateDraftResult::Confirmed,
+                    Some(false) => GatewayPrivateDraftResult::Reverted,
+                    None => GatewayPrivateDraftResult::Submitted,
                 },
                 Some(receipt.tx_hash.clone()),
             ),
@@ -44,34 +44,41 @@ pub(in crate::root) fn gateway_self_broadcast_result(
     })
 }
 
+/// The browser status, label, message and whether the result shows as a warning.
 pub(in crate::root) fn gateway_self_broadcast_status(
     result: GatewayPrivateDraftResult,
-) -> (GatewayDraftStatus, String, String) {
+) -> (GatewayDraftStatus, String, String, bool) {
     match result {
         GatewayPrivateDraftResult::Confirmed => (
             GatewayDraftStatus::Done,
             "Confirmed".into(),
             "The transaction was confirmed on chain.".into(),
+            false,
         ),
+        // Done keeps the browser handoff complete; the warning keeps it from reading as success.
         GatewayPrivateDraftResult::Submitted => (
             GatewayDraftStatus::Done,
             "Execution not confirmed".into(),
             "The transaction has a receipt, but its execution is not confirmed yet. Check its account in Stealth accounts in the desktop app.".into(),
+            true,
         ),
         GatewayPrivateDraftResult::Reverted => (
             GatewayDraftStatus::Failed,
             "Reverted".into(),
             "The transaction reverted on chain. Check the desktop history for details.".into(),
+            false,
         ),
         GatewayPrivateDraftResult::InclusionUnknown => (
             GatewayDraftStatus::Failed,
             "Inclusion unknown".into(),
             "The transaction may still be included. Its private inputs remain reserved; check history before creating another transaction.".into(),
+            false,
         ),
         _ => (
             GatewayDraftStatus::Failed,
             "Stopped".into(),
             "Local processing stopped before a relay accepted the bundle.".into(),
+            false,
         ),
     }
 }
@@ -161,6 +168,7 @@ impl WalletRoot {
         } else {
             String::new()
         };
+        let mut self_broadcast_warning = false;
         if let Some(result) = &progress.result {
             match &result.result {
                 PublicBroadcasterResultKind::Submitted { tx_hash } => {
@@ -190,7 +198,8 @@ impl WalletRoot {
             if hash.is_some() {
                 projection.transaction_hash = hash;
             }
-            (status, label, message) = gateway_self_broadcast_status(result);
+            (status, label, message, self_broadcast_warning) =
+                gateway_self_broadcast_status(result);
         } else if progress.stopped {
             projection.result = Some(GatewayPrivateDraftResult::Stopped);
             status = GatewayDraftStatus::Failed;
@@ -225,7 +234,9 @@ impl WalletRoot {
             status,
             label,
             message,
-            status == GatewayDraftStatus::Failed || status == GatewayDraftStatus::Attention,
+            self_broadcast_warning
+                || status == GatewayDraftStatus::Failed
+                || status == GatewayDraftStatus::Attention,
             projection,
         );
     }

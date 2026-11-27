@@ -1,6 +1,8 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+pub(in crate::root) const SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL: &str = "The receipt alone does not confirm the execution. Stealth accounts keeps this operation, where Check balances updates its result.";
+
 pub(in crate::root) fn render_private_broadcaster_status_notice(
     root: Entity<WalletRoot>,
     key: UnshieldAssetKey,
@@ -46,7 +48,7 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
         ),
         None if result.tx.receipt().is_some() => (
             "Execution not confirmed",
-            "The receipt alone does not confirm the execution. Stealth accounts keeps this operation, where Check balances updates its result.",
+            SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL,
             theme::WARNING,
         ),
         None => (

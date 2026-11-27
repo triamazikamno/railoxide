@@ -17,6 +17,18 @@ pub(super) fn select_private_output(
     input["asset"] = asset.into();
 }
 
+pub(super) fn select_default_signer(input: &mut Value, options: &Value) -> bool {
+    // Fill only a blank signer; the desktop refuses an explicit choice that became ineligible.
+    let Some(signer) = options["default_signer"].as_str() else {
+        return false;
+    };
+    if input["delivery"]["mode"] != "self_broadcast" || !input["delivery"]["signer"].is_null() {
+        return false;
+    }
+    input["delivery"]["signer"] = signer.into();
+    true
+}
+
 pub(super) fn select_public_mode(input: &mut Value, kind: &str, mimic_railway: bool) {
     if input["kind"] != kind || input.get("mimic_railway").is_none() {
         input["mimic_railway"] = mimic_railway.into();

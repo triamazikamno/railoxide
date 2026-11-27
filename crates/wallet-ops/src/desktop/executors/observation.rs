@@ -72,8 +72,11 @@ impl ExecutorOwner {
         transaction: B256,
     ) -> Result<()> {
         self.ensure_active()?;
-        self.store
-            .record_submission(identity.operation, identity.payload, transaction)?;
+        let (_, changed) = self.store.record_submission_changed(
+            identity.operation,
+            identity.payload,
+            transaction,
+        )?;
         // A handoff establishes issuance; the next account read supplies its
         // conservative head bound without additional RPC.
         self.submission_blocks
@@ -83,7 +86,10 @@ impl ExecutorOwner {
             .or_default()
             .entry(identity.payload)
             .or_insert(None);
-        self.notify_change();
+        // A relay retry of the same hash changes nothing to observe.
+        if changed {
+            self.notify_change();
+        }
         Ok(())
     }
 
