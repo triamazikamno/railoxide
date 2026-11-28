@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use wallet_ops::vault::ExecutorPayloadState;
 
 impl WalletRoot {
     pub(in crate::root) fn update_private_broadcaster_progress_stage(
@@ -120,6 +121,7 @@ impl WalletRoot {
         progress.stop_available = false;
         progress.error = None;
         cx.notify();
+        self.watch_private_self_broadcast_finalization(cx);
     }
 
     pub(in crate::root) fn finish_private_sponsored_self_broadcast_progress(
@@ -149,6 +151,69 @@ impl WalletRoot {
         progress.task_abort_handle = None;
         progress.stop_available = false;
         progress.error = None;
+        cx.notify();
+        self.watch_private_self_broadcast_finalization(cx);
+    }
+
+    /// While the progress dialog is open and its successful receipt is finalizing, follow the
+    /// executor owner until it resolves the payload, then show the execution confirmed. Each
+    /// owner record change reads that payload's record again, with no chain read and no
+    /// activity lock. The progress holds the task, so hiding, closing or replacing it ends the
+    /// watch; an owner that shut down leaves it waiting until then.
+    pub(in crate::root) fn watch_private_self_broadcast_finalization(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(progress) = self.private_broadcaster_progress.as_ref() else {
+            return;
+        };
+        let Some(identity) = progress.finalization_watch_target() else {
+            return;
+        };
+        let Some(owner) = self.executor_owner_for_public_chain(progress.key.chain_id) else {
+            return;
+        };
+        let (kind, key, generation_id) = (progress.kind, progress.key, progress.generation_id);
+        // Subscribed before the first read, so a resolution in between still wakes the loop.
+        let mut changes = owner.subscribe();
+        let watch = cx.spawn(async move |this, cx| {
+            while owner.payload_state(identity) != ExecutorPayloadState::Resolved {
+                if changes.changed().await.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |root, cx| {
+                root.confirm_private_self_broadcast_finalization(kind, key, generation_id, cx);
+            });
+        });
+        if let Some(progress) = self.private_broadcaster_progress.as_mut() {
+            progress.finalization_watch = Some(watch);
+        }
+    }
+
+    /// Show the execution of generation `generation_id`'s progress confirmed, once the owner
+    /// resolved its payload.
+    fn confirm_private_self_broadcast_finalization(
+        &mut self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        generation_id: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(execution) = self
+            .private_broadcaster_progress
+            .as_mut()
+            .filter(|progress| {
+                (progress.kind, progress.key, progress.generation_id) == (kind, key, generation_id)
+            })
+            .and_then(PrivateBroadcasterProgressState::self_broadcast_receipt_mut)
+            .and_then(|receipt| receipt.executor.as_mut())
+        else {
+            return;
+        };
+        execution.state = ExecutorPayloadState::Resolved;
+        // The browser shares the context rows.
+        self.publish_gateway_private_progress();
         cx.notify();
     }
 

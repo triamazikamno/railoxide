@@ -36,11 +36,13 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         window.close_all_dialogs(cx);
-        // Debug UI fixture: a `broadcaster-progress:` mode opens its progress dialog in place of
-        // the form, and `broadcaster-review` its review.
+        // Debug UI fixture: a `broadcaster-progress:` or `sponsored-progress:` mode opens its
+        // progress dialog in place of the form, and `broadcaster-review` its review.
         #[cfg(debug_assertions)]
         {
-            if self.open_ui_fixture_broadcaster_progress(&asset, window, cx) {
+            if self.open_ui_fixture_broadcaster_progress(&asset, window, cx)
+                || self.open_ui_fixture_sponsored_progress(&asset, window, cx)
+            {
                 return;
             }
         }

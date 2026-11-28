@@ -84,6 +84,19 @@ pub(super) fn wallet_view_root<'a>(
     (root, cx)
 }
 
+/// An executor payload no record holds, in `state`.
+pub(super) fn test_self_broadcast_execution(
+    state: wallet_ops::vault::ExecutorPayloadState,
+) -> wallet_ops::SelfBroadcastExecution {
+    wallet_ops::SelfBroadcastExecution {
+        identity: wallet_ops::ExecutorTransactionIdentity::for_ui_fixture(
+            wallet_ops::vault::ExecutorOperationId::random().unwrap(),
+            alloy::primitives::B256::repeat_byte(4),
+        ),
+        state,
+    }
+}
+
 pub(super) fn utxo_output(token: &str, value: &str, is_spent: bool) -> UtxoOutput {
     const SOURCE_TX_HASH: &str =
         "0x1111111111111111111111111111111111111111111111111111111111111111";
@@ -295,6 +308,7 @@ pub(super) fn private_progress_state(
         error: None,
         dialog_open: false,
         stage_seen: false,
+        finalization_watch: None,
     }
 }
 

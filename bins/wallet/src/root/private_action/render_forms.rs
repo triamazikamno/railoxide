@@ -862,17 +862,16 @@ fn render_sponsored_self_broadcast_result(
     result: &wallet_ops::DesktopSponsoredSelfBroadcastResult,
 ) -> gpui::Div {
     let authorization = result.prepared.authorization;
-    let (status, detail, border) = match result.outcome.receipt() {
-        Some(receipt) => {
-            let (border, detail) = self_broadcast_receipt_tone(receipt);
-            let status = match receipt.execution_status() {
-                Some(true) => "Sponsored transaction confirmed",
-                Some(false) => "Sponsored transaction reverted",
-                None => "Execution not confirmed",
-            };
-            (status, detail, border)
-        }
-        None => ("Sponsored retries stopped locally", None, theme::WARNING),
+    let (status, border) = match result.outcome.receipt() {
+        Some(receipt) => (
+            if receipt.receipt.status {
+                "Sponsored transaction confirmed"
+            } else {
+                "Sponsored transaction reverted"
+            },
+            self_broadcast_receipt_tone(receipt),
+        ),
+        None => ("Sponsored retries stopped locally", theme::WARNING),
     };
     let mut content = div()
         .flex()
@@ -884,7 +883,6 @@ fn render_sponsored_self_broadcast_result(
         .border_1()
         .border_color(rgb(border))
         .child(app_strong_text(status))
-        .children(detail.map(|detail| app_muted_text(detail).whitespace_normal()))
         .child(app_muted_text(format!(
             "Builder payment: {} native base units",
             authorization.builder_payment

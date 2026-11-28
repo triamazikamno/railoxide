@@ -125,16 +125,17 @@ fn self_broadcast_receipt_rows(
     rows.push(("Block", receipt.receipt.block_number.to_string()));
     if receipt.executor.is_some() {
         // The receipt tells a revert at the time. It is recorded nowhere.
-        rows.push(execution_row(receipt.execution_status()));
+        rows.push(execution_row(receipt.finalization()));
     }
     rows
 }
 
-fn execution_row(status: Option<bool>) -> (&'static str, String) {
-    let execution = match status {
-        Some(true) => "confirmed",
-        Some(false) => "reverted",
-        None => "not confirmed",
+/// An executor receipt's Execution row: `None` is a reverted receipt.
+fn execution_row(finalization: Option<Finalization>) -> (&'static str, String) {
+    let execution = match finalization {
+        Some(Finalization::Finalizing) => "finalizing",
+        Some(Finalization::Confirmed) => "confirmed",
+        None => "reverted",
     };
     ("Execution", execution.into())
 }

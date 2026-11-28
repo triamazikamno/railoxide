@@ -1,8 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-pub(in crate::root) const SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL: &str = "The receipt alone does not confirm the execution. Stealth accounts keeps this operation, where Check balances updates its result.";
-
 pub(in crate::root) fn render_private_broadcaster_status_notice(
     root: Entity<WalletRoot>,
     key: UnshieldAssetKey,
@@ -36,19 +34,16 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
     result: &DesktopSelfBroadcastResult,
 ) -> gpui::Div {
     let (title, detail, border) = match result.tx.receipt() {
-        Some(receipt) => match self_broadcast_receipt_tone(receipt) {
-            (border, Some(unconfirmed)) => ("Execution not confirmed", unconfirmed, border),
-            (border, None) if receipt.execution_status() == Some(true) => (
-                "Self-broadcast confirmed",
-                "Open the self-broadcast status dialog for transaction details.",
-                border,
-            ),
-            (border, None) => (
-                "Self-broadcast reverted",
-                "Open the self-broadcast status dialog for receipt details.",
-                border,
-            ),
-        },
+        Some(receipt) if receipt.receipt.status => (
+            "Self-broadcast confirmed",
+            "Open the self-broadcast status dialog for transaction details.",
+            self_broadcast_receipt_tone(receipt),
+        ),
+        Some(receipt) => (
+            "Self-broadcast reverted",
+            "Open the self-broadcast status dialog for receipt details.",
+            self_broadcast_receipt_tone(receipt),
+        ),
         None => (
             "Transaction inclusion unknown",
             progress::SELF_BROADCAST_INCLUSION_UNOBSERVED_MESSAGE,
@@ -58,18 +53,13 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
     render_private_broadcaster_status_notice_box(root, key, kind, title, detail, border, None)
 }
 
-/// A self-broadcast receipt's border tone, with the detail line its result shows while the
-/// execution is not confirmed. Each flow titles its result itself.
-pub(in crate::root) const fn self_broadcast_receipt_tone(
-    receipt: &SelfBroadcastReceipt,
-) -> (u32, Option<&'static str>) {
-    match receipt.execution_status() {
-        Some(true) => (theme::SUCCESS, None),
-        Some(false) => (theme::DANGER, None),
-        None => (
-            theme::WARNING,
-            Some(SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL),
-        ),
+/// A self-broadcast receipt's border tone, from its status alone: an executor payload still
+/// finalizing reads as success. Each flow titles its result itself.
+pub(in crate::root) const fn self_broadcast_receipt_tone(receipt: &SelfBroadcastReceipt) -> u32 {
+    if receipt.receipt.status {
+        theme::SUCCESS
+    } else {
+        theme::DANGER
     }
 }
 

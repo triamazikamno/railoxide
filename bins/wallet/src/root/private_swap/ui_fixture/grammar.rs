@@ -40,6 +40,7 @@ fn parse_family(family: &str, state: &str) -> Option<Mode> {
         "update-check" => update_check_state(state).map(Mode::UpdateCheck),
         "max" => max_state(state).map(Mode::Max),
         "broadcaster-progress" => broadcaster_progress_state(state).map(Mode::BroadcasterProgress),
+        "sponsored-progress" => sponsored_progress_state(state).map(Mode::SponsoredProgress),
         "delivery" => delivery_state(state).map(Mode::Delivery),
         "hints" => hints_state(state).map(Mode::Hints),
         "rotation" => rotation_waku_failed(state).map(|waku_failed| Mode::Rotation { waku_failed }),
@@ -98,6 +99,15 @@ fn broadcaster_progress_state(state: &str) -> Option<BroadcasterProgress> {
         "timeout" => BroadcasterProgress::Timeout,
         "refused" => BroadcasterProgress::Refused,
         "direct" => BroadcasterProgress::Direct,
+        _ => return None,
+    })
+}
+
+fn sponsored_progress_state(state: &str) -> Option<wallet_ops::vault::ExecutorPayloadState> {
+    use wallet_ops::vault::ExecutorPayloadState::{Pending, Resolved};
+    Some(match state {
+        "finalizing" => Pending,
+        "confirmed" => Resolved,
         _ => return None,
     })
 }

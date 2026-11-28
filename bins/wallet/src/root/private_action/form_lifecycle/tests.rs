@@ -1,5 +1,7 @@
 use super::*;
 
+mod self_broadcast_finalization;
+
 #[gpui::test]
 fn pinned_form_keeps_its_pin_until_the_user_accepts_leaving_it(cx: &mut gpui::TestAppContext) {
     let path = std::env::temp_dir().join(format!(

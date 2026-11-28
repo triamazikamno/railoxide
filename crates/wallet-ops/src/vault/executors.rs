@@ -878,7 +878,7 @@ impl ExecutorStore {
         Ok((record, changed))
     }
 
-    fn record(
+    pub(crate) fn record(
         &self,
         operation: ExecutorOperationId,
     ) -> Result<Option<ExecutorRecord>, ExecutorStoreError> {

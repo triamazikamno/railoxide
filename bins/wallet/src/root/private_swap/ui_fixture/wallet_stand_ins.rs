@@ -60,8 +60,9 @@ pub(in crate::root) fn unshield_asset(
     })
 }
 
-/// The stand-in asset Send offers in a `broadcaster-progress:`, `broadcaster-review`, `max:`,
-/// `delivery:` or `sponsored-signers` mode, with its token's icon. `None` in every other mode.
+/// The stand-in asset Send offers in a `broadcaster-progress:`, `broadcaster-review`,
+/// `sponsored-progress:`, `max:`, `delivery:` or `sponsored-signers` mode, with its token's
+/// icon. `None` in every other mode.
 pub(in crate::root) fn send_asset(
     chain_id: u64,
     wrapped_native: Address,
@@ -72,6 +73,7 @@ pub(in crate::root) fn send_asset(
             Some(
                 Mode::BroadcasterProgress(_)
                     | Mode::BroadcasterReview
+                    | Mode::SponsoredProgress(_)
                     | Mode::Delivery(_)
                     | Mode::SponsoredSigners
             )

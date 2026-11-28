@@ -361,10 +361,10 @@ async fn public_signing_reconciles_issued_payloads() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// A self-broadcast paid by an executor gas signer reads its payload's account through the
-/// signer's guard, which holds the owner's activity until the signer drops.
+/// A self-broadcast paid by an executor gas signer reads its payload's state from the record
+/// while the signer's guard holds the owner's activity, without waiting on it.
 #[tokio::test]
-async fn self_broadcast_receipt_reconciles_through_a_held_gas_signer_guard() {
+async fn self_broadcast_receipt_reads_its_payload_while_a_gas_signer_guard_is_held() {
     let rpc = Rpc::start().await;
     let (root, db, vault) = desktop_store_with_vault();
     let view = Arc::new(import_wallet_with_metadata(
@@ -438,8 +438,13 @@ async fn self_broadcast_receipt_reconciles_through_a_held_gas_signer_guard() {
         ..TransactionRequest::default()
     };
     let identity = owner.transaction_identity(&transaction).unwrap().unwrap();
-    // A confirmed read past the payload's nonce resolves it.
-    rpc.state.used.lock().unwrap().insert(address);
+    // A confirmed read past the payload's nonce resolves it in the record.
+    store
+        .record_account_read(
+            operation,
+            ExecutorNonceObservation::new(BlockNumHash::new(10, B256::repeat_byte(10)), U256::ONE),
+        )
+        .unwrap();
     let receipt = crate::TxReceiptOutput {
         tx_hash: B256::repeat_byte(0x51).to_string(),
         status: true,
@@ -447,25 +452,23 @@ async fn self_broadcast_receipt_reconciles_through_a_held_gas_signer_guard() {
         gas_used: 21_000,
         contract_address: None,
     };
-    let outcome = tokio::time::timeout(
-        Duration::from_secs(10),
-        self_broadcast_outcome_with_executor_state(
-            crate::SelfBroadcastTxOutcome::Receipt(crate::SelfBroadcastReceipt {
-                receipt,
-                executor: None,
-            }),
-            Some(&(Arc::clone(&owner), identity)),
-            &signer,
-            client,
-        ),
-    )
-    .await
-    .expect("the held guard reads the account instead of waiting on the owner");
-    assert_eq!(
-        outcome.receipt().and_then(|receipt| receipt.executor),
-        Some(crate::vault::ExecutorPayloadState::Resolved)
+    // `signer` still holds the owner's activity, so the step must not take it.
+    let outcome = self_broadcast_outcome_with_executor_state(
+        crate::SelfBroadcastTxOutcome::Receipt(crate::SelfBroadcastReceipt {
+            receipt,
+            executor: None,
+        }),
+        Some(&(Arc::clone(&owner), identity)),
     );
-    assert_eq!(outcome.execution_status(), Some(true));
+    let receipt = outcome.receipt().unwrap();
+    assert_eq!(
+        receipt.executor,
+        Some(crate::SelfBroadcastExecution {
+            identity,
+            state: crate::vault::ExecutorPayloadState::Resolved,
+        })
+    );
+    assert_eq!(receipt.finalization(), Some(crate::Finalization::Confirmed));
     drop(signer);
     owner.shutdown().await;
     drop((owner, store, view, vault, db));

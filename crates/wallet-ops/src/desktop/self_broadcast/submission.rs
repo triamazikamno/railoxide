@@ -235,13 +235,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                                 )
                                 .await;
                         }
-                        let tx = self_broadcast_outcome_with_executor_state(
-                            tx,
-                            executor.as_ref(),
-                            &signer,
-                            client,
-                        )
-                        .await;
+                        let tx = self_broadcast_outcome_with_executor_state(tx, executor.as_ref());
                         return Ok(DesktopSelfBroadcastResult {
                             chain_id,
                             public_account_uuid,
@@ -345,29 +339,19 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
     }).await
 }
 
-/// `tx` with the state of the executor payload it carries, when `executor` names one. An
-/// executor gas signer's guard holds the owner's activity, so the account is read through it.
-pub(crate) async fn self_broadcast_outcome_with_executor_state(
+/// `tx` with the recorded state of the executor payload it carries, when `executor` names
+/// one. It makes no chain read and takes no owner activity, so it returns at once even while
+/// an executor gas signer's guard holds that activity.
+pub(crate) fn self_broadcast_outcome_with_executor_state(
     tx: SelfBroadcastTxOutcome,
     executor: Option<&(Arc<ExecutorOwner>, ExecutorTransactionIdentity)>,
-    signer: &VaultedPublicSigner,
-    client: &OperationHttpClient,
 ) -> SelfBroadcastTxOutcome {
     match tx {
         SelfBroadcastTxOutcome::Receipt(SelfBroadcastReceipt { receipt, .. }) => {
-            let guard = match signer {
-                VaultedPublicSigner::Executor(_, guard) => Some(guard),
-                VaultedPublicSigner::Software(_) | VaultedPublicSigner::Hardware(_) => None,
-            };
-            SelfBroadcastTxOutcome::Receipt(
-                reconcile_self_broadcast_receipt(
-                    receipt,
-                    executor.map(|executor| (&executor.0, &executor.1)),
-                    guard,
-                    client,
-                )
-                .await,
-            )
+            SelfBroadcastTxOutcome::Receipt(reconcile_self_broadcast_receipt(
+                receipt,
+                executor.map(|(owner, identity)| (owner.as_ref(), *identity)),
+            ))
         }
         unobserved @ SelfBroadcastTxOutcome::InclusionUnobserved { .. } => unobserved,
     }

@@ -122,6 +122,7 @@ impl WalletRoot {
             error: None,
             dialog_open,
             stage_seen: false,
+            finalization_watch: None,
         });
         route_tx
     }
@@ -193,6 +194,7 @@ impl WalletRoot {
             error: None,
             dialog_open,
             stage_seen: false,
+            finalization_watch: None,
         });
     }
 
@@ -288,6 +290,7 @@ impl WalletRoot {
                         ),
                 )
         });
+        self.watch_private_self_broadcast_finalization(cx);
     }
 
     pub(in crate::root) fn stop_private_broadcaster_progress(
@@ -425,7 +428,7 @@ impl WalletRoot {
         cx.notify();
     }
 
-    pub(super) fn close_private_broadcaster_progress_dialog(
+    pub(in crate::root) fn close_private_broadcaster_progress_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -468,6 +471,7 @@ impl WalletRoot {
                 self.clear_trezor_pin_matrix_prompt(cx);
                 if let Some(progress) = self.private_broadcaster_progress.as_mut() {
                     progress.dialog_open = false;
+                    progress.finalization_watch = None;
                 }
                 if close_top_dialog {
                     window.close_dialog(cx);

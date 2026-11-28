@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use gpui::{Pixels, px};
 use tokio::sync::watch;
 use wallet_ops::{
-    DesktopSelfBroadcastResult, PublicBroadcasterCostEstimate, PublicBroadcasterSubmissionResult,
-    SelfBroadcastAttemptInfo, SelfBroadcastCommandSender, SelfBroadcastReceipt,
+    DesktopSelfBroadcastResult, ExecutorTransactionIdentity, Finalization,
+    PublicBroadcasterCostEstimate, PublicBroadcasterSubmissionResult, SelfBroadcastAttemptInfo,
+    SelfBroadcastCommandSender, SelfBroadcastReceipt, SelfBroadcastTxOutcome,
     SponsoredSelfBroadcastCommandSender, SponsoredSelfBroadcastSessionOutcome,
     SubmissionRouteProgress, TransactionGenerationStage,
 };
@@ -114,6 +115,9 @@ pub(in crate::root) struct PrivateBroadcasterProgressState {
     pub(in crate::root) error: Option<Arc<str>>,
     pub(in crate::root) dialog_open: bool,
     pub(in crate::root) stage_seen: bool,
+    /// Follows the executor owner while the dialog is open and the successful receipt is
+    /// finalizing. Dropping it ends the watch.
+    pub(in crate::root) finalization_watch: Option<gpui::Task<()>>,
 }
 
 impl PrivateBroadcasterProgressState {
@@ -143,6 +147,36 @@ impl PrivateBroadcasterProgressState {
                     .map(SponsoredSelfBroadcastSessionOutcome::receipt)
             })
             .map(|receipt| SelfBroadcastFinished { receipt })
+    }
+
+    /// The executor payload an open dialog follows while no watch is held: that of a
+    /// successful receipt still finalizing.
+    pub(in crate::root) fn finalization_watch_target(&self) -> Option<ExecutorTransactionIdentity> {
+        if !self.dialog_open || self.finalization_watch.is_some() {
+            return None;
+        }
+        self.self_broadcast_finished()?
+            .receipt
+            .filter(|receipt| receipt.finalization() == Some(Finalization::Finalizing))?
+            .executor
+            .map(|execution| execution.identity)
+    }
+
+    /// The stored receipt of either self-broadcast flow.
+    pub(in crate::root) const fn self_broadcast_receipt_mut(
+        &mut self,
+    ) -> Option<&mut SelfBroadcastReceipt> {
+        if let Some(DesktopSelfBroadcastResult {
+            tx: SelfBroadcastTxOutcome::Receipt(receipt),
+            ..
+        }) = &mut self.self_broadcast_result
+        {
+            return Some(receipt);
+        }
+        match &mut self.sponsored_self_broadcast_outcome {
+            Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt)) => Some(receipt),
+            _ => None,
+        }
     }
 }
 

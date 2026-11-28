@@ -25,8 +25,8 @@ pub enum SponsoredSelfBroadcastStopReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SponsoredSelfBroadcastSessionOutcome {
-    /// The receipt reports inclusion. On the executor route its executor state is the
-    /// payload's after one account read; `None` on the direct route.
+    /// The receipt reports inclusion. On the executor route it carries the payload and its
+    /// recorded state at the receipt; `None` on the direct route.
     CanonicalReceipt(SelfBroadcastReceipt),
     Stopped {
         reason: SponsoredSelfBroadcastStopReason,
@@ -39,16 +39,6 @@ impl SponsoredSelfBroadcastSessionOutcome {
     pub const fn receipt(&self) -> Option<&SelfBroadcastReceipt> {
         match self {
             Self::CanonicalReceipt(receipt) => Some(receipt),
-            Self::Stopped { .. } => None,
-        }
-    }
-
-    /// As [`SelfBroadcastTxOutcome::execution_status`]: an executor payload's successful
-    /// receipt establishes completion only once the account's nonce is read past it.
-    #[must_use]
-    pub const fn execution_status(&self) -> Option<bool> {
-        match self {
-            Self::CanonicalReceipt(receipt) => receipt.execution_status(),
             Self::Stopped { .. } => None,
         }
     }
@@ -171,16 +161,17 @@ async fn run_sponsored_self_broadcast_session(
         request.command_rx,
     )
     .await?;
-    Ok(sponsored_outcome_with_executor_state(outcome, &backend.hold, client).await)
+    Ok(sponsored_outcome_with_executor_state(
+        outcome,
+        &backend.hold,
+    ))
 }
 
-/// `outcome` as the session reports it. On the executor route a canonical receipt is followed
-/// by one account read, as an ordinary self-broadcast does, to tell whether the payload
-/// executed.
-pub(crate) async fn sponsored_outcome_with_executor_state(
+/// `outcome` as the session reports it. On the executor route a canonical receipt carries the
+/// payload's recorded state, as an ordinary self-broadcast's does, with no chain read.
+pub(crate) fn sponsored_outcome_with_executor_state(
     outcome: SponsoredSelfBroadcastSessionOutcome,
     hold: &SponsoredInputHold<'_>,
-    client: &OperationHttpClient,
 ) -> SponsoredSelfBroadcastSessionOutcome {
     match outcome {
         SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(SelfBroadcastReceipt {
@@ -188,13 +179,13 @@ pub(crate) async fn sponsored_outcome_with_executor_state(
             ..
         }) => {
             let executor = match hold {
-                SponsoredInputHold::Executor { owner, identity } => Some((owner, identity)),
+                SponsoredInputHold::Executor { owner, identity } => {
+                    Some((owner.as_ref(), *identity))
+                }
                 SponsoredInputHold::PendingSpent(_) => None,
             };
-            // A sponsored signer is a software or imported account, so it holds no executor
-            // signing guard.
             SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
-                reconcile_self_broadcast_receipt(receipt, executor, None, client).await,
+                reconcile_self_broadcast_receipt(receipt, executor),
             )
         }
         stopped @ SponsoredSelfBroadcastSessionOutcome::Stopped { .. } => stopped,

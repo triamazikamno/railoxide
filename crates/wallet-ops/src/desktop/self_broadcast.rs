@@ -28,26 +28,41 @@ pub struct DesktopSponsoredSelfBroadcastResult {
     pub outcome: SponsoredSelfBroadcastSessionOutcome,
 }
 
+/// The executor payload a self-broadcast transaction carries, with its recorded state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelfBroadcastExecution {
+    pub identity: ExecutorTransactionIdentity,
+    pub state: vault::ExecutorPayloadState,
+}
+
+/// How far a successful executor self-broadcast has got after its receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finalization {
+    /// The owner has not resolved the payload yet.
+    Finalizing,
+    /// The owner resolved the payload.
+    Confirmed,
+}
+
 /// The receipt of a self-broadcast transaction, plain or sponsored, which reports inclusion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfBroadcastReceipt {
     pub receipt: TxReceiptOutput,
-    /// Set when the transaction ran an executor payload: whether the account's nonce was read
-    /// past the payload's afterwards. `None` on a direct call.
-    pub executor: Option<vault::ExecutorPayloadState>,
+    /// Set when the transaction ran an executor payload. `None` on a direct call.
+    pub executor: Option<SelfBroadcastExecution>,
 }
 
 impl SelfBroadcastReceipt {
-    /// A stealth account's receipt tells a revert at the time. Its success establishes
-    /// completion only once the account's nonce is read past the payload's. A direct call's
-    /// receipt alone decides.
+    /// The receipt's status decides success or revert. This only says how far a successful
+    /// executor payload has got: `None` on a direct call and for a revert.
     #[must_use]
-    pub const fn execution_status(&self) -> Option<bool> {
-        match (self.receipt.status, self.executor) {
-            (status, None) => Some(status),
-            (false, Some(_)) => Some(false),
-            (true, Some(vault::ExecutorPayloadState::Resolved)) => Some(true),
-            (true, Some(vault::ExecutorPayloadState::Pending)) => None,
+    pub const fn finalization(&self) -> Option<Finalization> {
+        match self.executor {
+            Some(execution) if self.receipt.status => Some(match execution.state {
+                vault::ExecutorPayloadState::Pending => Finalization::Finalizing,
+                vault::ExecutorPayloadState::Resolved => Finalization::Confirmed,
+            }),
+            _ => None,
         }
     }
 }
@@ -67,15 +82,6 @@ impl SelfBroadcastTxOutcome {
         }
     }
 
-    /// As [`SelfBroadcastReceipt::execution_status`]; unknown when inclusion went unobserved.
-    #[must_use]
-    pub const fn execution_status(&self) -> Option<bool> {
-        match self {
-            Self::Receipt(receipt) => receipt.execution_status(),
-            Self::InclusionUnobserved { .. } => None,
-        }
-    }
-
     #[must_use]
     pub fn tx_hash(&self) -> &str {
         match self {
@@ -85,39 +91,20 @@ impl SelfBroadcastTxOutcome {
     }
 }
 
-/// `receipt` with the state of the executor payload it carries, after one account read.
-/// `executor` is the owner and that payload, `None` on a direct call. A failed read leaves
-/// the payload `Pending`.
-///
-/// A caller holding an executor signing guard passes it as `guard`: the guard holds the
-/// owner's activity, so reading through the owner would wait on it forever.
-async fn reconcile_self_broadcast_receipt(
+/// `receipt` with the recorded state of the executor payload it carries. `executor` is the
+/// owner and that payload, `None` on a direct call. This reads that payload's record only:
+/// no account or chain read follows the receipt, and the owner resolves the payload in the
+/// background.
+fn reconcile_self_broadcast_receipt(
     receipt: TxReceiptOutput,
-    executor: Option<(&Arc<ExecutorOwner>, &ExecutorTransactionIdentity)>,
-    guard: Option<&ExecutorPublicSigningGuard>,
-    client: &OperationHttpClient,
+    executor: Option<(&ExecutorOwner, ExecutorTransactionIdentity)>,
 ) -> SelfBroadcastReceipt {
-    let Some((owner, identity)) = executor else {
-        return SelfBroadcastReceipt {
-            receipt,
-            executor: None,
-        };
-    };
-    let reconciliation = match guard {
-        Some(guard) => {
-            guard
-                .reconcile_account(owner, identity.operation(), client)
-                .await
-        }
-        None => owner.reconcile_account(identity.operation(), client).await,
-    };
-    let state = reconciliation
-        .ok()
-        .and_then(|report| report.record().payload_state(identity.payload()))
-        .unwrap_or(vault::ExecutorPayloadState::Pending);
     SelfBroadcastReceipt {
         receipt,
-        executor: Some(state),
+        executor: executor.map(|(owner, identity)| SelfBroadcastExecution {
+            identity,
+            state: owner.payload_state(identity),
+        }),
     }
 }
 

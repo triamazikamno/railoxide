@@ -318,7 +318,7 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
     assert!(reserved());
     assert_eq!(record().issued().len(), 2);
 
-    // The receipt of an unresolved payload reports inclusion, not execution.
+    // The receipt of an unresolved payload carries it, still finalizing.
     let canonical = crate::SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
         crate::SelfBroadcastReceipt {
             receipt: crate::TxReceiptOutput {
@@ -331,12 +331,20 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
             executor: None,
         },
     );
-    let outcome = sponsored_outcome_with_executor_state(canonical.clone(), &hold, client).await;
+    let outcome = sponsored_outcome_with_executor_state(canonical.clone(), &hold);
     assert_eq!(
         outcome.receipt().and_then(|receipt| receipt.executor),
-        Some(crate::vault::ExecutorPayloadState::Pending)
+        Some(crate::SelfBroadcastExecution {
+            identity,
+            state: crate::vault::ExecutorPayloadState::Pending,
+        })
     );
-    assert_eq!(outcome.execution_status(), None);
+    assert_eq!(
+        outcome
+            .receipt()
+            .and_then(crate::SelfBroadcastReceipt::finalization),
+        Some(crate::Finalization::Finalizing)
+    );
     drop(hold);
 
     // An attempt whose hash can't be recorded makes no relay submission.
@@ -399,20 +407,37 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
         Some(crate::vault::ExecutorPayloadState::Resolved)
     );
     assert_eq!(record().issued().len(), 2);
-    // Its receipt then reports execution.
-    let hold = SponsoredInputHold::Executor {
-        owner: Arc::clone(&restarted),
-        identity,
-    };
-    let outcome = sponsored_outcome_with_executor_state(canonical, &hold, client).await;
-    assert_eq!(
-        outcome.receipt().and_then(|receipt| receipt.executor),
-        Some(crate::vault::ExecutorPayloadState::Resolved)
-    );
-    assert_eq!(outcome.execution_status(), Some(true));
-    drop(hold);
     restarted.shutdown().await;
     drop(restarted);
+    // The resolution is persisted: a fresh owner that reads no account reports it.
+    let reopened = Arc::new(
+        ExecutorOwner::new(
+            2,
+            db.clone(),
+            view.clone(),
+            chain(&rpc),
+            HttpContext::direct_for_tests(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        reopened.payload_state(identity),
+        crate::vault::ExecutorPayloadState::Resolved
+    );
+    let hold = SponsoredInputHold::Executor {
+        owner: Arc::clone(&reopened),
+        identity,
+    };
+    let outcome = sponsored_outcome_with_executor_state(canonical, &hold);
+    assert_eq!(
+        outcome
+            .receipt()
+            .and_then(crate::SelfBroadcastReceipt::finalization),
+        Some(crate::Finalization::Confirmed)
+    );
+    drop(hold);
+    reopened.shutdown().await;
+    drop(reopened);
     drop(store);
     drop(view);
     drop(vault);

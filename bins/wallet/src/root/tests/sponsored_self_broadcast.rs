@@ -653,7 +653,9 @@ fn sponsored_form_is_submitted_by_a_successful_outer_receipt(cx: &mut gpui::Test
                     gas_used: 21_000,
                     contract_address: None,
                 },
-                executor: Some(wallet_ops::vault::ExecutorPayloadState::Pending),
+                executor: Some(test_self_broadcast_execution(
+                    wallet_ops::vault::ExecutorPayloadState::Pending,
+                )),
             }),
             true,
         ),
