@@ -33,6 +33,7 @@ pub(in crate::root) struct SponsoredFundingEstimate {
     pub(in crate::root) expected_payment: SponsorshipPayment,
     pub(in crate::root) maximum_payment: SponsorshipPayment,
     pub(in crate::root) primary_unshield_protocol_fee: Option<SponsoredAssetFee>,
+    pub(in crate::root) limit: SponsoredAuthorizationLimit,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +59,15 @@ pub(in crate::root) enum SponsoredFundingEstimateState {
         available: U256,
     },
     Unavailable,
+}
+
+impl SponsoredFundingEstimateState {
+    pub(in crate::root) fn ready_limit(&self) -> Option<SponsoredAuthorizationLimit> {
+        match self {
+            Self::Ready(estimate) => Some(estimate.limit),
+            _ => None,
+        }
+    }
 }
 
 pub(in crate::root) fn sponsored_estimate_allows_submission(
@@ -118,6 +128,7 @@ pub(in crate::root) fn sponsored_estimate_from_authorization_limit(
         expected_payment,
         maximum_payment,
         primary_unshield_protocol_fee,
+        limit,
     }))
 }
 

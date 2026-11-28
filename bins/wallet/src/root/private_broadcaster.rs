@@ -93,15 +93,14 @@ pub(super) use progress::{
     private_broadcaster_closed_active_progress, private_broadcaster_progress_dialog_close_behavior,
     private_broadcaster_progress_footer_action, private_broadcaster_progress_is_terminal,
     private_broadcaster_progress_steps, private_broadcaster_stage_detail,
-    private_broadcaster_stage_id, private_broadcaster_stage_label,
+    private_broadcaster_stage_id, private_broadcaster_stage_label, private_broadcaster_step_detail,
     private_progress_stage_disables_stop, private_submission_discard_attempt_available,
     self_broadcast_progress_steps, self_broadcast_step_retry_kind,
     sponsored_stop_uses_session_command,
 };
 use progress::{
     ensure_private_broadcaster_progress_stage, private_broadcaster_progress_stop_available,
-    private_broadcaster_retry_button_id, private_broadcaster_step_detail,
-    public_broadcaster_waiting_can_stop,
+    private_broadcaster_retry_button_id, public_broadcaster_waiting_can_stop,
 };
 #[cfg(test)]
 pub(super) use progress::{

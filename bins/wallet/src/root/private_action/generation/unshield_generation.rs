@@ -258,6 +258,10 @@ impl WalletRoot {
         );
         let allow_suspicious_broadcasters = form.allow_suspicious_broadcasters;
         let favorites_only_broadcasters = form.favorites_only_broadcasters;
+        let sponsored_estimate_limit = form
+            .sponsored_funding_estimate
+            .as_ref()
+            .and_then(SponsoredFundingEstimateState::ready_limit);
         if delivery_mode == DeliveryMode::SelfBroadcast
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
@@ -340,7 +344,6 @@ impl WalletRoot {
             self_broadcast_public_account_uuid,
             self_broadcast_gas_payer_display,
             self_broadcast_gas_payer_source,
-            self_broadcast_gas_payer_address,
         ) = if delivery_mode == DeliveryMode::SelfBroadcast {
             let Some(uuid) = self_broadcast_gas_payer_uuid else {
                 self.set_unshield_form_error(key, "Choose a Public transaction signer", cx);
@@ -359,63 +362,26 @@ impl WalletRoot {
                 Some(uuid.to_string()),
                 Some(gas_payer_display),
                 Some(account.source),
-                Some(account.address),
             )
         } else {
-            (None, None, None, None)
+            (None, None, None)
         };
-        let signer_native_balance_snapshot =
-            self_broadcast_public_account_uuid
-                .as_deref()
-                .map_or(U256::ZERO, |uuid| {
-                    self_broadcast_native_balance_amount(
-                        self.public_balance_snapshot.as_deref(),
-                        asset.chain_id,
-                        uuid,
-                    )
-                });
 
-        let sponsored_authorization_limit = if self_broadcast_funding
-            == SelfBroadcastFundingMode::PrivateSponsorship
-        {
-            let Some(effective_chain) = self.effective_chain_configs.get(asset.chain_id) else {
-                self.set_unshield_form_error(key, "Selected chain settings are unavailable", cx);
-                return None;
-            };
-            let Some((max_fee_per_gas, max_priority_fee_per_gas)) = self_broadcast_initial_gas_fee
-            else {
-                self.set_unshield_form_error(
-                    key,
-                    "Refresh self-broadcast gas fees before authorizing sponsorship",
-                    cx,
-                );
-                return None;
-            };
-            match quote_sponsored_unshield_authorization_limit(
-                asset.chain_id,
-                effective_chain,
-                &session.unspent_utxos(),
-                asset.token,
-                amount,
-                fee_mode,
-                recipient,
-                unwrap,
-                native_top_up.as_ref(),
-                max_fee_per_gas,
-                max_priority_fee_per_gas,
-                signer_native_balance_snapshot,
-                sponsored_incentive,
-                self_broadcast_gas_payer_address.expect("self-broadcast signer was validated"),
-            ) {
-                Ok(limit) => Some(limit),
-                Err(error) => {
-                    self.set_unshield_form_error(key, error.to_string(), cx);
+        let sponsored_authorization_limit =
+            if self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
+                // Reuses the card's quote: every input edit clears it, so a ready one matches the form.
+                let Some(limit) = sponsored_estimate_limit else {
+                    self.set_unshield_form_error(
+                        key,
+                        "Refresh the current fee estimate before submitting this review.",
+                        cx,
+                    );
                     return None;
-                }
-            }
-        } else {
-            None
-        };
+                };
+                Some(limit)
+            } else {
+                None
+            };
         let sponsored_authorization_display = sponsored_authorization_limit.map(|limit| {
             sponsored_authorization_display(
                 asset.chain_id,

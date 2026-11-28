@@ -5,9 +5,9 @@ use crate::root::private_broadcaster::{
     cancel_private_broadcaster_progress, finish_private_self_broadcast_progress_result,
     gateway_self_broadcast_result, private_broadcaster_progress_dialog_close_behavior,
     private_broadcaster_progress_is_terminal, private_broadcaster_route_card,
-    request_sponsored_session_cancel, self_broadcast_progress_context_rows,
-    self_broadcast_receipt_tone, spawn_sponsored_abort_watchdog,
-    sponsored_stop_uses_session_command,
+    private_broadcaster_step_detail, request_sponsored_session_cancel,
+    self_broadcast_progress_context_rows, self_broadcast_receipt_tone,
+    spawn_sponsored_abort_watchdog, sponsored_stop_uses_session_command,
 };
 use crate::root::public_action::{
     PublicActionGasRetryKind, public_action_discard_attempt_available,

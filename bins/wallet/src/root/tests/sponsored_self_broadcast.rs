@@ -301,6 +301,25 @@ fn sponsored_estimate_redacts_unclassified_quote_failures() {
     );
 }
 
+/// A Direct-route Send limit for estimates whose limit a test doesn't inspect.
+fn test_sponsored_authorization_limit() -> wallet_ops::SponsoredAuthorizationLimit {
+    sponsored_authorization_limit(
+        FixedBytes::from([0x30; 32]),
+        1_000_000,
+        SponsoredActionKind::Send,
+        Address::from([0x31; 20]),
+        Address::from([0x32; 20]),
+        SponsoredRoute::Direct,
+        1_250_000_000,
+        100_000_000,
+        U256::ZERO,
+        SponsoredIncentive::Standard,
+        Address::from([0x33; 20]),
+        U256::ZERO,
+    )
+    .expect("authorization limit")
+}
+
 #[test]
 fn sponsored_submission_accepts_a_ready_estimate_during_background_refresh() {
     let payment =
@@ -311,6 +330,7 @@ fn sponsored_submission_accepts_a_ready_estimate_during_background_refresh() {
         expected_payment: payment,
         maximum_payment: payment,
         primary_unshield_protocol_fee: None,
+        limit: test_sponsored_authorization_limit(),
     }));
 
     assert!(sponsored_estimate_allows_submission(
@@ -393,6 +413,7 @@ fn sponsored_display_accounting_reconciles_expected_cost() {
             token: Address::from([0x11; 20]),
             amount: U256::from(7_500_u64),
         }),
+        limit: test_sponsored_authorization_limit(),
     };
 
     assert_eq!(

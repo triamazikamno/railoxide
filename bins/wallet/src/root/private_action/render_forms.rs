@@ -37,6 +37,7 @@ use super::{
 };
 use crate::root::amount_privacy::{UseAmount, render_amount_privacy_hints};
 use crate::root::private_broadcaster::self_broadcast_receipt_tone;
+use crate::root::public_broadcaster_cost::CostEstimateStatus;
 
 /// One Send or Unshield form, as the shared form sections read it.
 struct DeliveryFormView<'a> {
@@ -543,16 +544,21 @@ impl WalletRoot {
         mut card: gpui::Div,
         submit_disabled: bool,
     ) -> gpui::Div {
-        if view.delivery_mode == DeliveryMode::SelfBroadcast
-            && let Some(estimate_state) = view.sponsored_funding_estimate
-        {
-            card = card.child(render_sponsored_funding_estimate(
-                view.root.clone(),
-                view.key,
-                view.kind,
-                &self.sponsored_funding_estimate_display(estimate_state),
-                view.sponsored_funding_breakdown_open,
-            ));
+        if view.delivery_mode == DeliveryMode::SelfBroadcast {
+            if let Some(estimate_state) = view.sponsored_funding_estimate {
+                card = card.child(render_sponsored_funding_estimate(
+                    view.root.clone(),
+                    view.key,
+                    view.kind,
+                    &self.sponsored_funding_estimate_display(estimate_state),
+                    view.sponsored_funding_breakdown_open,
+                ));
+            } else if view.sponsored_estimate_pending {
+                card = card.child(render_public_broadcaster_cost_status(
+                    self.unshield_spinner_tick,
+                    CostEstimateStatus::EstimatingSelfBroadcast,
+                ));
+            }
         }
         card = card.child(
             div()

@@ -531,11 +531,18 @@ pub(super) const fn private_broadcaster_retry_button_id(
     }
 }
 
-pub(super) fn private_broadcaster_step_detail(
+pub(in crate::root) fn private_broadcaster_step_detail(
     progress: &PrivateBroadcasterProgressState,
     step: &PrivateBroadcasterProgressStepState,
     now: Instant,
 ) -> String {
+    // A receipt whose execution isn't confirmed warns with its own message, not the
+    // unobserved-inclusion default.
+    if step.status == PublicActionStepStatus::Warning
+        && let Some(message) = &step.message
+    {
+        return message.to_string();
+    }
     if step.status == PublicActionStepStatus::Pending
         && progress.flow == PrivateSubmissionProgressFlow::PublicBroadcaster
         && step.stage == TransactionGenerationStage::WaitingForBroadcasterResponse

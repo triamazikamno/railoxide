@@ -325,11 +325,15 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             private_broadcaster_progress_is_successful(&progress),
             expected == ResultKind::Confirmed
         );
+        // What the progress dialog shows on the receipt step.
         let receipt_step = progress.steps.last().expect("receipt step");
         assert_eq!(
-            receipt_step.message.as_deref(),
-            (expected == ResultKind::Submitted)
-                .then_some(SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE)
+            private_broadcaster_step_detail(&progress, receipt_step, std::time::Instant::now()),
+            if expected == ResultKind::Submitted {
+                SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE
+            } else {
+                "Complete."
+            }
         );
         assert!(
             progress.steps[..progress.steps.len() - 1]
