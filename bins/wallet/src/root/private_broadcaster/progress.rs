@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wallet_ops::{
-    PublicBroadcasterResultKind, SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress,
+    Finalization, PublicBroadcasterResultKind, SelfBroadcastReceipt, SubmissionRouteProgress,
     SubmissionRouteState, TransactionGenerationStage,
 };
 
@@ -253,8 +253,7 @@ pub(in crate::root) fn private_broadcaster_progress_is_terminal(
 ) -> bool {
     progress.stopped
         || progress.result.is_some()
-        || progress.self_broadcast_result.is_some()
-        || progress.sponsored_self_broadcast_outcome.is_some()
+        || progress.self_broadcast_finished().is_some()
         || progress.error.is_some()
         || (!progress.steps.is_empty()
             && (progress
@@ -278,22 +277,10 @@ pub(in crate::root) fn private_broadcaster_progress_is_successful(
                 matches!(result.result, PublicBroadcasterResultKind::Submitted { .. })
             })
         }
-        PrivateSubmissionProgressFlow::SelfBroadcast => {
-            progress
-                .self_broadcast_result
-                .as_ref()
-                .is_some_and(|result| result.tx.execution_status() == Some(true))
-                || progress
-                    .sponsored_self_broadcast_outcome
-                    .as_ref()
-                    .is_some_and(|outcome| {
-                        matches!(
-                            outcome,
-                            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt)
-                                if receipt.status
-                        )
-                    })
-        }
+        PrivateSubmissionProgressFlow::SelfBroadcast => progress
+            .self_broadcast_finished()
+            .and_then(|finished| finished.receipt)
+            .is_some_and(|receipt| receipt.receipt.status),
     }
 }
 
@@ -435,6 +422,22 @@ pub(in crate::root) fn finish_private_self_broadcast_progress_steps_at_stage(
     finish_private_self_broadcast_progress_steps(steps, receipt_status);
 }
 
+/// Ends a self-broadcast's steps at `final_stage` on its `receipt`'s status, `None` when
+/// inclusion went unobserved. A successful receipt leaves every step done, whatever its
+/// executor payload's finalization.
+pub(in crate::root) fn finish_private_self_broadcast_progress_result(
+    progress: &mut PrivateBroadcasterProgressState,
+    final_stage: TransactionGenerationStage,
+    receipt: Option<&SelfBroadcastReceipt>,
+) {
+    ensure_private_broadcaster_progress_stage(progress, final_stage);
+    finish_private_self_broadcast_progress_steps_at_stage(
+        &mut progress.steps,
+        final_stage,
+        receipt.map(|receipt| receipt.receipt.status),
+    );
+}
+
 pub(in crate::root) fn fail_private_broadcaster_progress_steps_at_stage(
     steps: &mut [PrivateBroadcasterProgressStepState],
     final_stage: TransactionGenerationStage,
@@ -515,11 +518,14 @@ pub(super) const fn private_broadcaster_retry_button_id(
     }
 }
 
-pub(super) fn private_broadcaster_step_detail(
+pub(in crate::root) fn private_broadcaster_step_detail(
     progress: &PrivateBroadcasterProgressState,
     step: &PrivateBroadcasterProgressStepState,
     now: Instant,
 ) -> String {
+    if let Some(detail) = self_broadcast_included_detail(progress, step) {
+        return detail;
+    }
     if step.status == PublicActionStepStatus::Pending
         && progress.flow == PrivateSubmissionProgressFlow::PublicBroadcaster
         && step.stage == TransactionGenerationStage::WaitingForBroadcasterResponse
@@ -529,6 +535,29 @@ pub(super) fn private_broadcaster_step_detail(
     }
     private_broadcaster_stage_detail(step.stage, step.status, progress.requires_device_approval)
         .to_string()
+}
+
+/// A done receipt step's block, with the close hint while its executor payload is finalizing.
+fn self_broadcast_included_detail(
+    progress: &PrivateBroadcasterProgressState,
+    step: &PrivateBroadcasterProgressStepState,
+) -> Option<String> {
+    if step.stage != TransactionGenerationStage::WaitingForSelfBroadcastReceipt
+        || step.status != PublicActionStepStatus::Done
+    {
+        return None;
+    }
+    let receipt = progress.self_broadcast_finished()?.receipt?;
+    let included = format!("Included in block {}.", receipt.receipt.block_number);
+    Some(
+        if receipt.finalization() == Some(Finalization::Finalizing) {
+            format!(
+                "{included} You can close this. The wallet finishes confirming in the background."
+            )
+        } else {
+            included
+        },
+    )
 }
 
 pub(in crate::root) fn public_broadcaster_wait_status_detail(
@@ -591,6 +620,24 @@ pub(in crate::root) fn format_public_broadcaster_wait_remaining(duration: Durati
         let minutes = total_minutes % 60;
         let hours = total_minutes / 60;
         format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
+/// A step's title: its stage's label, except a done receipt step, which reads as included.
+pub(in crate::root) const fn private_broadcaster_step_label(
+    step: &PrivateBroadcasterProgressStepState,
+    requires_device_approval: bool,
+) -> &'static str {
+    if matches!(
+        (step.stage, step.status),
+        (
+            TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+            PublicActionStepStatus::Done
+        )
+    ) {
+        "Transaction included"
+    } else {
+        private_broadcaster_stage_label(step.stage, requires_device_approval)
     }
 }
 

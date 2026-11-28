@@ -15,12 +15,12 @@ use ui::controls::{app_button, app_button_base, app_muted_text, app_strong_text}
 use ui::dialog::WalletDialogExt as _;
 use ui::theme;
 use wallet_ops::{
-    DesktopSelfBroadcastResult, PublicBroadcasterCostEstimate, PublicBroadcasterResultKind,
-    PublicBroadcasterSubmissionResult, SelfBroadcastAttemptInfo, SelfBroadcastCommand,
-    SelfBroadcastCommandKind, SelfBroadcastCommandSender, SelfBroadcastGasFeeSelection,
-    SponsoredSelfBroadcastCommand, SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress,
-    SubmissionRouteSender, TransactionGenerationStage, WalletNetworkMode,
-    self_broadcast_replacement_bumped_fee,
+    DesktopSelfBroadcastResult, Finalization, PublicBroadcasterCostEstimate,
+    PublicBroadcasterResultKind, PublicBroadcasterSubmissionResult, SelfBroadcastAttemptInfo,
+    SelfBroadcastCommand, SelfBroadcastCommandKind, SelfBroadcastCommandSender,
+    SelfBroadcastGasFeeSelection, SelfBroadcastReceipt, SponsoredSelfBroadcastCommand,
+    SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress, SubmissionRouteSender,
+    TransactionGenerationStage, WalletNetworkMode, self_broadcast_replacement_bumped_fee,
 };
 
 use super::broadcaster_picker::BroadcasterChoice;
@@ -83,24 +83,24 @@ pub(super) use progress::{
     ensure_self_broadcast_unshield_progress_stage,
     fail_private_broadcaster_progress_steps_at_stage,
     finish_private_broadcaster_progress_steps_at_stage,
-    finish_private_self_broadcast_progress_steps_at_stage,
-    mark_private_broadcaster_active_step_stopped, private_broadcaster_closed_active_progress,
-    private_broadcaster_progress_dialog_close_behavior, private_broadcaster_progress_footer_action,
-    private_broadcaster_progress_is_terminal, private_broadcaster_progress_steps,
-    private_broadcaster_stage_detail, private_broadcaster_stage_id,
-    private_broadcaster_stage_label, private_progress_stage_disables_stop,
+    finish_private_self_broadcast_progress_result, mark_private_broadcaster_active_step_stopped,
+    private_broadcaster_closed_active_progress, private_broadcaster_progress_dialog_close_behavior,
+    private_broadcaster_progress_footer_action, private_broadcaster_progress_is_terminal,
+    private_broadcaster_progress_steps, private_broadcaster_stage_detail,
+    private_broadcaster_stage_id, private_broadcaster_stage_label, private_broadcaster_step_detail,
+    private_broadcaster_step_label, private_progress_stage_disables_stop,
     private_submission_discard_attempt_available, self_broadcast_progress_steps,
     self_broadcast_step_retry_kind, sponsored_stop_uses_session_command,
 };
 use progress::{
     ensure_private_broadcaster_progress_stage, private_broadcaster_progress_stop_available,
-    private_broadcaster_retry_button_id, private_broadcaster_step_detail,
-    public_broadcaster_waiting_can_stop,
+    private_broadcaster_retry_button_id, public_broadcaster_waiting_can_stop,
 };
 #[cfg(test)]
 pub(super) use progress::{
-    finish_private_broadcaster_progress_steps, format_public_broadcaster_wait_remaining,
-    public_broadcaster_wait_status_detail,
+    finish_private_broadcaster_progress_steps,
+    finish_private_self_broadcast_progress_steps_at_stage,
+    format_public_broadcaster_wait_remaining, public_broadcaster_wait_status_detail,
 };
 #[cfg(test)]
 pub(super) use progress::{

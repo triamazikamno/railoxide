@@ -9,41 +9,50 @@ pub(in crate::root) fn gateway_self_broadcast_result(
     progress: &PrivateBroadcasterProgressState,
 ) -> Option<(GatewayPrivateDraftResult, Option<String>)> {
     if let Some(outcome) = &progress.sponsored_self_broadcast_outcome {
-        return Some(match outcome {
-            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt) => (
-                if receipt.status {
-                    GatewayPrivateDraftResult::Confirmed
-                } else {
-                    GatewayPrivateDraftResult::Reverted
-                },
-                Some(receipt.tx_hash.clone()),
-            ),
-            SponsoredSelfBroadcastSessionOutcome::Stopped {
-                bundle_was_accepted,
-                ..
-            } => (
+        if let SponsoredSelfBroadcastSessionOutcome::Stopped {
+            bundle_was_accepted,
+            ..
+        } = outcome
+        {
+            return Some((
                 if *bundle_was_accepted {
                     GatewayPrivateDraftResult::InclusionUnknown
                 } else {
                     GatewayPrivateDraftResult::Stopped
                 },
                 None,
-            ),
-        });
+            ));
+        }
+        return outcome.receipt().map(gateway_self_broadcast_receipt_result);
     }
-    progress.self_broadcast_result.as_ref().map(|result| {
-        (
-            match result.tx.execution_status() {
-                Some(true) => GatewayPrivateDraftResult::Confirmed,
-                Some(_) => GatewayPrivateDraftResult::Reverted,
-                None if result.tx.receipt().is_some() => GatewayPrivateDraftResult::Submitted,
-                None => GatewayPrivateDraftResult::InclusionUnknown,
-            },
-            Some(result.tx.tx_hash().to_owned()),
-        )
-    })
+    progress
+        .self_broadcast_result
+        .as_ref()
+        .map(|result| match result.tx.receipt() {
+            Some(receipt) => gateway_self_broadcast_receipt_result(receipt),
+            None => (
+                GatewayPrivateDraftResult::InclusionUnknown,
+                Some(result.tx.tx_hash().to_owned()),
+            ),
+        })
 }
 
+/// A receipt is Confirmed or Reverted by its status, whatever its executor payload's
+/// finalization.
+fn gateway_self_broadcast_receipt_result(
+    receipt: &SelfBroadcastReceipt,
+) -> (GatewayPrivateDraftResult, Option<String>) {
+    (
+        if receipt.receipt.status {
+            GatewayPrivateDraftResult::Confirmed
+        } else {
+            GatewayPrivateDraftResult::Reverted
+        },
+        Some(receipt.receipt.tx_hash.clone()),
+    )
+}
+
+/// The browser status, label and message.
 pub(in crate::root) fn gateway_self_broadcast_status(
     result: GatewayPrivateDraftResult,
 ) -> (GatewayDraftStatus, String, String) {
@@ -52,11 +61,6 @@ pub(in crate::root) fn gateway_self_broadcast_status(
             GatewayDraftStatus::Done,
             "Confirmed".into(),
             "The transaction was confirmed on chain.".into(),
-        ),
-        GatewayPrivateDraftResult::Submitted => (
-            GatewayDraftStatus::Done,
-            "Execution not confirmed".into(),
-            "The transaction has a receipt, but its execution is not confirmed yet. Check its account in Stealth accounts in the desktop app.".into(),
         ),
         GatewayPrivateDraftResult::Reverted => (
             GatewayDraftStatus::Failed,

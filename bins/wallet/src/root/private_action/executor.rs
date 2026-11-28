@@ -371,11 +371,15 @@ impl WalletRoot {
         &self,
         chain_id: u64,
     ) -> Result<ExecutorProfile, ExecutorRouteUnavailable> {
-        let has_owner = matches!(
+        self.executor_route_with_owner(chain_id, self.chain_has_executor_owner(chain_id))
+    }
+
+    /// Whether the chain's ready session has a stealth-account owner.
+    pub(in crate::root) fn chain_has_executor_owner(&self, chain_id: u64) -> bool {
+        matches!(
             self.chain_states.get(&chain_id),
             Some(ChainUtxoState::Ready { session, .. }) if session.executor_owner().is_some()
-        );
-        self.executor_route_with_owner(chain_id, has_owner)
+        )
     }
 
     fn executor_route_with_owner(

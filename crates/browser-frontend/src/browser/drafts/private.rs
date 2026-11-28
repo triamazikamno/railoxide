@@ -322,6 +322,10 @@ impl GatewayView {
             options: draft.private_options.clone(),
             estimate,
         });
+        let filled_signer = defaults::select_default_signer(
+            &mut form.input,
+            &draft.private_options["self_broadcast"],
+        );
         private.self_broadcast.sync(
             &form.input,
             &draft.private_options["self_broadcast"],
@@ -386,6 +390,9 @@ impl GatewayView {
             }
         }
         self.flush_private_picker(cx);
+        if filled_signer {
+            self.draft_changed(cx);
+        }
     }
 
     pub(super) fn private_draft_recipient_options(&self) -> Vec<RecipientSuggestion> {
@@ -986,6 +993,7 @@ impl GatewayView {
                 .child(
                     Icon::empty()
                         .path(match draft.status.as_str() {
+                            "done" if draft.warning => "icons/clock.svg",
                             "done" => "icons/check.svg",
                             "failed" => "icons/close.svg",
                             _ => "ui/icons/monitor.svg",

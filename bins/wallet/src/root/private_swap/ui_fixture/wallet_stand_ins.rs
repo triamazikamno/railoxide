@@ -60,8 +60,9 @@ pub(in crate::root) fn unshield_asset(
     })
 }
 
-/// The stand-in asset Send offers in a `broadcaster-progress:`, `broadcaster-review`, `max:` or
-/// `delivery:` mode, with its token's icon. `None` in every other mode.
+/// The stand-in asset Send offers in a `broadcaster-progress:`, `broadcaster-review`,
+/// `sponsored-progress:`, `max:`, `delivery:` or `sponsored-signers` mode, with its token's
+/// icon. `None` in every other mode.
 pub(in crate::root) fn send_asset(
     chain_id: u64,
     wrapped_native: Address,
@@ -69,7 +70,13 @@ pub(in crate::root) fn send_asset(
     max_asset(chain_id, wrapped_native).or_else(|| {
         matches!(
             mode(),
-            Some(Mode::BroadcasterProgress(_) | Mode::BroadcasterReview | Mode::Delivery(_))
+            Some(
+                Mode::BroadcasterProgress(_)
+                    | Mode::BroadcasterReview
+                    | Mode::SponsoredProgress(_)
+                    | Mode::Delivery(_)
+                    | Mode::SponsoredSigners
+            )
         )
         .then(|| crate::root::UnshieldAsset {
             icon_path: token_icon_asset_path(chain_id, &wrapped_native)
@@ -82,6 +89,63 @@ pub(in crate::root) fn send_asset(
 /// Whether the `broadcaster-review` mode is active, whose Send reviews prove and send nothing.
 pub(in crate::root) fn holds_send_review() -> bool {
     matches!(mode(), Some(Mode::BroadcasterReview))
+}
+
+/// Whether the `sponsored-signers` mode is active, whose sponsorship choice takes the
+/// stealth-account prerequisite as met for display, and whose Send approvals send nothing.
+pub(in crate::root) fn sponsored_signers() -> bool {
+    matches!(mode(), Some(Mode::SponsoredSigners))
+}
+
+/// The `sponsored-signers` mode's synthesized Ledger and stealth Public accounts on `chain_id`,
+/// which only the self-broadcast signer picker sees. Empty in every other mode.
+pub(in crate::root) fn sponsored_signer_accounts(
+    chain_id: u64,
+) -> Vec<wallet_ops::vault::PublicAccountMetadata> {
+    use wallet_ops::vault::{
+        ExecutorPublicAccountSource, PublicAccountMetadata, PublicAccountScope,
+        PublicAccountSource, PublicAccountStatus,
+    };
+    if !sponsored_signers() {
+        return Vec::new();
+    }
+    let stealth: Option<ExecutorPublicAccountSource> =
+        ExecutorOperationId::random().ok().and_then(|operation| {
+            serde_json::from_value(serde_json::json!({
+                "chain_id": chain_id, "index": 7, "operation": operation,
+            }))
+            .ok()
+        });
+    [
+        Some((
+            "ledger",
+            "Ledger",
+            PublicAccountSource::HardwareDerived,
+            0x1e,
+        )),
+        stealth.map(|source| {
+            (
+                "stealth",
+                "Stealth #7",
+                PublicAccountSource::ExecutorDerived(source),
+                0x57,
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(id, label, source, byte)| PublicAccountMetadata {
+        public_account_uuid: format!("ui-fixture-{id}"),
+        address: Address::repeat_byte(byte),
+        label: Some(label.to_owned()),
+        source,
+        scope: PublicAccountScope::Global,
+        derivation_index: None,
+        hardware_descriptor: None,
+        status: PublicAccountStatus::Active,
+        display_order: u32::MAX,
+    })
+    .collect()
 }
 
 /// Whether a `delivery:` or `hints:` mode is active, whose Send and Unshield forms hold their

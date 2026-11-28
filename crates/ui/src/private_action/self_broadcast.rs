@@ -47,10 +47,15 @@ pub struct Settings {
     pub show_sponsorship: bool,
     pub sponsorship_unavailable: Option<String>,
     pub no_signers: bool,
+    /// A muted note under the signer picker, such as why some accounts aren't offered.
+    pub signer_note: Option<String>,
     pub signer_error: Option<String>,
     pub incentive_error: Option<String>,
     pub random_enabled: bool,
     pub disabled: bool,
+    /// Shows the sponsorship privacy warning; set only while sponsored. The desktop lists it as
+    /// privacy factors instead.
+    pub sponsorship_disclosure: bool,
 }
 
 #[must_use]
@@ -340,6 +345,9 @@ pub fn settings(
                             .child(div().min_w_0().flex_1().child(signer)),
                     ),
             )
+            .when_some(settings.signer_note, |this, note| {
+                this.child(app_muted_text(note).whitespace_normal())
+            })
             .when(settings.no_signers, |this| {
                 this.child(
                     app_muted_text(if sponsored {
@@ -354,7 +362,7 @@ pub fn settings(
                 this.child(Alert::warning("signer-error", error).small())
             })
             .child(gas_editor)
-            .when(sponsored, |this| {
+            .when(settings.sponsorship_disclosure, |this| {
                 this.child(Alert::warning("sponsorship-privacy", SPONSORSHIP_DISCLOSURE).small())
             }),
     )

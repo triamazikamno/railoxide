@@ -83,8 +83,7 @@ pub(in crate::root) fn render_private_broadcaster_progress_stepper(
             private_broadcaster_step_detail(progress, step, Instant::now())
         };
         SubmissionProgressStep {
-            label: private_broadcaster_stage_label(step.stage, progress.requires_device_approval)
-                .into(),
+            label: private_broadcaster_step_label(step, progress.requires_device_approval).into(),
             detail,
             status: step.status,
             error_copy_id: format!(

@@ -1,7 +1,7 @@
 use super::*;
 use eyre::eyre;
 use railgun_wallet::TransactionCall;
-use railgun_wallet::tx::{GasEstimateMode, RailgunGasModel};
+use railgun_wallet::tx::{ExecutorContext, GasEstimateMode, RailgunGasModel};
 
 mod estimate;
 mod plan;

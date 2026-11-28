@@ -50,6 +50,7 @@ const COST_ESTIMATE_DETAIL_TEXT_SIZE: gpui::Pixels = px(12.0);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CostEstimateStatus {
     Estimating,
+    EstimatingSelfBroadcast,
 }
 
 pub(super) struct PublicBroadcasterCostDisplay<'a> {

@@ -42,7 +42,7 @@ fn private_broadcaster_copy_action(id: String, value: String, tooltip: &'static 
         .into_any_element()
 }
 
-pub(super) fn self_broadcast_progress_context_rows(
+pub(in crate::root) fn self_broadcast_progress_context_rows(
     progress: &PrivateBroadcasterProgressState,
 ) -> Vec<ui::private_action::DisplayRow> {
     let mut values = vec![
@@ -78,50 +78,17 @@ pub(super) fn self_broadcast_progress_context_rows(
                     result.estimated_native_gas_cost,
                 ),
             ),
-            (
-                "Receipt",
-                match result.tx.receipt() {
-                    Some(receipt) if receipt.status => "confirmed",
-                    Some(_) => "reverted",
-                    None => "inclusion unknown",
-                }
-                .into(),
-            ),
         ]);
-        if let Some(receipt) = result.tx.receipt() {
-            values.push(("Block", receipt.block_number.to_string()));
-        }
-        if matches!(
-            result.tx,
-            wallet_ops::SelfBroadcastTxOutcome::ExecutorReceipt { .. }
-        ) {
-            // The receipt tells a revert at the time. It is recorded nowhere.
-            let execution = match result.tx.execution_status() {
-                Some(true) => "confirmed",
-                Some(false) => "reverted",
-                None => "not confirmed",
-            };
-            values.push(("Execution", execution.into()));
-        }
+        values.extend(self_broadcast_receipt_rows(result.tx.receipt(), false));
     } else if let Some(output) = &progress.recipient_output {
         values.push(("Recipient receives", output.to_string()));
     }
-    if let Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt)) =
-        &progress.sponsored_self_broadcast_outcome
+    if let Some(receipt) = progress
+        .sponsored_self_broadcast_outcome
+        .as_ref()
+        .and_then(SponsoredSelfBroadcastSessionOutcome::receipt)
     {
-        values.extend([
-            (
-                "Receipt",
-                if receipt.status {
-                    "confirmed"
-                } else {
-                    "reverted"
-                }
-                .into(),
-            ),
-            ("Transaction hash", receipt.tx_hash.clone()),
-            ("Block", receipt.block_number.to_string()),
-        ]);
+        values.extend(self_broadcast_receipt_rows(Some(receipt), true));
     }
     values
         .into_iter()
@@ -131,6 +98,46 @@ pub(super) fn self_broadcast_progress_context_rows(
             suffix: None,
         })
         .collect()
+}
+
+/// The Receipt, Block and Execution rows of a self-broadcast's receipt, `None` when a plain
+/// transaction's inclusion went unobserved. `hash_row` adds the sponsored flow's transaction
+/// hash after Receipt; the plain flow shows its hash outside these rows.
+fn self_broadcast_receipt_rows(
+    receipt: Option<&SelfBroadcastReceipt>,
+    hash_row: bool,
+) -> Vec<(&'static str, String)> {
+    let mut rows = vec![(
+        "Receipt",
+        match receipt {
+            Some(receipt) if receipt.receipt.status => "confirmed",
+            Some(_) => "reverted",
+            None => "inclusion unknown",
+        }
+        .to_owned(),
+    )];
+    let Some(receipt) = receipt else {
+        return rows;
+    };
+    if hash_row {
+        rows.push(("Transaction hash", receipt.receipt.tx_hash.clone()));
+    }
+    rows.push(("Block", receipt.receipt.block_number.to_string()));
+    if receipt.executor.is_some() {
+        // The receipt tells a revert at the time. It is recorded nowhere.
+        rows.push(execution_row(receipt.finalization()));
+    }
+    rows
+}
+
+/// An executor receipt's Execution row: `None` is a reverted receipt.
+fn execution_row(finalization: Option<Finalization>) -> (&'static str, String) {
+    let execution = match finalization {
+        Some(Finalization::Finalizing) => "finalizing",
+        Some(Finalization::Confirmed) => "confirmed",
+        None => "reverted",
+    };
+    ("Execution", execution.into())
 }
 
 pub(super) fn render_self_broadcast_progress_context(

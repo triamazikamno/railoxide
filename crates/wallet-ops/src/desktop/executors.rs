@@ -457,23 +457,6 @@ impl ExecutorOwner {
         Ok(())
     }
 
-    /// [`Self::reconcile_account`] for a caller that holds activity through its signing
-    /// guard.
-    async fn reconcile_account_admitted(
-        &self,
-        operation: ExecutorOperationId,
-        client: &OperationHttpClient,
-    ) -> Result<ExecutorReconciliationReport> {
-        self.ensure_active()?;
-        let previous = self.begin_account_reconciliation(operation)?;
-        let read = trace_step(
-            "account_read",
-            self.read_account_state(&previous, None, client),
-        )
-        .await?;
-        self.apply_account_state(operation, read)
-    }
-
     // Callers hold activity while invalidating or applying local projections.
     fn begin_account_reconciliation(
         &self,

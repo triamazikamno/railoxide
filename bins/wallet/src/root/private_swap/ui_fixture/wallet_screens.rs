@@ -167,6 +167,74 @@ impl WalletRoot {
         true
     }
 
+    /// In a `sponsored-progress:` mode, open the progress dialog of a synthesized sponsored Send
+    /// of `asset` on the executor route in place of its form, finished on a successful receipt
+    /// whose payload is in the mode's state. No record holds the payload, so the owner never
+    /// resolves it. `true` when the dialog opened.
+    pub(in crate::root) fn open_ui_fixture_sponsored_progress(
+        &mut self,
+        asset: &crate::root::UnshieldAsset,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        use crate::root::DeliveryFormKind::Send;
+        let Some(Mode::SponsoredProgress(state)) = mode() else {
+            return false;
+        };
+        let Ok(operation) = ExecutorOperationId::random() else {
+            return false;
+        };
+        // The recipient is the wallet's own address, so the dialog shows no stranger's.
+        let recipient = self
+            .view_session
+            .as_ref()
+            .and_then(|session| session.receive_address().ok())
+            .unwrap_or_default();
+        let key = crate::root::UnshieldAssetKey::from_asset(asset);
+        self.start_private_self_broadcast_progress(
+            Send,
+            key,
+            u64::MAX,
+            asset.label.clone(),
+            asset.icon_path.clone(),
+            recipient,
+            None,
+            railgun_ui::short_address(&Address::repeat_byte(0x11)),
+            false,
+            None,
+            None,
+        );
+        if let Some(progress) = self.private_broadcaster_progress.as_mut() {
+            progress.sponsored_funding = true;
+        }
+        let receipt = wallet_ops::SelfBroadcastReceipt {
+            receipt: wallet_ops::TxReceiptOutput {
+                tx_hash: B256::repeat_byte(0x5e).to_string(),
+                status: true,
+                block_number: 21_480_203,
+                gas_used: 412_861,
+                contract_address: None,
+            },
+            executor: Some(wallet_ops::SelfBroadcastExecution {
+                identity: wallet_ops::ExecutorTransactionIdentity::for_ui_fixture(
+                    operation,
+                    B256::repeat_byte(0x5f),
+                ),
+                state,
+            }),
+        };
+        self.finish_private_sponsored_self_broadcast_progress(
+            Send,
+            key,
+            u64::MAX,
+            TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+            wallet_ops::SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt),
+            cx,
+        );
+        self.show_private_broadcaster_progress_dialog(window, cx);
+        true
+    }
+
     /// Fill a Send form of `asset` with 0.5 to the wallet's own address and a stand-in quote of
     /// two plain transactions whose fee is paid in USDC, then submit it, which opens the real
     /// review. No estimate runs, so nothing replaces the quote.

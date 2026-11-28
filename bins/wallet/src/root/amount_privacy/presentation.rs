@@ -106,7 +106,7 @@ pub(in crate::root) fn shield_presentation(
 ) -> AmountPrivacyPresentation {
     let format_amount = |amount| token_amount(amount, decimals, symbol);
     let mut presentation = AmountPrivacyPresentation {
-        factors: factor_lines(&hints.factors, 1, &format_amount),
+        factors: factor_lines(&hints.factors, 1, &format_amount, false),
         ..AmountPrivacyPresentation::default()
     };
     let lines = match &hints.lines {
@@ -196,6 +196,7 @@ pub(in crate::root) fn unshield_presentation(
             &hints.factors,
             lines.map_or(1, |lines| lines.unshields.len()),
             &format_amount,
+            false,
         ),
         ..AmountPrivacyPresentation::default()
     };
@@ -216,15 +217,25 @@ pub(in crate::root) fn unshield_presentation(
     presentation
 }
 
+/// Send's factors only: it has no amount figures.
+pub(in crate::root) fn send_presentation(factors: &[PrivacyFactor]) -> AmountPrivacyPresentation {
+    AmountPrivacyPresentation {
+        factors: factor_lines(factors, 1, &|amount: U256| amount.to_string(), true),
+        ..AmountPrivacyPresentation::default()
+    }
+}
+
+/// `send` words the sender for a Send, whose 0zk recipient is not public.
 fn factor_lines(
     factors: &[PrivacyFactor],
     unshields: usize,
     format_amount: &dyn Fn(U256) -> String,
+    send: bool,
 ) -> Vec<PrivacyFactorLine> {
     factors
         .iter()
         .map(|factor| {
-            let (text, emphasis) = factor_text(factor.kind, unshields, format_amount);
+            let (text, emphasis) = factor_text(factor.kind, unshields, format_amount, send);
             PrivacyFactorLine {
                 level: factor.level,
                 key: factor_key(factor.kind),
@@ -258,6 +269,7 @@ const fn factor_key(kind: PrivacyFactorKind) -> &'static str {
         PrivacyFactorKind::Sender(_) => "sender",
         PrivacyFactorKind::RecipientDeposited => "recipient-deposited",
         PrivacyFactorKind::Network(_) => "network",
+        PrivacyFactorKind::Relay(_) => "relay",
     }
 }
 
@@ -267,6 +279,7 @@ fn factor_text(
     kind: PrivacyFactorKind,
     unshields: usize,
     format_amount: &dyn Fn(U256) -> String,
+    send: bool,
 ) -> (String, Vec<Range<usize>>) {
     let text = match kind {
         PrivacyFactorKind::AmountCrowd { deposits } => amount_crowd_text(deposits),
@@ -288,12 +301,13 @@ fn factor_text(
             "A note this exit spends came from a deposit made {} ago.",
             age_text(age_secs)
         ),
-        PrivacyFactorKind::Sender(sender) => sender_text(sender).to_owned(),
+        PrivacyFactorKind::Sender(sender) => sender_text(sender, send).to_owned(),
         PrivacyFactorKind::RecipientDeposited => {
             "The recipient is one of your Public accounts and already deposited into the pool."
                 .to_owned()
         }
         PrivacyFactorKind::Network(route) => network_text(route).to_owned(),
+        PrivacyFactorKind::Relay(route) => relay_text(route).to_owned(),
     };
     (text, Vec::new())
 }
@@ -422,16 +436,25 @@ fn quiet_period_text(exits_24h: u64, exits_30d: u64, suggest_waiting: bool) -> S
     }
 }
 
-const fn sender_text(sender: UnshieldSender) -> &'static str {
-    match sender {
-        UnshieldSender::PublicAccount => {
+const fn sender_text(sender: UnshieldSender, send: bool) -> &'static str {
+    match (sender, send) {
+        (UnshieldSender::PublicAccount, false) => {
             "Your Public account sends this transaction, so it appears publicly beside the recipient."
         }
-        UnshieldSender::Broadcaster => {
+        (UnshieldSender::PublicAccount, true) => {
+            "Your Public account sends this transaction, so it appears publicly as the sender of a private transaction."
+        }
+        (UnshieldSender::SponsoredPublicAccount, false) => {
+            "Your Public account signs this transaction and pays the block builder, so it appears publicly beside the recipient. Unused builder funding stays on it as public ETH."
+        }
+        (UnshieldSender::SponsoredPublicAccount, true) => {
+            "Your Public account signs this transaction and pays the block builder, so it appears publicly as the sender of a private transaction. Unused builder funding stays on it as public ETH."
+        }
+        (UnshieldSender::Broadcaster, _) => {
             "A broadcaster sends this transaction, so none of your Public accounts appears as its sender."
         }
         // wallet-ops gives no sender factor for calldata the user submits elsewhere.
-        UnshieldSender::CalldataOnly => "You submit this transaction from another wallet.",
+        (UnshieldSender::CalldataOnly, _) => "You submit this transaction from another wallet.",
     }
 }
 
@@ -440,6 +463,17 @@ const fn network_text(route: NetworkRoute) -> &'static str {
         NetworkRoute::Private => "RPC traffic for this chain goes through Tor or your proxy.",
         NetworkRoute::Direct => {
             "RPC traffic for this chain goes out directly, so the RPC provider sees your IP address."
+        }
+    }
+}
+
+const fn relay_text(route: NetworkRoute) -> &'static str {
+    match route {
+        NetworkRoute::Private => {
+            "The block builder relay receives this transaction before it is included, through Tor or your proxy."
+        }
+        NetworkRoute::Direct => {
+            "The block builder relay receives this transaction directly before it is included, so the relay sees your IP address."
         }
     }
 }

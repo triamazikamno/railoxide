@@ -33,21 +33,16 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
     kind: DeliveryFormKind,
     result: &DesktopSelfBroadcastResult,
 ) -> gpui::Div {
-    let (title, detail, border) = match result.tx.execution_status() {
-        Some(true) => (
+    let (title, detail, border) = match result.tx.receipt() {
+        Some(receipt) if receipt.receipt.status => (
             "Self-broadcast confirmed",
             "Open the self-broadcast status dialog for transaction details.",
-            theme::SUCCESS,
+            self_broadcast_receipt_tone(receipt),
         ),
-        Some(_) => (
+        Some(receipt) => (
             "Self-broadcast reverted",
             "Open the self-broadcast status dialog for receipt details.",
-            theme::DANGER,
-        ),
-        None if result.tx.receipt().is_some() => (
-            "Execution not confirmed",
-            "The receipt alone does not confirm the execution. Stealth accounts keeps this operation, where Check balances updates its result.",
-            theme::WARNING,
+            self_broadcast_receipt_tone(receipt),
         ),
         None => (
             "Transaction inclusion unknown",
@@ -56,6 +51,16 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
         ),
     };
     render_private_broadcaster_status_notice_box(root, key, kind, title, detail, border, None)
+}
+
+/// A self-broadcast receipt's border tone, from its status alone: an executor payload still
+/// finalizing reads as success. Each flow titles its result itself.
+pub(in crate::root) const fn self_broadcast_receipt_tone(receipt: &SelfBroadcastReceipt) -> u32 {
+    if receipt.receipt.status {
+        theme::SUCCESS
+    } else {
+        theme::DANGER
+    }
 }
 
 pub(in crate::root) fn render_private_submission_active_status_notice(

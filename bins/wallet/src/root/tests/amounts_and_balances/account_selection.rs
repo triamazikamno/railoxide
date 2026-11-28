@@ -115,6 +115,70 @@ fn self_broadcast_gas_payer_defaulting_requires_explicit_multiple_choice() {
 }
 
 #[test]
+fn sponsored_signer_choices_leave_out_ledger_trezor_and_stealth_accounts() {
+    use crate::root::private_action::{
+        SelfBroadcastFundingMode, normalized_self_broadcast_gas_payer_uuid,
+        self_broadcast_gas_payer_accounts_for_funding,
+    };
+    let mut ledger =
+        public_account_for_search_with_uuid("ledger", Some("Ledger"), Address::from([0x11; 20]));
+    ledger.source = PublicAccountSource::HardwareDerived;
+    let mut stealth =
+        public_account_for_search_with_uuid("stealth", Some("Stealth"), Address::from([0x22; 20]));
+    stealth.source = PublicAccountSource::ExecutorDerived(
+        serde_json::from_value(serde_json::json!({
+            "chain_id": 1,
+            "index": 5,
+            "operation": wallet_ops::vault::ExecutorOperationId::random().unwrap(),
+        }))
+        .unwrap(),
+    );
+    let imported = public_account_for_search_with_uuid(
+        "imported",
+        Some("Imported"),
+        Address::from([0x33; 20]),
+    );
+    let accounts = vec![ledger, stealth, imported.clone()];
+    let restored = Arc::<str>::from("ledger");
+
+    // Public balance offers every account and keeps the restored Ledger selection.
+    let public = self_broadcast_gas_payer_accounts_for_funding(
+        accounts.clone(),
+        SelfBroadcastFundingMode::PublicBalance,
+    );
+    assert_eq!(public, accounts);
+    assert_eq!(
+        normalized_self_broadcast_gas_payer_uuid(Some(&restored), &accounts, &public).as_deref(),
+        Some("ledger")
+    );
+
+    // Sponsorship offers the imported account alone. The Ledger selection is kept, not swapped
+    // for it, and only a selection that is gone defaults to it.
+    let sponsored = self_broadcast_gas_payer_accounts_for_funding(
+        accounts.clone(),
+        SelfBroadcastFundingMode::PrivateSponsorship,
+    );
+    assert_eq!(sponsored, [imported]);
+    let kept = normalized_self_broadcast_gas_payer_uuid(Some(&restored), &accounts, &sponsored);
+    assert_eq!(kept.as_deref(), Some("ledger"));
+    assert_eq!(
+        normalized_self_broadcast_gas_payer_uuid(
+            Some(&Arc::<str>::from("removed")),
+            &accounts,
+            &sponsored
+        )
+        .as_deref(),
+        Some("imported")
+    );
+
+    // Back on Public balance the kept Ledger selection is offered and selected again.
+    assert_eq!(
+        normalized_self_broadcast_gas_payer_uuid(kept.as_ref(), &accounts, &public).as_deref(),
+        Some("ledger")
+    );
+}
+
+#[test]
 fn self_broadcast_gas_payer_search_matches_label_and_addresses() {
     let account = public_account_for_search_with_uuid(
         "public-1",

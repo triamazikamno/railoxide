@@ -81,7 +81,8 @@ pub use requests::*;
 pub use self_broadcast::SelfBroadcastResolvedGasFee;
 pub(crate) use self_broadcast::*;
 pub use self_broadcast::{
-    DesktopSelfBroadcastResult, DesktopSponsoredSelfBroadcastResult, SelfBroadcastTxOutcome,
+    DesktopSelfBroadcastResult, DesktopSponsoredSelfBroadcastResult, Finalization,
+    SelfBroadcastExecution, SelfBroadcastReceipt, SelfBroadcastTxOutcome,
     SponsoredSelfBroadcastCommand, SponsoredSelfBroadcastCommandSender,
     SponsoredSelfBroadcastSessionOutcome, SponsoredSelfBroadcastSessionRequest,
     SponsoredSelfBroadcastStopReason, sponsored_self_broadcast_head_poll_interval,

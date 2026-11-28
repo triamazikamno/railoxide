@@ -24,15 +24,15 @@ fn transfer_log(token: Address, from: Address, to: Address, value: u64) -> Log {
     }
 }
 
-/// The funding account of a Shield of 5 `TOKEN` in a receipt holding `logs`.
+/// The funding account of a Shield of 5 `TOKEN` in a receipt holding `logs`. The history ends
+/// with the current legacy contract, as the deployment's does.
 fn funding_account(logs: &[Log], from: Address) -> Option<Address> {
     crate::shield_funding_account(
         logs,
         address(TOKEN),
         uint!(5_U256),
         address(RAILGUN),
-        Some(address(RELAY_ADAPT)),
-        &[address(HISTORICAL_RELAY_ADAPT)],
+        &[address(HISTORICAL_RELAY_ADAPT), address(RELAY_ADAPT)],
         from,
     )
 }
@@ -73,26 +73,6 @@ fn shield_funding_account_is_the_sender_through_a_shared_relay_adapt() {
 
         assert_eq!(funding_account(&logs, sender), Some(sender));
     }
-
-    // A chain without a current contract still attributes through its history.
-    let historical = [transfer_log(
-        address(TOKEN),
-        address(HISTORICAL_RELAY_ADAPT),
-        address(RAILGUN),
-        5,
-    )];
-    assert_eq!(
-        crate::shield_funding_account(
-            &historical,
-            address(TOKEN),
-            uint!(5_U256),
-            address(RAILGUN),
-            None,
-            &[address(HISTORICAL_RELAY_ADAPT)],
-            sender,
-        ),
-        Some(sender)
-    );
 }
 
 #[test]

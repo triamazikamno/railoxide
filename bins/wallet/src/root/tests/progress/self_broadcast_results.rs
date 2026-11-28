@@ -41,6 +41,7 @@ fn closed_private_broadcaster_progress_exposes_active_stage() {
         error: None,
         dialog_open: false,
         stage_seen: false,
+        finalization_watch: None,
     };
     assert_eq!(
         private_broadcaster_closed_active_stage(Some(&progress), DeliveryFormKind::Send, key, 7,),
@@ -145,6 +146,7 @@ fn private_self_broadcast_step_retry_kind_separates_signing_from_gas_and_speed_u
 #[test]
 fn private_self_broadcast_success_requires_successful_receipt() {
     use wallet_ops::gateway::GatewayPrivateDraftResult as ResultKind;
+    use wallet_ops::vault::ExecutorPayloadState::{Pending, Resolved};
     let key = UnshieldAssetKey::new(1, Address::from([0x11; 20]));
     let mut progress = private_progress_state(PrivateSubmissionProgressFlow::SelfBroadcast, key);
     assert!(gateway_self_broadcast_result(&progress).is_none());
@@ -162,39 +164,6 @@ fn private_self_broadcast_success_requires_successful_receipt() {
     );
     assert!(!private_broadcaster_progress_is_successful(&progress));
 
-    // An outer success must not become browser Confirmed before the account's nonce is
-    // read past the payload's.
-    for (state, expected) in [
-        (
-            wallet_ops::vault::ExecutorPayloadState::Pending,
-            ResultKind::Submitted,
-        ),
-        (
-            wallet_ops::vault::ExecutorPayloadState::Resolved,
-            ResultKind::Confirmed,
-        ),
-    ] {
-        let mut result = test_self_broadcast_result(true);
-        result.tx = wallet_ops::SelfBroadcastTxOutcome::ExecutorReceipt {
-            receipt: result.tx.receipt().unwrap().clone(),
-            state,
-        };
-        progress.self_broadcast_result = Some(result);
-        assert_eq!(
-            gateway_self_broadcast_result(&progress).unwrap().0,
-            expected
-        );
-        assert_eq!(
-            private_broadcaster_progress_is_successful(&progress),
-            expected == ResultKind::Confirmed
-        );
-        assert_eq!(
-            crate::root::private_broadcaster::gateway_self_broadcast_status(expected).0,
-            wallet_ops::gateway::GatewayDraftStatus::Done,
-            "A submitted executor remains a handed-off browser result, not a stopped action",
-        );
-    }
-
     let mut result = test_self_broadcast_result(true);
     result.tx = wallet_ops::SelfBroadcastTxOutcome::InclusionUnobserved {
         tx_hash: "0xunobserved".to_string(),
@@ -209,7 +178,7 @@ fn private_self_broadcast_success_requires_successful_receipt() {
     finish_private_self_broadcast_progress_steps_at_stage(
         &mut progress.steps,
         TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
-        result.tx.execution_status(),
+        result.tx.receipt().map(|receipt| receipt.receipt.status),
     );
     progress
         .self_broadcast_attempts
@@ -267,15 +236,17 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             }
         );
     }
+    let sponsored_receipt = |success: bool| {
+        test_self_broadcast_result(success)
+            .tx
+            .receipt()
+            .unwrap()
+            .clone()
+    };
     for success in [false, true] {
-        progress.sponsored_self_broadcast_outcome =
-            Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
-                test_self_broadcast_result(success)
-                    .tx
-                    .receipt()
-                    .unwrap()
-                    .clone(),
-            ));
+        progress.sponsored_self_broadcast_outcome = Some(
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(sponsored_receipt(success)),
+        );
         assert_eq!(
             gateway_self_broadcast_result(&progress).unwrap().0,
             if success {
@@ -284,7 +255,172 @@ fn private_self_broadcast_success_requires_successful_receipt() {
                 ResultKind::Reverted
             }
         );
+        assert_eq!(
+            private_broadcaster_progress_is_successful(&progress),
+            success
+        );
     }
+
+    // An executor payload's receipt status decides, whatever its finalization.
+    let executor_receipt = |success, state| SelfBroadcastReceipt {
+        executor: Some(test_self_broadcast_execution(state)),
+        ..sponsored_receipt(success)
+    };
+    let reverted = executor_receipt(false, Pending);
+    assert_eq!(reverted.finalization(), None);
+    progress.sponsored_self_broadcast_outcome = Some(
+        SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(reverted),
+    );
+    assert_eq!(
+        gateway_self_broadcast_result(&progress).unwrap().0,
+        ResultKind::Reverted
+    );
+    assert!(!private_broadcaster_progress_is_successful(&progress));
+    assert_eq!(
+        crate::root::private_broadcaster::gateway_self_broadcast_status(ResultKind::Confirmed).0,
+        wallet_ops::gateway::GatewayDraftStatus::Done,
+    );
+    let included = "Included in block 10.";
+    let finalizing =
+        format!("{included} You can close this. The wallet finishes confirming in the background.");
+    for (receipt, detail) in [
+        (executor_receipt(true, Pending), finalizing.as_str()),
+        (executor_receipt(true, Resolved), included),
+        (sponsored_receipt(true), included),
+    ] {
+        let outcome = SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt);
+        finish_private_self_broadcast_progress_result(
+            &mut progress,
+            TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+            outcome.receipt(),
+        );
+        progress.sponsored_self_broadcast_outcome = Some(outcome);
+        assert_eq!(
+            gateway_self_broadcast_result(&progress).unwrap().0,
+            ResultKind::Confirmed
+        );
+        assert!(private_broadcaster_progress_is_successful(&progress));
+        // What the progress dialog shows on the done receipt step.
+        let receipt_step = progress.steps.last().expect("receipt step");
+        let label = private_broadcaster_step_label(receipt_step, progress.requires_device_approval);
+        assert_ne!(
+            label,
+            private_broadcaster_stage_label(receipt_step.stage, progress.requires_device_approval)
+        );
+        assert_eq!(label, "Transaction included");
+        assert_eq!(
+            private_broadcaster_step_detail(&progress, receipt_step, std::time::Instant::now()),
+            detail
+        );
+        assert!(
+            progress
+                .steps
+                .iter()
+                .all(|step| step.status == PublicActionStepStatus::Done && step.message.is_none())
+        );
+    }
+}
+
+/// The progress dialog and the browser list a receipt's rows in the same order for both flows;
+/// only the sponsored flow lists its transaction hash among them.
+#[test]
+fn self_broadcast_context_rows_list_the_receipt_in_order() {
+    let pending = Some(test_self_broadcast_execution(
+        wallet_ops::vault::ExecutorPayloadState::Pending,
+    ));
+    let key = UnshieldAssetKey::new(1, Address::from([0x11; 20]));
+    let rows = |progress: &PrivateBroadcasterProgressState| {
+        self_broadcast_progress_context_rows(progress)
+            .into_iter()
+            .map(|row| (row.label, row.value))
+            .collect::<Vec<_>>()
+    };
+    let owned = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let receipt = |executor| SelfBroadcastReceipt {
+        executor,
+        ..test_self_broadcast_result(true)
+            .tx
+            .receipt()
+            .unwrap()
+            .clone()
+    };
+
+    let mut progress = private_progress_state(PrivateSubmissionProgressFlow::SelfBroadcast, key);
+    progress.sponsored_funding = true;
+    for (executor, execution) in [(pending, Some("finalizing")), (None, None)] {
+        progress.sponsored_self_broadcast_outcome = Some(
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt(executor)),
+        );
+        let mut expected = vec![
+            ("Transaction signer", "Selected Public account"),
+            ("Recipient", "0zk"),
+            ("Receipt", "confirmed"),
+            ("Transaction hash", "0xabc"),
+            ("Block", "10"),
+        ];
+        expected.extend(execution.map(|execution| ("Execution", execution)));
+        assert_eq!(rows(&progress), owned(&expected));
+    }
+
+    // A plain receipt's rows follow the gas rows.
+    let mut progress = private_progress_state(PrivateSubmissionProgressFlow::SelfBroadcast, key);
+    for (tx, expected) in [
+        (
+            SelfBroadcastTxOutcome::Receipt(receipt(pending)),
+            vec![
+                ("Receipt", "confirmed"),
+                ("Block", "10"),
+                ("Execution", "finalizing"),
+            ],
+        ),
+        (
+            SelfBroadcastTxOutcome::InclusionUnobserved {
+                tx_hash: "0xabc".to_owned(),
+            },
+            vec![("Receipt", "inclusion unknown")],
+        ),
+    ] {
+        let mut result = test_self_broadcast_result(true);
+        result.tx = tx;
+        progress.self_broadcast_result = Some(result);
+        let listed = rows(&progress);
+        let receipt_at = listed.len() - expected.len();
+        assert_eq!(listed[receipt_at - 1].0, "Estimated gas cost");
+        assert_eq!(listed[receipt_at..], owned(&expected));
+    }
+}
+
+/// Both flows' result notices take their tone from the receipt's status, so an executor
+/// payload still finalizing reads as success.
+#[test]
+fn self_broadcast_receipt_tone_follows_receipt_status() {
+    let pending = Some(test_self_broadcast_execution(
+        wallet_ops::vault::ExecutorPayloadState::Pending,
+    ));
+    let receipt = |status, executor| SelfBroadcastReceipt {
+        executor,
+        ..test_self_broadcast_result(status)
+            .tx
+            .receipt()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        self_broadcast_receipt_tone(&receipt(true, None)),
+        ui::theme::SUCCESS
+    );
+    assert_eq!(
+        self_broadcast_receipt_tone(&receipt(false, pending)),
+        ui::theme::DANGER
+    );
+    assert_eq!(
+        self_broadcast_receipt_tone(&receipt(true, pending)),
+        ui::theme::SUCCESS
+    );
 }
 
 #[test]

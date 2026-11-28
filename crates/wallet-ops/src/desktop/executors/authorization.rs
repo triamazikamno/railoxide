@@ -339,23 +339,6 @@ impl HardwareExecutorAuthorization {
         self.material.lock().unwrap().seed.is_some()
     }
 
-    pub(in crate::desktop) const fn is_gas_payment(&self) -> bool {
-        matches!(
-            self.request.action,
-            HardwareExecutorAction::GasPayment { .. }
-        )
-    }
-
-    pub(in crate::desktop) fn take_private_signer(
-        &mut self,
-        view: &DesktopViewSession,
-    ) -> Result<SoftwareRailgunSpendSigner> {
-        self.private_signer(view)?;
-        self.private
-            .take()
-            .ok_or_else(|| eyre!("Hardware private signing authority is unavailable"))
-    }
-
     pub fn is_gas_payment_for(&self, account: &str) -> bool {
         matches!(&self.request.action, HardwareExecutorAction::GasPayment { account: approved, .. } if approved == account)
     }

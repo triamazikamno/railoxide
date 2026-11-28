@@ -1,7 +1,8 @@
 //! A debug-only fixture for looking at the Public account swap screens, at a private swap's
 //! retry review, failed quote, speed-up, split outcome, reported fill, setup progress,
 //! cancelled preparation and delivery to a non-EVM network, at the Stealth accounts inspector, at the refund dialog of a blocked
-//! Shield, at a private Send's broadcaster progress and review, at the rows of the UTXO table,
+//! Shield, at a private Send's broadcaster progress and review, at a finished sponsored Send's
+//! progress, at the rows of the UTXO table,
 //! at the privacy hints of Shield and Unshield, and at a hardware wallet's Derive from private
 //! dialog and Ledger unlock warnings without a device: it opens
 //! them on a scratch wallet without private
@@ -332,6 +333,18 @@
 //!   could unbundle the batch, with its sentence about paying the fee in the payment's token.
 //!   The quote is never estimated again. Approving the review takes the vault password and ends
 //!   with nothing proved or sent, and no record is written.
+//! - `sponsored-progress:finalizing` and `sponsored-progress:confirmed` let the Private tab's
+//!   Send offer the same stand-in 1.0 as `broadcaster-progress:`. The network's private
+//!   session must be started. Send then opens the "Self-broadcast send" progress dialog of a
+//!   synthesized sponsored Send on the executor route in place of the form, signed by a
+//!   stand-in 0x1111…1111, to the wallet's own address, and finished on a successful receipt
+//!   in block 21480203. Every step is done, and the receipt step reads Transaction included,
+//!   with "Included in block 21480203." as its detail. `finalizing` adds the hint that the
+//!   dialog can be closed while the wallet finishes confirming, and its Execution row reads
+//!   finalizing. `confirmed` has no hint, and the row reads confirmed. No record holds the
+//!   synthesized executor payload, so the owner never resolves it and an open `finalizing`
+//!   dialog stays finalizing. Close closes the dialog. Nothing is proved, signed or sent, and
+//!   no record is written.
 //! - `delivery:<state>` lets the Private tab's Send and Unshield offer a stand-in 1.0 of the
 //!   network's wrapped native token, with its icon, when the wallet holds nothing it can send
 //!   or unshield. The network's private session must be started. Each form then opens held at
@@ -367,6 +380,20 @@
 //!   Self-broadcast gas quotes remain live. Whatever asset the form holds, an approved Send or
 //!   Unshield stops with the fixture's error before executor account preparation, proof
 //!   generation or submission, so no record of that action is written.
+//! - `sponsored-signers` lets the Private tab's Send offer the same stand-in 1.0 as
+//!   `delivery:`, so the signer picker of Self-broadcast funded by Block builder sponsorship
+//!   can be looked at on an unfunded wallet. The network's private session must be started.
+//!   The self-broadcast signer pickers list two synthesized active Public accounts after the
+//!   wallet's own: Ledger, a Ledger account, and Stealth #7, a stealth account of the
+//!   network. The sponsorship choice takes the wallet's stealth account as present, for
+//!   display only. Public balance offers every account; switching to sponsorship hides the
+//!   two and says why under the picker. A selected Ledger or stealth account is hidden too,
+//!   and an eligible signer must be chosen. Switching straight back to Public balance shows
+//!   the original selection again. The synthesized accounts are never stored or signed with,
+//!   and choosing one leaves Submit disabled.
+//!   Estimates and gas quotes stay live over the wallet's own notes, so a sponsored estimate
+//!   is never ready. An approved Send stops with the fixture's error before executor account
+//!   preparation, proof generation or submission, so nothing is reserved, signed or written.
 //! - `hints:<state>` replaces the amount statistics of Shield's and Unshield's privacy hints with
 //!   a stand-in snapshot: fresh in `fresh`, `direct-exit` and `no-repeat`, out of date in
 //!   `out-of-date`. Nothing is fetched or stored. Public's Add account button becomes Preview
@@ -567,8 +594,8 @@ pub(in crate::root) use amount_hints::{
 pub(in crate::root) use wallet_stand_ins::hardware_unlock_warning;
 pub(in crate::root) use wallet_stand_ins::{
     fill_logs, hardware_derive, holds_delivery, holds_send_review, send_asset, setup_swap_token,
-    shows_utxos, tor_rotation, tron, unshield_asset, update_check, utxo_finality_context,
-    utxo_rows, walletconnect_request,
+    shows_utxos, sponsored_signer_accounts, sponsored_signers, tor_rotation, tron, unshield_asset,
+    update_check, utxo_finality_context, utxo_rows, walletconnect_request,
 };
 pub(super) use wallet_stand_ins::{locked_sell_value, max_asset};
 
@@ -616,7 +643,10 @@ enum Mode {
     Cancelled(Cancelled),
     BroadcasterProgress(BroadcasterProgress),
     BroadcasterReview,
+    /// The recorded state of the finished sponsored Send's executor payload.
+    SponsoredProgress(wallet_ops::vault::ExecutorPayloadState),
     Delivery(Delivery),
+    SponsoredSigners,
     Hints(Hints),
     HardwareDerive,
     #[cfg(feature = "hardware")]

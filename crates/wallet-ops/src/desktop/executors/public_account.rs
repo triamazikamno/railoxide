@@ -1,6 +1,6 @@
 use super::{
-    Arc, DesktopViewSession, ExecutorOperationId, ExecutorOwner, ExecutorReconciliationReport,
-    ExecutorRecord, Future, Result, eyre,
+    Arc, DesktopViewSession, ExecutorOperationId, ExecutorOwner, ExecutorRecord, Future, Result,
+    eyre,
 };
 use crate::desktop::executor_discovery::inspect_for_recovery_signing;
 use crate::vault::{PublicAccountMetadata, PublicAccountScope, PublicAccountSource};
@@ -20,18 +20,6 @@ impl ExecutorPublicSigningGuard {
 
     pub(crate) async fn while_active<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         self.owner.while_active(work).await
-    }
-
-    pub(crate) async fn reconcile_account(
-        &self,
-        owner: &Arc<ExecutorOwner>,
-        operation: ExecutorOperationId,
-        client: &OperationHttpClient,
-    ) -> Result<ExecutorReconciliationReport> {
-        if !Arc::ptr_eq(owner, &self.owner) {
-            return Err(eyre!("executor signing owner changed"));
-        }
-        owner.reconcile_account_admitted(operation, client).await
     }
 
     pub(crate) fn ensure_chain(&self, chain_id: Option<u64>) -> Result<()> {

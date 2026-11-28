@@ -27,14 +27,12 @@ use wallet_ops::hardware::{
 use wallet_ops::vault::{
     DesktopVaultStore, DesktopViewSession, HardwareProfileSession, VaultError,
 };
-use wallet_ops::{
-    BlockedShieldRescueUtxoId, DesktopPrivateSpendAuthorization, SponsoredAuthorizationLimit,
-};
+use wallet_ops::{BlockedShieldRescueUtxoId, DesktopPrivateSpendAuthorization};
 use zeroize::Zeroizing;
 
 use crate::root::ui_helpers::dialog_footer;
 
-use super::super::private_action::UnshieldAssetKey;
+use super::super::private_action::{SponsoredApproval, UnshieldAssetKey};
 use super::super::vault::hardware_device_label;
 use super::super::{WalletRoot, dialog_max_height, secondary_dialog_content_width};
 use super::dialog::{HardwareGasPaymentReview, HardwareSpendAuthorizationDialogContent};
@@ -63,13 +61,13 @@ pub(in crate::root) enum HardwareSpendAuthorizationCompletion {
     PrivateSendSelfBroadcast {
         key: UnshieldAssetKey,
         vault_password: Zeroizing<String>,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        authorization_limit: Option<SponsoredApproval>,
         execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
     },
     PrivateUnshieldSelfBroadcast {
         key: UnshieldAssetKey,
         vault_password: Zeroizing<String>,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        authorization_limit: Option<SponsoredApproval>,
         execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
     },
     BlockedShieldRefund {
@@ -624,7 +622,7 @@ impl WalletRoot {
         &mut self,
         key: UnshieldAssetKey,
         vault_password: Zeroizing<String>,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        authorization_limit: Option<&SponsoredApproval>,
         execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -635,15 +633,17 @@ impl WalletRoot {
             }
             return;
         };
-        draft.sponsored_authorization_limit = authorization_limit;
+        draft.sponsored_authorization_limit = authorization_limit.map(|approval| approval.limit);
+        let summary = super::super::private_action::private_send_authorization_summary(&draft)
+            .with_privacy_hints(self.send_privacy_presentation(key));
         self.open_hardware_spend_authorization_dialog(
             HardwareSpendAuthorizationCompletion::PrivateSendSelfBroadcast {
                 key,
                 vault_password,
-                authorization_limit,
+                authorization_limit: authorization_limit.copied(),
                 execution,
             },
-            super::super::private_action::private_send_authorization_summary(&draft),
+            summary,
             window,
             cx,
         );
@@ -653,7 +653,7 @@ impl WalletRoot {
         &mut self,
         key: UnshieldAssetKey,
         vault_password: Zeroizing<String>,
-        authorization_limit: Option<SponsoredAuthorizationLimit>,
+        authorization_limit: Option<&SponsoredApproval>,
         execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -664,14 +664,14 @@ impl WalletRoot {
             }
             return;
         };
-        draft.sponsored_authorization_limit = authorization_limit;
+        draft.sponsored_authorization_limit = authorization_limit.map(|approval| approval.limit);
         let summary = super::super::private_action::private_unshield_authorization_summary(&draft)
             .with_privacy_hints(self.unshield_privacy_presentation(key));
         self.open_hardware_spend_authorization_dialog(
             HardwareSpendAuthorizationCompletion::PrivateUnshieldSelfBroadcast {
                 key,
                 vault_password,
-                authorization_limit,
+                authorization_limit: authorization_limit.copied(),
                 execution,
             },
             summary,

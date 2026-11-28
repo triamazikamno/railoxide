@@ -65,6 +65,15 @@ pub enum PrivateDeliveryMode {
     PublicBroadcaster,
 }
 
+/// How a sponsored action's outer transaction reaches RAILGUN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SponsoredRoute {
+    /// A RAILGUN `transact` call, with no executor.
+    Direct,
+    /// `execute` on a freshly reserved executor delegated to `delegate`.
+    Executor { delegate: Address },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SponsoredAdmission {
     pub action: SponsoredActionKind,
@@ -72,7 +81,8 @@ pub struct SponsoredAdmission {
     pub has_relays: bool,
     pub wrapped_native_token: Option<Address>,
     pub coinbase_payer: Option<Address>,
-    pub relay_adapt_contract: Option<Address>,
+    pub executor_profile: bool,
+    pub executor_owner: bool,
     pub payer_verified: bool,
     pub signer_eligible: bool,
     pub poi_spendable_wrapped_native: U256,
@@ -84,7 +94,7 @@ pub struct SponsoredAuthorization {
     pub action: SponsoredActionKind,
     pub wrapped_native_token: Address,
     pub coinbase_payer: Address,
-    pub relay_adapt_contract: Address,
+    pub route: SponsoredRoute,
     pub builder_payment: U256,
     pub gross_wrapped_native_spend: U256,
     pub protocol_fee: U256,
@@ -116,7 +126,7 @@ pub struct SponsoredAuthorizationLimit {
     pub action: SponsoredActionKind,
     pub wrapped_native_token: Address,
     pub coinbase_payer: Address,
-    pub relay_adapt_contract: Address,
+    pub route: SponsoredRoute,
     pub max_total_wrapped_native_spend: U256,
     pub max_fee_per_gas: u128,
     pub max_priority_fee_per_gas: u128,
@@ -175,8 +185,10 @@ pub enum SponsorshipError {
     MissingWrappedNativeToken,
     #[error("the selected chain has no coinbase payer")]
     MissingCoinbasePayer,
-    #[error("the selected chain has no legacy RelayAdapt contract")]
-    MissingRelayAdapt,
+    #[error("the selected chain has no accepted RelayAdapt7702 executor")]
+    MissingExecutorProfile,
+    #[error("this wallet session has no stealth-account owner")]
+    MissingExecutorOwner,
     #[error("coinbase payer verification has not succeeded")]
     PayerNotVerified,
     #[error("the selected signer is not eligible for sponsored funding")]
@@ -278,7 +290,7 @@ pub const fn sponsored_authorization(
     action: SponsoredActionKind,
     wrapped_native_token: Address,
     coinbase_payer: Address,
-    relay_adapt_contract: Address,
+    route: SponsoredRoute,
     payment: SponsorshipPayment,
     max_fee_per_gas: u128,
     max_priority_fee_per_gas: u128,
@@ -288,7 +300,7 @@ pub const fn sponsored_authorization(
         action,
         wrapped_native_token,
         coinbase_payer,
-        relay_adapt_contract,
+        route,
         builder_payment: payment.builder_payment,
         gross_wrapped_native_spend: payment.gross_wrapped_native_spend,
         protocol_fee: payment.protocol_fee,
@@ -315,7 +327,7 @@ pub fn sponsored_authorization_limit(
     action: SponsoredActionKind,
     wrapped_native_token: Address,
     coinbase_payer: Address,
-    relay_adapt_contract: Address,
+    route: SponsoredRoute,
     max_fee_per_gas: u128,
     max_priority_fee_per_gas: u128,
     signer_native_balance_snapshot: U256,
@@ -337,7 +349,7 @@ pub fn sponsored_authorization_limit(
         action,
         wrapped_native_token,
         coinbase_payer,
-        relay_adapt_contract,
+        route,
         max_total_wrapped_native_spend,
         max_fee_per_gas,
         max_priority_fee_per_gas,
@@ -357,7 +369,7 @@ pub fn validate_sponsored_authorization_limit(
         || exact.action != limit.action
         || exact.wrapped_native_token != limit.wrapped_native_token
         || exact.coinbase_payer != limit.coinbase_payer
-        || exact.relay_adapt_contract != limit.relay_adapt_contract
+        || exact.route != limit.route
         || exact.max_fee_per_gas != limit.max_fee_per_gas
         || exact.max_priority_fee_per_gas != limit.max_priority_fee_per_gas
         || exact.signer_native_balance_snapshot != limit.signer_native_balance_snapshot
@@ -501,6 +513,17 @@ pub async fn sponsored_code_preflight(
     verify_sponsored_signer_code(&signer_code)
 }
 
+/// Whether a Public account with `source` may sign a sponsored transaction. Ledger and Trezor
+/// adapters can't sign the type-4 transaction an executor may need; stealth accounts are excluded
+/// by decision.
+#[must_use]
+pub const fn sponsored_signer_eligible(source: &crate::vault::PublicAccountSource) -> bool {
+    matches!(
+        source,
+        crate::vault::PublicAccountSource::Derived | crate::vault::PublicAccountSource::Imported
+    )
+}
+
 pub fn validate_sponsored_admission(admission: SponsoredAdmission) -> Result<(), SponsorshipError> {
     if admission.action == SponsoredActionKind::BlockedShield {
         return Err(SponsorshipError::BlockedShieldUnsupported);
@@ -520,9 +543,7 @@ pub fn validate_sponsored_admission(admission: SponsoredAdmission) -> Result<(),
     if admission.coinbase_payer.is_none() {
         return Err(SponsorshipError::MissingCoinbasePayer);
     }
-    if admission.relay_adapt_contract.is_none() {
-        return Err(SponsorshipError::MissingRelayAdapt);
-    }
+    validate_sponsored_executor_route(admission)?;
     if !admission.payer_verified {
         return Err(SponsorshipError::PayerNotVerified);
     }
@@ -534,6 +555,19 @@ pub fn validate_sponsored_admission(admission: SponsoredAdmission) -> Result<(),
             available: admission.poi_spendable_wrapped_native,
             required: admission.required_wrapped_native,
         });
+    }
+    Ok(())
+}
+
+/// The executor route sponsorship settles through needs an accepted profile and an owner.
+const fn validate_sponsored_executor_route(
+    admission: SponsoredAdmission,
+) -> Result<(), SponsorshipError> {
+    if !admission.executor_profile {
+        return Err(SponsorshipError::MissingExecutorProfile);
+    }
+    if !admission.executor_owner {
+        return Err(SponsorshipError::MissingExecutorOwner);
     }
     Ok(())
 }

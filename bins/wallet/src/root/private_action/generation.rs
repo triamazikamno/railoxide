@@ -234,6 +234,26 @@ impl WalletRoot {
         }
     }
 
+    /// A draft's reviewed sponsorship `limit`, bound to a fresh operation on the executor
+    /// route. `Err` means the failure is shown on the form.
+    fn sponsored_approval_for_form(
+        &mut self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        limit: Option<SponsoredAuthorizationLimit>,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<Option<SponsoredApproval>, ()> {
+        limit
+            .map(SponsoredApproval::new)
+            .transpose()
+            .map_err(|error| match kind {
+                DeliveryFormKind::Send => self.set_send_form_error(key, error.to_string(), cx),
+                DeliveryFormKind::Unshield => {
+                    self.set_unshield_form_error(key, error.to_string(), cx);
+                }
+            })
+    }
+
     pub(in crate::root) fn watch_self_broadcast_session_events(
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,

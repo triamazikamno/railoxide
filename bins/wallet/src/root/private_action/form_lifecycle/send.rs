@@ -36,11 +36,13 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         window.close_all_dialogs(cx);
-        // Debug UI fixture: a `broadcaster-progress:` mode opens its progress dialog in place of
-        // the form, and `broadcaster-review` its review.
+        // Debug UI fixture: a `broadcaster-progress:` or `sponsored-progress:` mode opens its
+        // progress dialog in place of the form, and `broadcaster-review` its review.
         #[cfg(debug_assertions)]
         {
-            if self.open_ui_fixture_broadcaster_progress(&asset, window, cx) {
+            if self.open_ui_fixture_broadcaster_progress(&asset, window, cx)
+                || self.open_ui_fixture_sponsored_progress(&asset, window, cx)
+            {
                 return;
             }
         }
@@ -425,7 +427,9 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let self_broadcast_gas_payer_uuid = if mode == DeliveryMode::SelfBroadcast {
-            let default = self.default_self_broadcast_gas_payer_uuid();
+            let default = default_self_broadcast_gas_payer_uuid(
+                &self.self_broadcast_form_gas_payer_accounts(DeliveryFormKind::Send, key),
+            );
             if default.is_none() && self.active_self_broadcast_gas_payer_accounts().is_empty() {
                 return;
             }
@@ -478,6 +482,7 @@ impl WalletRoot {
         if mode == DeliveryMode::PublicBroadcaster {
             self.refresh_public_broadcaster_anchor(DeliveryFormKind::Send, key, cx);
         } else if mode == DeliveryMode::SelfBroadcast {
+            self.sync_self_broadcast_gas_payer_select(DeliveryFormKind::Send, key, window, cx);
             self.schedule_account_public_balance_refresh(
                 key.chain_id,
                 self_broadcast_gas_payer_uuid.as_deref(),

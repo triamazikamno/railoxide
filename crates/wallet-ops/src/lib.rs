@@ -136,10 +136,10 @@ pub use activity::{
 };
 pub use amount_privacy::{
     CommonAmount, NetworkRoute, OwnDeposit, PlannedUnshieldLines, PoolShare, PrivacyFactor,
-    PrivacyFactorKind, PrivacyLevel, ResolvedPlannedInput, ResolvedPlannedUnshield,
+    PrivacyFactorKind, PrivacyLevel, ResolvedPlannedInput, ResolvedPlannedUnshield, SendHintInput,
     ShieldHintInput, ShieldHints, ShieldLines, StatisticsNotice, TreeDeposits, UnshieldHintInput,
-    UnshieldHints, UnshieldLines, UnshieldSender, evaluate_shield_hints, evaluate_unshield_hints,
-    own_shield_deposits, recipient_deposited, resolve_planned_unshields,
+    UnshieldHints, UnshieldLines, UnshieldSender, evaluate_send_hints, evaluate_shield_hints,
+    evaluate_unshield_hints, own_shield_deposits, recipient_deposited, resolve_planned_unshields,
 };
 pub use amounts::{
     is_wrapped_native_token, parse_railgun_recipient, parse_send_amount, parse_unshield_amount,

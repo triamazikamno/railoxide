@@ -51,7 +51,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let accounts = self.active_self_broadcast_gas_payer_accounts();
+        let accounts = self.self_broadcast_form_gas_payer_accounts(kind, key);
         let (selected_uuid, funding) = match kind {
             DeliveryFormKind::Send => self.send_forms.get(&key).map_or(
                 (None, SelfBroadcastFundingMode::PublicBalance),

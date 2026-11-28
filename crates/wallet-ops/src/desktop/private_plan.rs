@@ -47,8 +47,11 @@ pub struct PreparedSponsoredCall {
     pub selected_inputs: Vec<SelectedInputIdentity>,
     pub native_top_up: Option<DesktopNativeTopUpPlan>,
     pub total_wrapped_native_spend: U256,
-    pub to: Address,
-    pub data: String,
+    /// The outer transaction without the signer's nonce, fee caps and gas limit. On the
+    /// executor route it is the issued request, with any delegation authorization.
+    pub transaction: TransactionRequest,
+    /// The executor operation and final payload hash on the executor route.
+    pub executor_payload: Option<(vault::ExecutorOperationId, FixedBytes<32>)>,
 }
 
 pub(super) struct PreparedPrivatePlan<P> {

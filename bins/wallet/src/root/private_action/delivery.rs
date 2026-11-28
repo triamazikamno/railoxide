@@ -140,6 +140,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
     custom_incentive_input: &Entity<InputState>,
     show_sponsored_funding_choice: bool,
     sponsorship_unavailable_reason: Option<&'static str>,
+    signer_note: Option<&'static str>,
     generating: bool,
     submit_enabled: bool,
     submit: impl Fn(&mut Window, &mut App) + Clone + 'static,
@@ -199,10 +200,12 @@ pub(in crate::root) fn render_self_broadcast_settings(
             show_sponsorship: show_sponsored_funding_choice,
             sponsorship_unavailable: sponsorship_unavailable_reason.map(str::to_owned),
             no_signers: accounts.is_empty(),
+            signer_note: signer_note.map(str::to_owned),
             signer_error: zero.then(|| SELF_BROADCAST_ZERO_GAS_PAYER_WARNING.to_owned()),
             incentive_error: None,
             random_enabled,
             disabled: generating,
+            sponsorship_disclosure: false,
         },
         shared::signer_select(
             gas_payer_select,
@@ -227,6 +230,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
                     } else {
                         SelfBroadcastFundingMode::PublicBalance
                     },
+                    window,
                     cx,
                 ),
                 SettingsEvent::Incentive(incentive) => {

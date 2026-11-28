@@ -5,10 +5,16 @@ fn public_broadcaster_transact_envelope_roundtrips() {
     use alloy::sol_types::SolCall;
     use broadcaster_core::contracts::railgun::transactCall;
 
-    let (candidate, broadcaster) = sample_public_broadcaster_candidate(9);
+    let (mut candidate, broadcaster) = sample_public_broadcaster_candidate(9);
     let call = transactCall {
         _transactions: Vec::new(),
     };
+    let list_key = FixedBytes::from([0x88; 32]);
+    let txid_leaf = FixedBytes::from([0x99; 32]);
+    candidate.required_poi_list_keys = vec![hex::encode(list_key)];
+    let required_keys = candidate
+        .parsed_required_poi_list_keys()
+        .expect("required list keys");
     let params = public_broadcaster_transact_params(
         &candidate,
         TransactionRequest::default()
@@ -16,7 +22,7 @@ fn public_broadcaster_transact_envelope_roundtrips() {
             .gas_limit(210_000)
             .input(call.abi_encode().into()),
         20_000_000_000,
-        BTreeMap::new(),
+        sample_poi_map(&required_keys, &[txid_leaf]),
     )
     .unwrap();
 
@@ -56,12 +62,14 @@ fn public_broadcaster_transact_envelope_roundtrips() {
         decrypted.params.min_gas_price,
         Some(uint!(20_000_000_000_U256))
     );
-    assert!(
-        decrypted
-            .params
-            .pre_transaction_pois_per_txid_leaf_per_list
-            .is_empty()
-    );
+    // A direct-route request carries its pre-transaction POIs too.
+    let per_leaf = decrypted
+        .params
+        .pre_transaction_pois_per_txid_leaf_per_list
+        .get(&list_key)
+        .expect("list key");
+    assert_eq!(per_leaf.len(), 1);
+    assert!(per_leaf.contains_key(&txid_leaf));
 
     let error = "execution reverted: recovery authorization nonce is already used";
     let response =
@@ -73,61 +81,6 @@ fn public_broadcaster_transact_envelope_roundtrips() {
             error: error.into()
         })
     );
-}
-
-#[test]
-fn public_broadcaster_transact_payload_includes_single_chunk_poi() {
-    use alloy::sol_types::SolCall;
-    use broadcaster_core::contracts::railgun::{ActionData, relayCall};
-
-    let (mut candidate, broadcaster) = sample_public_broadcaster_candidate(10);
-    let call = relayCall {
-        _transactions: Vec::new(),
-        _actionData: ActionData {
-            random: FixedBytes::ZERO,
-            requireSuccess: true,
-            minGasLimit: U256::ZERO,
-            calls: Vec::new(),
-        },
-    };
-    let list_key = FixedBytes::from([0x88; 32]);
-    let txid_leaf = FixedBytes::from([0x99; 32]);
-    candidate.required_poi_list_keys = vec![hex::encode(list_key)];
-    let required_keys = candidate
-        .parsed_required_poi_list_keys()
-        .expect("required list keys");
-    let params = public_broadcaster_transact_params(
-        &candidate,
-        TransactionRequest::default()
-            .to(candidate.relay_adapt.expect("fixture relay adapt"))
-            .input(call.abi_encode().into()),
-        20_000_000_000,
-        sample_poi_map(&required_keys, &[txid_leaf]),
-    )
-    .unwrap();
-
-    let encrypted = EncryptedTransactRequest::encrypt_with_seed(
-        candidate.viewing_public_key,
-        &params,
-        [8u8; 32],
-    )
-    .expect("encrypt request");
-    let decrypted = try_decrypt_transact_request(
-        &broadcaster.viewing_private_key,
-        encrypted.pubkey,
-        &encrypted.encrypted_data,
-    )
-    .expect("decrypt request")
-    .expect("request for broadcaster");
-
-    assert_eq!(decrypted.params.other["useRelayAdapt"], true);
-    let per_leaf = decrypted
-        .params
-        .pre_transaction_pois_per_txid_leaf_per_list
-        .get(&list_key)
-        .expect("list key");
-    assert_eq!(per_leaf.len(), 1);
-    assert!(per_leaf.contains_key(&txid_leaf));
 }
 
 #[test]

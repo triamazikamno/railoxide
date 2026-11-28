@@ -181,7 +181,8 @@ pub(in crate::desktop) async fn issue_desktop_executor_plan(
     Ok(Some(issued.transaction().clone()))
 }
 
-/// Outside private sponsorship, unwrap and native top-up have no legacy `RelayAdapt` route.
+/// Unwrap and native top-up need an executor. Sponsored Unshields reserve theirs in the
+/// sponsored flow; no path has a legacy `RelayAdapt` route.
 pub(crate) fn require_unshield_executor(
     unwrap: bool,
     native_top_up: bool,

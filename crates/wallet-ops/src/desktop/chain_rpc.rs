@@ -7,7 +7,6 @@ pub(super) struct EffectiveDesktopChainConfig {
     /// The resolved route, whose clones share its endpoint identity checks.
     pub(super) rpc_route: RpcChainRoute,
     pub(super) railgun_contract: Address,
-    pub(super) relay_adapt_contract: Option<Address>,
     pub(super) wrapped_native_token: Option<Address>,
     pub(super) finality_depth: u64,
     pub(super) gas: settings::EffectiveChainGasSettings,
@@ -22,7 +21,6 @@ pub(super) fn effective_desktop_chain_config(
     Ok(EffectiveDesktopChainConfig {
         rpc_route,
         railgun_contract: private.deployment.contract,
-        relay_adapt_contract: private.deployment.relay_adapt_contract,
         wrapped_native_token: effective_chain.wrapped_native_token,
         finality_depth: effective_chain.finality_depth,
         gas: effective_chain.gas.clone(),

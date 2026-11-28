@@ -847,6 +847,17 @@ impl ExecutorStore {
         operation: ExecutorOperationId,
         update: impl FnOnce(&mut ExecutorRecord) -> Result<(), ExecutorStoreError>,
     ) -> Result<ExecutorRecord, ExecutorStoreError> {
+        self.update_if(operation, |record| update(record).map(|()| true))
+            .map(|(record, _)| record)
+    }
+
+    /// [`Self::update`] that stores the record only when `update` reports a change, with
+    /// whether it did. An unchanged record is neither sealed again nor written.
+    fn update_if(
+        &self,
+        operation: ExecutorOperationId,
+        update: impl FnOnce(&mut ExecutorRecord) -> Result<bool, ExecutorStoreError>,
+    ) -> Result<(ExecutorRecord, bool), ExecutorStoreError> {
         let _guard = EXECUTOR_RECORD_LOCK
             .lock()
             .map_err(|_| ExecutorStoreError::Unavailable)?;
@@ -854,18 +865,20 @@ impl ExecutorStore {
         let mut record = self
             .record(operation)?
             .ok_or(ExecutorStoreError::OperationMismatch)?;
-        update(&mut record)?;
-        // A record that took its first swap use is stored, and compared, in the new format.
-        record.version = record.format_version();
-        self.vault.db.put_desktop_wallet_vault_records(&[self.seal(
-            RecordKind::ExecutorOperation,
-            self.operation_key(operation),
-            &record,
-        )?])?;
-        Ok(record)
+        let changed = update(&mut record)?;
+        if changed {
+            // A record that took its first swap use is stored, and compared, in the new format.
+            record.version = record.format_version();
+            self.vault.db.put_desktop_wallet_vault_records(&[self.seal(
+                RecordKind::ExecutorOperation,
+                self.operation_key(operation),
+                &record,
+            )?])?;
+        }
+        Ok((record, changed))
     }
 
-    fn record(
+    pub(crate) fn record(
         &self,
         operation: ExecutorOperationId,
     ) -> Result<Option<ExecutorRecord>, ExecutorStoreError> {

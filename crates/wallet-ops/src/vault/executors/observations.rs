@@ -131,19 +131,33 @@ impl ExecutorStore {
         payload_hash: B256,
         transaction_hash: B256,
     ) -> Result<ExecutorRecord, ExecutorStoreError> {
-        self.update(operation, |record| {
+        self.record_submission_changed(operation, payload_hash, transaction_hash)
+            .map(|(record, _)| record)
+    }
+
+    /// [`Self::record_submission`], with whether it changed the record. Sending a recorded
+    /// hash of an unreleased payload again writes nothing.
+    pub(crate) fn record_submission_changed(
+        &self,
+        operation: ExecutorOperationId,
+        payload_hash: B256,
+        transaction_hash: B256,
+    ) -> Result<(ExecutorRecord, bool), ExecutorStoreError> {
+        self.update_if(operation, |record| {
             let payload = record
                 .issued
                 .iter_mut()
                 .find(|payload| payload.hash == payload_hash)
                 .ok_or(ExecutorStoreError::OperationMismatch)?;
-            if !payload.transaction_hashes.contains(&transaction_hash) {
+            let added = !payload.transaction_hashes.contains(&transaction_hash);
+            if added {
                 payload.transaction_hashes.push(transaction_hash);
             }
+            let released = record.released_payloads.len();
             record
                 .released_payloads
                 .retain(|hash| *hash != payload_hash);
-            Ok(())
+            Ok(added || record.released_payloads.len() != released)
         })
     }
 }

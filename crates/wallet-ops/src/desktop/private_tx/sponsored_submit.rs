@@ -1,8 +1,13 @@
 use super::*;
+use crate::desktop::executors::{IssueRetry, estimate_delegated_gas};
+use broadcaster_core::contracts::railgun::Call;
 
-fn validate_sponsorship_plan_output(
+/// Checks a built plan against its request. On the executor route the plan calls `executor`,
+/// the reserved account.
+pub(super) fn validate_sponsorship_plan_output(
     plan: &MixedPrivateActionPlan,
     authorization: &SponsoredAuthorization,
+    executor: Option<Address>,
     expected_wrapped_native_output: Option<(usize, U256)>,
     expected_actions: Option<&CompositeRelayActions>,
 ) -> std::result::Result<(), SponsorshipError> {
@@ -18,37 +23,188 @@ fn validate_sponsorship_plan_output(
             return Err(SponsorshipError::SponsoredPlanShapeChangeRequired);
         }
     }
-    match expected_actions {
+    match executor {
+        Some(executor) => validate_executor_plan_output(plan, executor, expected_actions),
+        // A direct plan names no adapter.
+        None if expected_actions.is_some()
+            || plan.action_data.is_some()
+            || plan.shape.uses_relay_adapt =>
+        {
+            Err(SponsorshipError::SponsoredPlanShapeChangeRequired)
+        }
+        None => Ok(()),
+    }
+}
+
+/// The plan calls `executor` with exactly the expected actions, all required to succeed.
+fn validate_executor_plan_output(
+    plan: &MixedPrivateActionPlan,
+    executor: Address,
+    expected_actions: Option<&CompositeRelayActions>,
+) -> std::result::Result<(), SponsorshipError> {
+    // With nothing to route, an executor plan still settles through `execute` with no calls.
+    let (expected_min_gas_limit, expected_calls) = match expected_actions {
         Some(expected_actions) => {
-            let expected_action_data = expected_actions
-                .action_data(authorization.relay_adapt_contract, FixedBytes::<31>::ZERO)
+            let expected = expected_actions
+                .action_data(executor, FixedBytes::<31>::ZERO)
                 .map_err(|_| SponsorshipError::SponsoredPlanShapeChangeRequired)?;
-            let Some(action_data) = plan.action_data.as_ref() else {
-                return Err(SponsorshipError::SponsoredPlanShapeChangeRequired);
-            };
-            if plan.call.to != authorization.relay_adapt_contract
-                || !action_data.requireSuccess
-                || action_data.minGasLimit != expected_action_data.minGasLimit
-                || action_data.calls.len() != expected_action_data.calls.len()
-                || action_data
-                    .calls
-                    .iter()
-                    .zip(&expected_action_data.calls)
-                    .any(|(actual, expected)| {
-                        actual.to != expected.to
-                            || actual.value != expected.value
-                            || actual.data != expected.data
-                    })
-            {
-                return Err(SponsorshipError::SponsoredPlanShapeChangeRequired);
-            }
+            (expected.minGasLimit, expected.calls)
         }
-        None if plan.action_data.is_some() || plan.shape.uses_relay_adapt => {
-            return Err(SponsorshipError::SponsoredPlanShapeChangeRequired);
-        }
-        None => {}
+        None => (U256::ZERO, Vec::new()),
+    };
+    let Some(action_data) = plan.action_data.as_ref() else {
+        return Err(SponsorshipError::SponsoredPlanShapeChangeRequired);
+    };
+    if plan.call.to != executor
+        || !action_data.requireSuccess
+        || action_data.minGasLimit != expected_min_gas_limit
+        || !same_relay_calls(&action_data.calls, &expected_calls)
+    {
+        return Err(SponsorshipError::SponsoredPlanShapeChangeRequired);
     }
     Ok(())
+}
+
+/// Whether `actual` makes exactly the `expected` calls, in order.
+fn same_relay_calls(actual: &[Call], expected: &[Call]) -> bool {
+    actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(actual, expected)| {
+            actual.to == expected.to
+                && actual.value == expected.value
+                && actual.data == expected.data
+        })
+}
+
+/// Whether the authorized `route` still applies: an executor route keeps the accepted
+/// profile's delegate, and only an action without unwrap or a native top-up is direct.
+pub(super) fn validate_sponsored_route(
+    route: SponsoredRoute,
+    profile: Option<settings::ExecutorProfile>,
+    needs_executor: bool,
+) -> std::result::Result<(), SponsorshipError> {
+    match route {
+        SponsoredRoute::Executor { delegate }
+            if profile.is_some_and(|profile| profile.delegate() == delegate) =>
+        {
+            Ok(())
+        }
+        SponsoredRoute::Direct if !needs_executor => Ok(()),
+        _ => Err(SponsorshipError::AuthorizationMismatch),
+    }
+}
+
+/// An executor-route action's reserved executor, with what issuing its plans needs. One
+/// `retry` serves both builds, so a larger payment re-signs at the same execution nonce.
+struct SponsoredExecutorIssuance<'a> {
+    owner: Arc<ExecutorOwner>,
+    prepared: Arc<PreparedExecutorOperation>,
+    authorization: &'a DesktopPrivateSpendAuthorization,
+    client: &'a OperationHttpClient,
+    retry: IssueRetry,
+}
+
+/// A built plan's outer transaction and its exact gas, before the signer's nonce, fee caps and
+/// gas limit are added.
+struct SponsoredExactTransaction {
+    gas: u64,
+    transaction: TransactionRequest,
+    executor_payload: Option<(vault::ExecutorOperationId, FixedBytes<32>)>,
+}
+
+/// `plan`'s outer transaction, estimated on the provider the code preflight pinned. An executor
+/// plan is issued first, and the estimate covers its delegation and execution. Neither estimate
+/// carries fee fields, since the signer is funded only inside the bundle.
+async fn sponsored_exact_transaction(
+    provider_handle: &ProviderHandle,
+    plan: &MixedPrivateActionPlan,
+    executor: Option<&mut SponsoredExecutorIssuance<'_>>,
+) -> Result<SponsoredExactTransaction> {
+    let Some(executor) = executor else {
+        return Ok(SponsoredExactTransaction {
+            gas: sponsored_exact_gas_estimate(
+                provider_handle,
+                plan.call.to,
+                plan.call.data.clone(),
+            )
+            .await?,
+            transaction: TransactionRequest::default()
+                .to(plan.call.to)
+                .input(plan.call.data.clone().into()),
+            executor_payload: None,
+        });
+    };
+    let inputs = plan
+        .inputs
+        .iter()
+        .map(|input| input.utxo.clone())
+        .collect::<Vec<_>>();
+    let issued = executor
+        .owner
+        .issue_operation_retrying(
+            &executor.prepared,
+            &plan.call,
+            &inputs,
+            executor.authorization,
+            &mut executor.retry,
+            executor.client,
+        )
+        .await?;
+    let gas = estimate_delegated_gas(&provider_handle.provider, issued.transaction())
+        .await
+        .map_err(|_| eyre!("exact sponsored executor gas estimation failed"))?;
+    Ok(SponsoredExactTransaction {
+        gas,
+        transaction: issued.transaction().clone(),
+        executor_payload: Some((issued.operation(), issued.payload_hash())),
+    })
+}
+
+/// Reserves the executor of an executor-route action under `authorization`. `signer` sends
+/// and pays for its outer transaction.
+async fn reserve_sponsored_executor<'a>(
+    session: &WalletSession,
+    operation: Option<vault::ExecutorOperationId>,
+    intent: SponsoredPrivateIntent,
+    signer: Address,
+    wrapped_native: Address,
+    authorization: &'a DesktopPrivateSpendAuthorization,
+    client: &'a OperationHttpClient,
+) -> Result<SponsoredExecutorIssuance<'a>> {
+    let operation =
+        operation.ok_or_else(|| eyre!("sponsored executor route needs an executor operation"))?;
+    let owner = session
+        .executor_owner()
+        .ok_or(SponsorshipError::MissingExecutorOwner)?;
+    let (token, summary) = match intent {
+        SponsoredPrivateIntent::Send { token, .. } => (token, "Sponsored Send"),
+        SponsoredPrivateIntent::Unshield { token, .. } => (token, "Sponsored Unshield"),
+    };
+    // What recovery inspects on the account.
+    let mut assets = vec![
+        crate::ExecutorAsset::Native,
+        crate::ExecutorAsset::Erc20(wrapped_native),
+    ];
+    if token != wrapped_native {
+        assets.push(crate::ExecutorAsset::Erc20(token));
+    }
+    let prepared = owner
+        .prepare_sponsored_operation(
+            operation,
+            intent.action(),
+            signer,
+            authorization,
+            &assets,
+            Some(summary),
+            client,
+        )
+        .await?;
+    Ok(SponsoredExecutorIssuance {
+        owner,
+        prepared: Arc::new(prepared),
+        authorization,
+        client,
+        retry: IssueRetry::default(),
+    })
 }
 
 pub(super) fn sponsored_wrapped_native_output_total(
@@ -113,6 +269,18 @@ pub(super) fn sponsored_payment_without_rebuild(
     }
 }
 
+/// Any sender can execute an issued executor payload, so none may exceed the reviewed ceiling.
+const fn ensure_reviewed_gas_limit(
+    limit: &SponsoredAuthorizationLimit,
+    transaction_gas_limit: u64,
+) -> std::result::Result<(), SponsorshipError> {
+    if limit.allows_transaction_gas_limit(transaction_gas_limit) {
+        Ok(())
+    } else {
+        Err(SponsorshipError::AuthorizationLimitExceeded)
+    }
+}
+
 pub(super) fn sponsored_rebuild_error(error: BuildError) -> Report {
     match error {
         BuildError::PinnedInputUnavailable { .. }
@@ -153,7 +321,7 @@ async fn prepare_desktop_sponsored_calldata(
     view_session: &vault::DesktopViewSession,
     session: &WalletSession,
     vault_store: &vault::DesktopVaultStore,
-    spend_authorization: DesktopPrivateSpendAuthorization,
+    spend_authorization: &DesktopPrivateSpendAuthorization,
     public_account_uuid: &str,
     intent: SponsoredPrivateIntent,
     native_top_up_requested: bool,
@@ -161,11 +329,16 @@ async fn prepare_desktop_sponsored_calldata(
     gas_fee: SelfBroadcastGasFeeSelection,
     incentive: SponsoredIncentive,
     authorization_limit: &SponsoredAuthorizationLimit,
+    executor_operation: Option<vault::ExecutorOperationId>,
     progress_tx: Option<&TransactionGenerationProgressSender>,
     http: &HttpContext,
+    client: &OperationHttpClient,
     sensitive_route: &ClassRoute,
     query_rpc_pool: &QueryRpcPool,
-) -> Result<PreparedSponsoredCall> {
+) -> Result<(
+    PreparedSponsoredCall,
+    Option<Arc<PreparedExecutorOperation>>,
+)> {
     if session.chain_id != chain_id {
         return Err(eyre!(
             "selected wallet session is for chain {}, not {}",
@@ -187,14 +360,18 @@ async fn prepare_desktop_sponsored_calldata(
         .require_railgun()?
         .coinbase_payer
         .ok_or(SponsorshipError::MissingCoinbasePayer)?;
-    let relay_adapt = chain
-        .relay_adapt_contract
-        .ok_or(SponsorshipError::MissingRelayAdapt)?;
-    let signer_address = self_broadcast_gas_payer(vault_store, view_session, public_account_uuid)?;
+    let signer_account =
+        self_broadcast_gas_payer_account(vault_store, view_session, public_account_uuid)?;
+    // Refuse before the signer address reaches the RPC preflight.
+    if !sponsored_signer_eligible(&signer_account.source) {
+        return Err(SponsorshipError::SignerIneligible.into());
+    }
+    let signer_address = signer_account.address;
 
     let provider_handle =
         sponsored_code_preflight_from_rpc_pool(query_rpc_pool, payer, signer_address).await?;
-    let utxos = session.unspent_utxos();
+    // A fresh reservation holds no inputs, so these match its executor-aware notes.
+    let available_utxos = session.unspent_utxos();
     let native_top_up = if native_top_up_requested {
         let SponsoredPrivateIntent::Unshield {
             token,
@@ -216,12 +393,14 @@ async fn prepare_desktop_sponsored_calldata(
             amount,
             None,
             U256::ZERO,
-            &utxos,
+            &available_utxos,
         )?)
     } else {
         None
     };
-    let poi_spendable_wrapped_native = poi_spendable_token_balance(&utxos, wrapped_native);
+    let poi_spendable_wrapped_native =
+        poi_spendable_token_balance(&available_utxos, wrapped_native);
+    let profile = effective_chain.accepted_executor_profile();
     // Admission requires wrapped native for the approved ceiling, so it may refuse sends whose
     // exact cost would fit.
     validate_sponsored_admission(SponsoredAdmission {
@@ -233,9 +412,10 @@ async fn prepare_desktop_sponsored_calldata(
             .is_empty(),
         wrapped_native_token: Some(wrapped_native),
         coinbase_payer: Some(payer),
-        relay_adapt_contract: chain.relay_adapt_contract,
+        executor_profile: profile.is_some(),
+        executor_owner: session.executor_owner().is_some(),
         payer_verified: true,
-        signer_eligible: true,
+        signer_eligible: sponsored_signer_eligible(&signer_account.source),
         poi_spendable_wrapped_native,
         required_wrapped_native: authorization_limit.max_total_wrapped_native_spend,
     })?;
@@ -268,7 +448,6 @@ async fn prepare_desktop_sponsored_calldata(
         || authorization_limit.action != intent.action()
         || authorization_limit.wrapped_native_token != wrapped_native
         || authorization_limit.coinbase_payer != payer
-        || authorization_limit.relay_adapt_contract != relay_adapt
         || authorization_limit.max_fee_per_gas != resolved_fee.max_fee_per_gas
         || authorization_limit.max_priority_fee_per_gas != resolved_fee.max_priority_fee_per_gas
         || authorization_limit.incentive != incentive
@@ -277,13 +456,46 @@ async fn prepare_desktop_sponsored_calldata(
     {
         return Err(SponsorshipError::AuthorizationMismatch.into());
     }
+    let route = authorization_limit.route;
+    validate_sponsored_route(
+        route,
+        profile,
+        intent.needs_executor(native_top_up_requested),
+    )?;
+
+    // The executor is reserved once, after every authorization binding has been checked.
+    let mut executor = match route {
+        SponsoredRoute::Direct => None,
+        SponsoredRoute::Executor { .. } => Some(
+            reserve_sponsored_executor(
+                session,
+                executor_operation,
+                intent,
+                signer_address,
+                wrapped_native,
+                spend_authorization,
+                client,
+            )
+            .await?,
+        ),
+    };
+    let executor_context = executor
+        .as_ref()
+        .map(|executor| executor.prepared.context());
+    let executor_address = executor_context.map(|context| context.executor);
+    // `unspent_utxos` leaves out the operation's own reserved notes once it has issued.
+    let utxos = match &executor {
+        Some(executor) => session.unspent_utxos_for_executor(&executor.prepared)?,
+        None => available_utxos,
+    };
     let provisional_payment = sponsored_provisional_payment_for_intent(
         chain_id,
         &chain,
         &utxos,
         wrapped_native,
         payer,
-        relay_adapt,
+        route,
+        executor_context,
         signer_address,
         intent,
         native_top_up.as_ref(),
@@ -293,11 +505,12 @@ async fn prepare_desktop_sponsored_calldata(
         incentive,
         GasEstimateMode::Expected,
     )?;
+    ensure_reviewed_gas_limit(authorization_limit, provisional_payment.outer_gas_limit)?;
     let provisional_authorization = sponsored_authorization(
         intent.action(),
         wrapped_native,
         payer,
-        relay_adapt,
+        route,
         provisional_payment,
         resolved_fee.max_fee_per_gas,
         resolved_fee.max_priority_fee_per_gas,
@@ -313,8 +526,9 @@ async fn prepare_desktop_sponsored_calldata(
         .ok_or_else(|| eyre!("chain handle not found for chain {chain_id}"))?;
     let mut forest = chain_handle.forest.read().await.clone();
     forest.compute_roots();
+    // Borrowed, so the same approval also issues the executor's payloads.
     let signer =
-        spend_authorization.into_signer(vault_store, view_session, "sponsored private action")?;
+        spend_authorization.signer(vault_store, view_session, "sponsored private action")?;
     let tx_builder = TransactionBuilder {
         chain_type: 0,
         chain_id,
@@ -329,6 +543,7 @@ async fn prepare_desktop_sponsored_calldata(
         native_top_up.as_ref(),
         verify_proof,
         None,
+        executor_context,
     )?;
     let first_expected_wrapped_native_output =
         optional_sponsored_wrapped_native_leg_amount(&first_request)?;
@@ -347,17 +562,16 @@ async fn prepare_desktop_sponsored_calldata(
     validate_sponsorship_plan_output(
         &first_plan,
         &provisional_authorization,
+        executor_address,
         first_expected_wrapped_native_output,
         first_expected_actions.as_ref(),
     )?;
-    let first_estimated_gas = sponsored_exact_gas_estimate(
-        &provider_handle,
-        first_plan.call.to,
-        first_plan.call.data.clone(),
-    )
-    .await?;
+    let first_exact =
+        sponsored_exact_transaction(&provider_handle, &first_plan, executor.as_mut()).await?;
     let first_gas_limit =
-        sponsored_gas_limit_with_buffer(first_estimated_gas, chain.gas.gas_limit_buffer)?;
+        sponsored_gas_limit_with_buffer(first_exact.gas, chain.gas.gas_limit_buffer)?;
+    // Checked before the rebuild issues a payload for this limit.
+    ensure_reviewed_gas_limit(authorization_limit, first_gas_limit)?;
     let first_required_payment = sponsorship_payment(
         first_gas_limit,
         resolved_fee.max_fee_per_gas,
@@ -365,18 +579,19 @@ async fn prepare_desktop_sponsored_calldata(
         incentive,
     )?;
 
-    let (plan, authorization) =
+    let (plan, authorization, exact) =
         if sponsored_payment_requires_rebuild(provisional_payment, first_required_payment) {
             let required_authorization = sponsored_authorization(
                 intent.action(),
                 wrapped_native,
                 payer,
-                relay_adapt,
+                route,
                 first_required_payment,
                 resolved_fee.max_fee_per_gas,
                 resolved_fee.max_priority_fee_per_gas,
                 signer_address,
             );
+            // The rebuild keeps the reserved executor, its execution nonce and pinned inputs.
             let rebuild = MixedPrivateActionRebuildConstraint {
                 selected_inputs: first_plan.selected_inputs.clone(),
                 expected_shape: first_plan.shape,
@@ -386,6 +601,7 @@ async fn prepare_desktop_sponsored_calldata(
                 native_top_up.as_ref(),
                 verify_proof,
                 Some(rebuild),
+                executor_context,
             )?;
             let rebuilt_expected_wrapped_native_output =
                 optional_sponsored_wrapped_native_leg_amount(&rebuilt_request)?;
@@ -404,17 +620,15 @@ async fn prepare_desktop_sponsored_calldata(
             validate_sponsorship_plan_output(
                 &rebuilt_plan,
                 &required_authorization,
+                executor_address,
                 rebuilt_expected_wrapped_native_output,
                 rebuilt_expected_actions.as_ref(),
             )?;
-            let rebuilt_estimated_gas = sponsored_exact_gas_estimate(
-                &provider_handle,
-                rebuilt_plan.call.to,
-                rebuilt_plan.call.data.clone(),
-            )
-            .await?;
+            let rebuilt_exact =
+                sponsored_exact_transaction(&provider_handle, &rebuilt_plan, executor.as_mut())
+                    .await?;
             let rebuilt_gas_limit =
-                sponsored_gas_limit_with_buffer(rebuilt_estimated_gas, chain.gas.gas_limit_buffer)?;
+                sponsored_gas_limit_with_buffer(rebuilt_exact.gas, chain.gas.gas_limit_buffer)?;
             let final_required_payment = sponsorship_payment(
                 rebuilt_gas_limit,
                 resolved_fee.max_fee_per_gas,
@@ -422,7 +636,7 @@ async fn prepare_desktop_sponsored_calldata(
                 incentive,
             )?;
             validate_final_sponsorship_payment(first_required_payment, final_required_payment)?;
-            (rebuilt_plan, required_authorization)
+            (rebuilt_plan, required_authorization, rebuilt_exact)
         } else {
             let payment =
                 sponsored_payment_without_rebuild(&provisional_payment, &first_required_payment);
@@ -430,15 +644,16 @@ async fn prepare_desktop_sponsored_calldata(
                 intent.action(),
                 wrapped_native,
                 payer,
-                relay_adapt,
+                route,
                 payment,
                 resolved_fee.max_fee_per_gas,
                 resolved_fee.max_priority_fee_per_gas,
                 signer_address,
             );
-            (first_plan, authorization)
+            (first_plan, authorization, first_exact)
         };
     drop(signer);
+    let prepared_executor = executor.map(|executor| executor.prepared);
 
     let public_wrapped_native_spend = plan
         .public_outputs
@@ -500,30 +715,37 @@ async fn prepare_desktop_sponsored_calldata(
         &pending_poi_list_keys,
     )
     .await?;
-    Ok(PreparedSponsoredCall {
-        chain_id,
-        action: intent.action(),
-        authorization,
-        transaction_count: plan.shape.transaction_count,
-        input_count: plan.shape.input_count,
-        private_output_count: plan.shape.private_output_count,
-        public_output_count: plan.shape.public_output_count,
-        relay_call_count: plan.shape.relay_call_count,
-        uses_relay_adapt: plan.shape.uses_relay_adapt,
-        selected_inputs: plan.selected_inputs,
-        native_top_up,
-        total_wrapped_native_spend,
-        to: plan.call.to,
-        data: hex::encode_prefixed(plan.call.data),
-    })
+    Ok((
+        PreparedSponsoredCall {
+            chain_id,
+            action: intent.action(),
+            authorization,
+            transaction_count: plan.shape.transaction_count,
+            input_count: plan.shape.input_count,
+            private_output_count: plan.shape.private_output_count,
+            public_output_count: plan.shape.public_output_count,
+            relay_call_count: plan.shape.relay_call_count,
+            uses_relay_adapt: plan.shape.uses_relay_adapt,
+            selected_inputs: plan.selected_inputs,
+            native_top_up,
+            total_wrapped_native_spend,
+            transaction: exact.transaction,
+            executor_payload: exact.executor_payload,
+        },
+        prepared_executor,
+    ))
 }
 
 async fn prepare_desktop_sponsored_send_calldata(
-    request: DesktopSponsoredSendCalldataRequest,
+    request: &DesktopSponsoredSendCalldataRequest,
     http: &HttpContext,
+    client: &OperationHttpClient,
     sensitive_route: &ClassRoute,
     query_rpc_pool: &QueryRpcPool,
-) -> Result<PreparedSponsoredCall> {
+) -> Result<(
+    PreparedSponsoredCall,
+    Option<Arc<PreparedExecutorOperation>>,
+)> {
     let recipient = parse_railgun_recipient(request.recipient.trim())?;
     prepare_desktop_sponsored_calldata(
         request.chain_id,
@@ -531,7 +753,7 @@ async fn prepare_desktop_sponsored_send_calldata(
         request.view_session.as_ref(),
         request.session.as_ref(),
         request.vault_store.as_ref(),
-        request.spend_authorization,
+        &request.spend_authorization,
         &request.public_account_uuid,
         SponsoredPrivateIntent::Send {
             token: request.token,
@@ -543,8 +765,10 @@ async fn prepare_desktop_sponsored_send_calldata(
         request.gas_fee,
         request.incentive,
         &request.authorization_limit,
+        request.executor_operation,
         request.progress_tx.as_ref(),
         http,
+        client,
         sensitive_route,
         query_rpc_pool,
     )
@@ -552,11 +776,15 @@ async fn prepare_desktop_sponsored_send_calldata(
 }
 
 async fn prepare_desktop_sponsored_unshield_calldata(
-    request: DesktopSponsoredUnshieldCalldataRequest,
+    request: &DesktopSponsoredUnshieldCalldataRequest,
     http: &HttpContext,
+    client: &OperationHttpClient,
     sensitive_route: &ClassRoute,
     query_rpc_pool: &QueryRpcPool,
-) -> Result<PreparedSponsoredCall> {
+) -> Result<(
+    PreparedSponsoredCall,
+    Option<Arc<PreparedExecutorOperation>>,
+)> {
     let chain = effective_desktop_chain_config(request.chain_id, &request.effective_chain)?;
     if request.unwrap && !is_effective_wrapped_native_token(request.chain_id, request.token, &chain)
     {
@@ -569,7 +797,7 @@ async fn prepare_desktop_sponsored_unshield_calldata(
         request.view_session.as_ref(),
         request.session.as_ref(),
         request.vault_store.as_ref(),
-        request.spend_authorization,
+        &request.spend_authorization,
         &request.public_account_uuid,
         SponsoredPrivateIntent::Unshield {
             token: request.token,
@@ -582,8 +810,10 @@ async fn prepare_desktop_sponsored_unshield_calldata(
         request.gas_fee,
         request.incentive,
         &request.authorization_limit,
+        request.executor_operation,
         request.progress_tx.as_ref(),
         http,
+        client,
         sensitive_route,
         query_rpc_pool,
     )
@@ -613,34 +843,36 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
-    let (spend_authorization, gas_payer_authorization) = request
-        .spend_authorization
-        .split_hardware_gas_payment(&request.view_session)?;
     let (sensitive_route, query_rpc_pool) =
         sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
-    let prepared = prepare_desktop_sponsored_send_calldata(
-        DesktopSponsoredSendCalldataRequest {
-            chain_id: request.chain_id,
-            effective_chain: request.effective_chain.clone(),
-            view_session: Arc::clone(&request.view_session),
-            session: Arc::clone(&request.session),
-            vault_store: Arc::clone(&request.vault_store),
-            spend_authorization,
-            public_account_uuid: request.public_account_uuid.clone(),
-            token: request.token,
-            amount: request.amount,
-            recipient: request.recipient.clone(),
-            verify_proof: request.verify_proof,
-            gas_fee: request.gas_fee,
-            incentive: request.incentive,
-            authorization_limit: request.authorization_limit,
-            progress_tx: request.progress_tx.clone(),
-        },
+    let calldata_request = DesktopSponsoredSendCalldataRequest {
+        chain_id: request.chain_id,
+        effective_chain: request.effective_chain.clone(),
+        view_session: Arc::clone(&request.view_session),
+        session: Arc::clone(&request.session),
+        vault_store: Arc::clone(&request.vault_store),
+        spend_authorization: request.spend_authorization,
+        public_account_uuid: request.public_account_uuid.clone(),
+        token: request.token,
+        amount: request.amount,
+        recipient: request.recipient.clone(),
+        verify_proof: request.verify_proof,
+        gas_fee: request.gas_fee,
+        incentive: request.incentive,
+        authorization_limit: request.authorization_limit,
+        executor_operation: request.executor_operation,
+        progress_tx: request.progress_tx.clone(),
+    };
+    let (prepared, executor) = Box::pin(prepare_desktop_sponsored_send_calldata(
+        &calldata_request,
         http,
+        client,
         &sensitive_route,
         &query_rpc_pool,
-    )
+    ))
     .await?;
+    let gas_payer_authorization =
+        hardware_gas_payer_authorization(calldata_request.spend_authorization);
     let activity = sponsored_activity(
         &request.vault_store,
         &request.view_session,
@@ -665,6 +897,7 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
             trezor_pin_matrix_provider: request.trezor_pin_matrix_provider,
             public_account_uuid: request.public_account_uuid,
             prepared: prepared.clone(),
+            executor,
             progress_tx: request.progress_tx,
             command_rx: request.command_rx,
             event_tx: request.event_tx,
@@ -677,6 +910,17 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
     )
     .await?;
     Ok(DesktopSponsoredSelfBroadcastResult { prepared, outcome })
+}
+
+/// The authorization that admits the outer signer after preparation: only a hardware wallet's
+/// executor approval, which carries its reviewed payer. Any other one ends with preparation.
+fn hardware_gas_payer_authorization(
+    authorization: DesktopPrivateSpendAuthorization,
+) -> Option<DesktopPrivateSpendAuthorization> {
+    match authorization {
+        hardware @ DesktopPrivateSpendAuthorization::HardwareExecutor(_) => Some(hardware),
+        _ => None,
+    }
 }
 
 /// A sponsored private action's journal entry. Gas is paid by the authorized signer, and the
@@ -722,37 +966,39 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
-    let (spend_authorization, gas_payer_authorization) = request
-        .spend_authorization
-        .split_hardware_gas_payment(&request.view_session)?;
     let (sensitive_route, query_rpc_pool) =
         sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
-    let prepared = prepare_desktop_sponsored_unshield_calldata(
-        DesktopSponsoredUnshieldCalldataRequest {
-            chain_id: request.chain_id,
-            effective_chain: request.effective_chain.clone(),
-            view_session: Arc::clone(&request.view_session),
-            session: Arc::clone(&request.session),
-            vault_store: Arc::clone(&request.vault_store),
-            spend_authorization,
-            public_account_uuid: request.public_account_uuid.clone(),
-            token: request.token,
-            amount: request.amount,
-            fee_mode: request.fee_mode,
-            recipient: request.recipient,
-            unwrap: request.unwrap,
-            native_top_up: request.native_top_up,
-            verify_proof: request.verify_proof,
-            gas_fee: request.gas_fee,
-            incentive: request.incentive,
-            authorization_limit: request.authorization_limit,
-            progress_tx: request.progress_tx.clone(),
-        },
+    let calldata_request = DesktopSponsoredUnshieldCalldataRequest {
+        chain_id: request.chain_id,
+        effective_chain: request.effective_chain.clone(),
+        view_session: Arc::clone(&request.view_session),
+        session: Arc::clone(&request.session),
+        vault_store: Arc::clone(&request.vault_store),
+        spend_authorization: request.spend_authorization,
+        public_account_uuid: request.public_account_uuid.clone(),
+        token: request.token,
+        amount: request.amount,
+        fee_mode: request.fee_mode,
+        recipient: request.recipient,
+        unwrap: request.unwrap,
+        native_top_up: request.native_top_up,
+        verify_proof: request.verify_proof,
+        gas_fee: request.gas_fee,
+        incentive: request.incentive,
+        authorization_limit: request.authorization_limit,
+        executor_operation: request.executor_operation,
+        progress_tx: request.progress_tx.clone(),
+    };
+    let (prepared, executor) = Box::pin(prepare_desktop_sponsored_unshield_calldata(
+        &calldata_request,
         http,
+        client,
         &sensitive_route,
         &query_rpc_pool,
-    )
+    ))
     .await?;
+    let gas_payer_authorization =
+        hardware_gas_payer_authorization(calldata_request.spend_authorization);
     let activity = sponsored_activity(
         &request.vault_store,
         &request.view_session,
@@ -777,6 +1023,7 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
             trezor_pin_matrix_provider: request.trezor_pin_matrix_provider,
             public_account_uuid: request.public_account_uuid,
             prepared: prepared.clone(),
+            executor,
             progress_tx: request.progress_tx,
             command_rx: request.command_rx,
             event_tx: request.event_tx,

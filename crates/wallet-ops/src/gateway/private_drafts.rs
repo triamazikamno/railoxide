@@ -231,6 +231,8 @@ pub struct GatewayPrivateSelfBroadcastOptions {
     pub default_signer: Option<String>,
     pub show_sponsorship: bool,
     pub sponsorship_unavailable: Option<String>,
+    /// Why the funding offers fewer signers. Older browsers ignore it.
+    pub signer_note: Option<String>,
     pub signer_error: Option<String>,
     pub gas_error: Option<String>,
     pub incentive_error: Option<String>,

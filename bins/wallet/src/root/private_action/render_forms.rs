@@ -1,5 +1,8 @@
 use std::rc::Rc;
 
+use gpui::rgb;
+use ui::theme;
+
 use super::generation::{
     broadcaster_estimate_allows_submission, broadcaster_input_pin_conflict_awaits_choice,
 };
@@ -7,31 +10,34 @@ use super::{
     Address, Alert, App, BroadcasterChoice, Button, ButtonVariants, DeliveryFormKind, DeliveryMode,
     Disableable, Eip1559GasFeeEditorState, Entity, FeeHandlingMode, FullWidthSelectItems,
     InputState, InteractiveElement, ParentElement, Pixels, PublicBroadcasterCostEstimate,
-    PublicBroadcasterFeeTokenOption, RecipientOption, ScrollHandle, SelectState,
-    SelfBroadcastFundingMode, SelfBroadcastGasPayerSelectItem, SendFormState, SendResult,
-    SharedString, Sizable, SponsoredFundingEstimateState, SponsoredIncentive,
-    SponsoredSelfBroadcastSessionOutcome, Styled, TransactionGenerationStage, U256, UnshieldAsset,
-    UnshieldAssetKey, UnshieldFormState, UnshieldResult, WalletRoot, Window, app_button,
-    app_muted_text, app_strong_text, delivery_element_id, div,
-    effective_self_broadcast_funding_mode, fee_policy_eligible_public_broadcasters,
-    format_form_error_for_asset, is_effective_wrapped_native_token, labeled_field,
-    private_action_amount_input, private_action_metric_display_amount,
-    private_broadcaster_closed_active_progress, public_broadcaster_cost_status,
-    public_broadcaster_fee_token_warning, public_broadcaster_submit_disabled_for_fee_token_options,
-    px, render_delivery_selector, render_fee_mode_toggle, render_private_action_amount_field,
+    PublicBroadcasterFeeTokenOption, RecipientOption, SPONSORED_SIGNER_HIDDEN_NOTE, ScrollHandle,
+    SelectState, SelfBroadcastFundingMode, SelfBroadcastGasPayerSelectItem, SendFormState,
+    SendResult, SharedString, Sizable, SponsoredFundingEstimateState, SponsoredIncentive, Styled,
+    TransactionGenerationStage, U256, UnshieldAsset, UnshieldAssetKey, UnshieldFormState,
+    UnshieldResult, WalletRoot, Window, app_button, app_muted_text, app_strong_text,
+    delivery_element_id, div, effective_self_broadcast_funding_mode,
+    fee_policy_eligible_public_broadcasters, format_form_error_for_asset,
+    is_effective_wrapped_native_token, labeled_field, private_action_amount_input,
+    private_action_metric_display_amount, private_broadcaster_closed_active_progress,
+    public_broadcaster_cost_status, public_broadcaster_fee_token_warning,
+    public_broadcaster_submit_disabled_for_fee_token_options, px, render_delivery_selector,
+    render_fee_mode_toggle, render_private_action_amount_field,
     render_private_broadcaster_status_notice, render_private_self_broadcast_status_notice,
     render_private_submission_active_status_notice, render_public_broadcaster_cost_estimate,
     render_public_broadcaster_cost_status, render_public_broadcaster_settings,
     render_recipient_picker, render_self_broadcast_settings, render_send_result,
     render_sponsored_funding_estimate, render_unshield_generating_status,
     render_unshield_native_top_up_control, render_unshield_output_toggle, render_unshield_result,
-    selected_broadcaster_fee_warning, send_element_id, send_form_max_label, send_form_submitted,
+    selected_broadcaster_fee_warning, self_broadcast_gas_payer_accounts_for_funding,
+    send_element_id, send_form_max_label, send_form_submitted,
     should_render_public_broadcaster_cost_preview, sponsored_estimate_allows_submission,
     sponsored_funding_choice_visible, sponsored_funding_enabled,
     sponsored_self_broadcast_availability_reason, unshield_element_id, unshield_form_max_label,
     unshield_form_submitted,
 };
 use crate::root::amount_privacy::{UseAmount, render_amount_privacy_hints};
+use crate::root::private_broadcaster::self_broadcast_receipt_tone;
+use crate::root::public_broadcaster_cost::CostEstimateStatus;
 
 /// One Send or Unshield form, as the shared form sections read it.
 struct DeliveryFormView<'a> {
@@ -137,6 +143,7 @@ impl WalletRoot {
         root: Entity<Self>,
         key: UnshieldAssetKey,
         content_width: Pixels,
+        cx: &App,
     ) -> gpui::Div {
         let Some(form) = self.send_forms.get(&key) else {
             return div();
@@ -159,7 +166,7 @@ impl WalletRoot {
             );
         }
 
-        let (card, submit_disabled) = self.render_send_inputs(&view, form, card);
+        let (card, submit_disabled) = self.render_send_inputs(&view, form, card, cx);
         let card = self.render_submit_section(&view, card, submit_disabled);
         let mut card = self.render_delivery_status(&view, card);
 
@@ -252,26 +259,39 @@ impl WalletRoot {
         card
     }
 
-    /// Delivery controls, then Send's recipient and amount row. Also returns whether submit is
-    /// disabled.
+    /// Delivery controls, then Send's recipient and amount row and privacy hints. Also returns
+    /// whether submit is disabled.
     fn render_send_inputs(
         &self,
         view: &DeliveryFormView<'_>,
         form: &SendFormState,
         card: gpui::Div,
+        cx: &App,
     ) -> (gpui::Div, bool) {
         let (card, submit_disabled) = self.render_delivery_controls(view, card);
-        let card = card.child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .child(view.recipient_field(
-                    "Recipient 0zk address",
-                    &self.private_send_recipient_options(),
-                ))
-                .child(view.amount_field(send_form_max_label(form), submit_disabled)),
-        );
+        let card = card
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_3()
+                    .child(view.recipient_field(
+                        "Recipient 0zk address",
+                        &self.private_send_recipient_options(),
+                    ))
+                    .child(view.amount_field(send_form_max_label(form), submit_disabled)),
+            )
+            .children(
+                self.send_privacy_presentation(view.key)
+                    .map(|presentation| {
+                        render_amount_privacy_hints(
+                            &send_element_id(view.key, "privacy"),
+                            &presentation,
+                            None,
+                            cx,
+                        )
+                    }),
+            );
         (card, submit_disabled)
     }
 
@@ -375,9 +395,27 @@ impl WalletRoot {
         let self_broadcast_accounts = self.active_self_broadcast_gas_payer_accounts();
         let effective_chain = self.effective_chain_configs.get(view.asset.chain_id);
         let show_sponsored_funding_choice = sponsored_funding_choice_visible(effective_chain);
+        let has_executor_owner = self.chain_has_executor_owner(view.asset.chain_id);
+        // Debug UI fixture: `sponsored-signers` shows sponsorship without a stealth account.
+        #[cfg(debug_assertions)]
+        let has_executor_owner =
+            has_executor_owner || crate::root::private_swap::ui_fixture_sponsored_signers();
+        // The signer doesn't gate the choice: under sponsorship an ineligible one blocks submit.
         let sponsorship_unavailable_reason = show_sponsored_funding_choice
-            .then(|| sponsored_self_broadcast_availability_reason(effective_chain))
+            .then(|| {
+                sponsored_self_broadcast_availability_reason(
+                    effective_chain,
+                    has_executor_owner,
+                    None,
+                )
+            })
             .flatten();
+        let signer_accounts = self_broadcast_gas_payer_accounts_for_funding(
+            self_broadcast_accounts.clone(),
+            effective_self_broadcast_funding_mode(effective_chain, view.self_broadcast_funding),
+        );
+        let signer_note = (signer_accounts.len() < self_broadcast_accounts.len())
+            .then_some(SPONSORED_SIGNER_HIDDEN_NOTE);
         let sponsorship_enabled = sponsored_funding_enabled(
             show_sponsored_funding_choice,
             sponsorship_unavailable_reason,
@@ -405,7 +443,7 @@ impl WalletRoot {
                     view.root.clone(),
                     view.key,
                     view.kind,
-                    &self_broadcast_accounts,
+                    &signer_accounts,
                     view.self_broadcast_gas_payer_uuid,
                     self.public_balance_snapshot.as_deref(),
                     view.self_broadcast_gas_payer_select,
@@ -415,6 +453,7 @@ impl WalletRoot {
                     view.sponsored_custom_incentive_input,
                     show_sponsored_funding_choice,
                     sponsorship_unavailable_reason,
+                    signer_note,
                     view.generating,
                     !submit_disabled,
                     view.generate_handler(),
@@ -489,7 +528,8 @@ impl WalletRoot {
         )
     }
 
-    /// Self-broadcast needs an available gas payer and, when sponsored, a ready estimate.
+    /// Self-broadcast needs an available gas payer and, when sponsored, an eligible one and a
+    /// ready estimate.
     fn self_broadcast_submit_disabled(
         &self,
         view: &DeliveryFormView<'_>,
@@ -504,7 +544,10 @@ impl WalletRoot {
         );
         view.self_broadcast_gas_payer_uuid
             .and_then(|uuid| self.selected_self_broadcast_gas_payer_account(Some(uuid)))
-            .is_none()
+            .is_none_or(|account| {
+                effective_funding == SelfBroadcastFundingMode::PrivateSponsorship
+                    && !wallet_ops::sponsored_signer_eligible(&account.source)
+            })
             || !sponsored_estimate_ready
     }
 
@@ -515,16 +558,21 @@ impl WalletRoot {
         mut card: gpui::Div,
         submit_disabled: bool,
     ) -> gpui::Div {
-        if view.delivery_mode == DeliveryMode::SelfBroadcast
-            && let Some(estimate_state) = view.sponsored_funding_estimate
-        {
-            card = card.child(render_sponsored_funding_estimate(
-                view.root.clone(),
-                view.key,
-                view.kind,
-                &self.sponsored_funding_estimate_display(estimate_state),
-                view.sponsored_funding_breakdown_open,
-            ));
+        if view.delivery_mode == DeliveryMode::SelfBroadcast {
+            if let Some(estimate_state) = view.sponsored_funding_estimate {
+                card = card.child(render_sponsored_funding_estimate(
+                    view.root.clone(),
+                    view.key,
+                    view.kind,
+                    &self.sponsored_funding_estimate_display(estimate_state),
+                    view.sponsored_funding_breakdown_open,
+                ));
+            } else if view.sponsored_estimate_pending {
+                card = card.child(render_public_broadcaster_cost_status(
+                    self.unshield_spinner_tick,
+                    CostEstimateStatus::EstimatingSelfBroadcast,
+                ));
+            }
         }
         card = card.child(
             div()
@@ -814,20 +862,26 @@ fn render_sponsored_self_broadcast_result(
     result: &wallet_ops::DesktopSponsoredSelfBroadcastResult,
 ) -> gpui::Div {
     let authorization = result.prepared.authorization;
-    let status = match &result.outcome {
-        SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt) if receipt.status => {
-            "Sponsored transaction confirmed"
-        }
-        SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(_) => {
-            "Sponsored transaction reverted"
-        }
-        SponsoredSelfBroadcastSessionOutcome::Stopped { .. } => "Sponsored retries stopped locally",
+    let (status, border) = match result.outcome.receipt() {
+        Some(receipt) => (
+            if receipt.receipt.status {
+                "Sponsored transaction confirmed"
+            } else {
+                "Sponsored transaction reverted"
+            },
+            self_broadcast_receipt_tone(receipt),
+        ),
+        None => ("Sponsored retries stopped locally", theme::WARNING),
     };
     let mut content = div()
         .flex()
         .flex_col()
         .gap_1()
         .p(px(10.0))
+        .rounded_md()
+        .bg(rgb(theme::SURFACE_ELEVATED))
+        .border_1()
+        .border_color(rgb(border))
         .child(app_strong_text(status))
         .child(app_muted_text(format!(
             "Builder payment: {} native base units",
@@ -845,10 +899,16 @@ fn render_sponsored_self_broadcast_result(
         .child(app_muted_text(
             "Priority fee is paid to the block builder in addition to the private builder payment.",
         ));
-    if let SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt) = &result.outcome {
+    if let Some(receipt) = result.outcome.receipt() {
         content = content
-            .child(app_muted_text(format!("Transaction: {}", receipt.tx_hash)))
-            .child(app_muted_text(format!("Block: {}", receipt.block_number)));
+            .child(app_muted_text(format!(
+                "Transaction: {}",
+                receipt.receipt.tx_hash
+            )))
+            .child(app_muted_text(format!(
+                "Block: {}",
+                receipt.receipt.block_number
+            )));
     }
     content
 }

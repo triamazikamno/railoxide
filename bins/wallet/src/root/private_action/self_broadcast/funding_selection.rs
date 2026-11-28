@@ -6,6 +6,7 @@ impl WalletRoot {
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
         funding: SelfBroadcastFundingMode,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match kind {
@@ -29,6 +30,8 @@ impl WalletRoot {
                 self.refresh_unshield_self_broadcast_plan(key, cx);
             }
         }
+        // Sponsorship offers fewer signers; an ineligible selection stays unoffered, not swapped.
+        self.sync_self_broadcast_gas_payer_selects(window, cx);
         self.debounce_sponsored_funding_estimate(kind, key, cx);
     }
 
@@ -108,14 +111,45 @@ impl WalletRoot {
     pub(in crate::root) fn active_self_broadcast_gas_payer_accounts(
         &self,
     ) -> Vec<PublicAccountMetadata> {
-        self.public_accounts
+        let accounts = self
+            .public_accounts
             .iter()
             .filter(|account| {
                 account.status == PublicAccountStatus::Active
                     && account.is_available_on_chain(self.last_evm_chain)
             })
-            .cloned()
-            .collect()
+            .cloned();
+        // Debug UI fixture: `sponsored-signers` adds a Ledger and a stealth account.
+        #[cfg(debug_assertions)]
+        let accounts = accounts.chain(
+            crate::root::private_swap::ui_fixture_sponsored_signer_accounts(self.last_evm_chain),
+        );
+        accounts.collect()
+    }
+
+    /// The active accounts the form's signer picker offers for its selected funding.
+    pub(in crate::root) fn self_broadcast_form_gas_payer_accounts(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+    ) -> Vec<PublicAccountMetadata> {
+        let funding = match kind {
+            DeliveryFormKind::Send => self
+                .send_forms
+                .get(&key)
+                .map(|form| form.self_broadcast_funding),
+            DeliveryFormKind::Unshield => self
+                .unshield_forms
+                .get(&key)
+                .map(|form| form.self_broadcast_funding),
+        };
+        self_broadcast_gas_payer_accounts_for_funding(
+            self.active_self_broadcast_gas_payer_accounts(),
+            effective_self_broadcast_funding_mode(
+                self.effective_chain_configs.get(key.chain_id),
+                funding.unwrap_or(SelfBroadcastFundingMode::PublicBalance),
+            ),
+        )
     }
 
     pub(in crate::root) fn default_self_broadcast_gas_payer_uuid(&self) -> Option<Arc<str>> {
@@ -172,12 +206,21 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let accounts = self.active_self_broadcast_gas_payer_accounts();
+        let active = self.active_self_broadcast_gas_payer_accounts();
         let snapshot = self.public_balance_snapshot.clone();
+        let chains = &self.effective_chain_configs;
+        let form_accounts = |chain_id, funding| {
+            self_broadcast_gas_payer_accounts_for_funding(
+                active.clone(),
+                effective_self_broadcast_funding_mode(chains.get(chain_id), funding),
+            )
+        };
         let mut changed = Vec::new();
         for (key, form) in &mut self.send_forms {
+            let accounts = form_accounts(form.asset.chain_id, form.self_broadcast_funding);
             let selected = normalized_self_broadcast_gas_payer_uuid(
                 form.self_broadcast_gas_payer_uuid.as_ref(),
+                &active,
                 &accounts,
             );
             if form.self_broadcast_gas_payer_uuid != selected {
@@ -195,8 +238,10 @@ impl WalletRoot {
             );
         }
         for (key, form) in &mut self.unshield_forms {
+            let accounts = form_accounts(form.asset.chain_id, form.self_broadcast_funding);
             let selected = normalized_self_broadcast_gas_payer_uuid(
                 form.self_broadcast_gas_payer_uuid.as_ref(),
+                &active,
                 &accounts,
             );
             if form.self_broadcast_gas_payer_uuid != selected {
@@ -277,7 +322,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let accounts = self.active_self_broadcast_gas_payer_accounts();
+        let accounts = self.self_broadcast_form_gas_payer_accounts(kind, key);
         let snapshot = self.public_balance_snapshot.clone();
         match kind {
             DeliveryFormKind::Send => {

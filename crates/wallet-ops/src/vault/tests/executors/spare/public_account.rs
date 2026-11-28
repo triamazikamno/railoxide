@@ -1,8 +1,11 @@
 use super::*;
 use crate::DesktopPrivateSpendAuthorization;
+use crate::desktop::self_broadcast_outcome_with_executor_state;
 use crate::public_wallet::{
-    WalletConnectPersonalSignRequest, admitted_public_signer, walletconnect_sign_personal_message,
+    VaultedPublicSigner, WalletConnectPersonalSignRequest, admitted_public_signer,
+    walletconnect_sign_personal_message,
 };
+use alloy::rpc::types::TransactionRequest;
 
 #[tokio::test]
 async fn registration_rejects_prepared_executor_retry_and_shutdown_cancels_public_work() {
@@ -353,6 +356,120 @@ async fn public_signing_reconciles_issued_payloads() {
         format!("{error:#}").contains("earlier signed operation"),
         "{error:#}"
     );
+    owner.shutdown().await;
+    drop((owner, store, view, vault, db));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A self-broadcast paid by an executor gas signer reads its payload's state from the record
+/// while the signer's guard holds the owner's activity, without waiting on it.
+#[tokio::test]
+async fn self_broadcast_receipt_reads_its_payload_while_a_gas_signer_guard_is_held() {
+    let rpc = Rpc::start().await;
+    let (root, db, vault) = desktop_store_with_vault();
+    let view = Arc::new(import_wallet_with_metadata(
+        &vault,
+        TEST_WALLET_ID,
+        "Wallet",
+    ));
+    let store = ExecutorStore::new(db.clone(), view.clone(), 1).unwrap();
+    let operation = ExecutorOperationId::random().unwrap();
+    let record = store
+        .reserve(
+            operation,
+            chain(&rpc).accepted_executor_profile().unwrap().delegate(),
+            None,
+            &[],
+        )
+        .unwrap();
+    let (_, derived) = vault
+        .executor_spend_signers_for_session(
+            &mut vault.create_spend_grant(TEST_PASSWORD).unwrap(),
+            &view,
+            None,
+            1,
+            record.index(),
+        )
+        .unwrap();
+    let address = derived.address();
+    store.bind_address(operation, address).unwrap();
+    let observed =
+        ExecutorNonceObservation::new(BlockNumHash::new(9, B256::repeat_byte(9)), U256::ZERO);
+    store.record_account_read(operation, observed).unwrap();
+    let owner = Arc::new(
+        ExecutorOwner::new(
+            0,
+            db.clone(),
+            view.clone(),
+            chain(&rpc),
+            HttpContext::direct_for_tests(),
+        )
+        .unwrap(),
+    );
+    let authorization =
+        DesktopPrivateSpendAuthorization::VaultPassword(Zeroizing::new(TEST_PASSWORD.into()));
+    let account = owner
+        .register_public_account(operation, &authorization)
+        .await
+        .unwrap();
+    let client = crate::OperationHttpClient::direct_for_tests();
+    let (signer, guard) = owner
+        .admit_authorized_gas_signer(&view, &account, &authorization, client)
+        .await
+        .unwrap();
+    let signer = VaultedPublicSigner::Executor(signer, guard);
+    // Admission needs the account's earlier work resolved, so the payload is issued after it,
+    // as a recovery: a Public account takes no new operation payload.
+    store
+        .record_issued(
+            operation,
+            IssuedExecutorPayload::new(
+                U256::ZERO,
+                record.delegate(),
+                B256::repeat_byte(4),
+                ExecutorPayloadPurpose::Recovery,
+                ExecutorPayloadContext::new(Bytes::from_static(b"issued"), observed, Vec::new()),
+            ),
+        )
+        .unwrap();
+    let transaction = TransactionRequest {
+        to: Some(address.into()),
+        input: Bytes::from_static(b"issued").into(),
+        ..TransactionRequest::default()
+    };
+    let identity = owner.transaction_identity(&transaction).unwrap().unwrap();
+    // A confirmed read past the payload's nonce resolves it in the record.
+    store
+        .record_account_read(
+            operation,
+            ExecutorNonceObservation::new(BlockNumHash::new(10, B256::repeat_byte(10)), U256::ONE),
+        )
+        .unwrap();
+    let receipt = crate::TxReceiptOutput {
+        tx_hash: B256::repeat_byte(0x51).to_string(),
+        status: true,
+        block_number: 10,
+        gas_used: 21_000,
+        contract_address: None,
+    };
+    // `signer` still holds the owner's activity, so the step must not take it.
+    let outcome = self_broadcast_outcome_with_executor_state(
+        crate::SelfBroadcastTxOutcome::Receipt(crate::SelfBroadcastReceipt {
+            receipt,
+            executor: None,
+        }),
+        Some(&(Arc::clone(&owner), identity)),
+    );
+    let receipt = outcome.receipt().unwrap();
+    assert_eq!(
+        receipt.executor,
+        Some(crate::SelfBroadcastExecution {
+            identity,
+            state: crate::vault::ExecutorPayloadState::Resolved,
+        })
+    );
+    assert_eq!(receipt.finalization(), Some(crate::Finalization::Confirmed));
+    drop(signer);
     owner.shutdown().await;
     drop((owner, store, view, vault, db));
     std::fs::remove_dir_all(root).unwrap();

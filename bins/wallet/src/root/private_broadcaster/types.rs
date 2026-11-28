@@ -4,9 +4,11 @@ use std::time::{Duration, Instant};
 use gpui::{Pixels, px};
 use tokio::sync::watch;
 use wallet_ops::{
-    DesktopSelfBroadcastResult, PublicBroadcasterCostEstimate, PublicBroadcasterSubmissionResult,
-    SelfBroadcastAttemptInfo, SelfBroadcastCommandSender, SponsoredSelfBroadcastCommandSender,
-    SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress, TransactionGenerationStage,
+    DesktopSelfBroadcastResult, ExecutorTransactionIdentity, Finalization,
+    PublicBroadcasterCostEstimate, PublicBroadcasterSubmissionResult, SelfBroadcastAttemptInfo,
+    SelfBroadcastCommandSender, SelfBroadcastReceipt, SelfBroadcastTxOutcome,
+    SponsoredSelfBroadcastCommandSender, SponsoredSelfBroadcastSessionOutcome,
+    SubmissionRouteProgress, TransactionGenerationStage,
 };
 
 use crate::assets::WalletIconSource;
@@ -113,6 +115,9 @@ pub(in crate::root) struct PrivateBroadcasterProgressState {
     pub(in crate::root) error: Option<Arc<str>>,
     pub(in crate::root) dialog_open: bool,
     pub(in crate::root) stage_seen: bool,
+    /// Follows the executor owner while the dialog is open and the successful receipt is
+    /// finalizing. Dropping it ends the watch.
+    pub(in crate::root) finalization_watch: Option<gpui::Task<()>>,
 }
 
 impl PrivateBroadcasterProgressState {
@@ -126,11 +131,61 @@ impl PrivateBroadcasterProgressState {
             && self.key == key
             && self.generation_id == generation_id
             && self.result.is_none()
-            && self.self_broadcast_result.is_none()
-            && self.sponsored_self_broadcast_outcome.is_none()
+            && self.self_broadcast_finished().is_none()
             && self.error.is_none()
             && !self.stopped
     }
+
+    /// Set once either self-broadcast flow has its result.
+    pub(in crate::root) fn self_broadcast_finished(&self) -> Option<SelfBroadcastFinished<'_>> {
+        self.self_broadcast_result
+            .as_ref()
+            .map(|result| result.tx.receipt())
+            .or_else(|| {
+                self.sponsored_self_broadcast_outcome
+                    .as_ref()
+                    .map(SponsoredSelfBroadcastSessionOutcome::receipt)
+            })
+            .map(|receipt| SelfBroadcastFinished { receipt })
+    }
+
+    /// The executor payload an open dialog follows while no watch is held: that of a
+    /// successful receipt still finalizing.
+    pub(in crate::root) fn finalization_watch_target(&self) -> Option<ExecutorTransactionIdentity> {
+        if !self.dialog_open || self.finalization_watch.is_some() {
+            return None;
+        }
+        self.self_broadcast_finished()?
+            .receipt
+            .filter(|receipt| receipt.finalization() == Some(Finalization::Finalizing))?
+            .executor
+            .map(|execution| execution.identity)
+    }
+
+    /// The stored receipt of either self-broadcast flow.
+    pub(in crate::root) const fn self_broadcast_receipt_mut(
+        &mut self,
+    ) -> Option<&mut SelfBroadcastReceipt> {
+        if let Some(DesktopSelfBroadcastResult {
+            tx: SelfBroadcastTxOutcome::Receipt(receipt),
+            ..
+        }) = &mut self.self_broadcast_result
+        {
+            return Some(receipt);
+        }
+        match &mut self.sponsored_self_broadcast_outcome {
+            Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt)) => Some(receipt),
+            _ => None,
+        }
+    }
+}
+
+/// A finished self-broadcast, plain or sponsored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::root) struct SelfBroadcastFinished<'a> {
+    /// `None` when a plain transaction's inclusion went unobserved or a sponsored session
+    /// stopped.
+    pub(in crate::root) receipt: Option<&'a SelfBroadcastReceipt>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

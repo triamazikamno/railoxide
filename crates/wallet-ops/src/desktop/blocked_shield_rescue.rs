@@ -101,6 +101,7 @@ pub async fn resolve_source_tx_origin(
 ) -> Result<Address> {
     let chain = effective_desktop_chain_config(chain_id, effective_chain)?;
     // The delegate RelayAdapt7702 never holds tokens, so it is not a shared RelayAdapt here.
+    // The history ends with the current legacy contract.
     let relay_adapt_history = effective_chain
         .require_railgun()?
         .deployment
@@ -120,7 +121,6 @@ pub async fn resolve_source_tx_origin(
         token,
         value,
         chain.railgun_contract,
-        chain.relay_adapt_contract,
         relay_adapt_history,
         source.from,
     )
@@ -136,7 +136,6 @@ pub(crate) fn shield_funding_account(
     token: Address,
     value: U256,
     railgun: Address,
-    relay_adapt: Option<Address>,
     relay_adapt_history: &[Address],
     from: Address,
 ) -> Option<Address> {
@@ -163,13 +162,11 @@ pub(crate) fn shield_funding_account(
         }
         funder
     };
-    Some(
-        if relay_adapt == Some(funder) || relay_adapt_history.contains(&funder) {
-            from
-        } else {
-            funder
-        },
-    )
+    Some(if relay_adapt_history.contains(&funder) {
+        from
+    } else {
+        funder
+    })
 }
 
 pub(crate) fn blocked_shield_rescue_candidate_from_records(

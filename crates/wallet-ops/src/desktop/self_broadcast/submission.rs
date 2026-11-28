@@ -223,7 +223,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                         .expect("self-broadcast observer established")
                         .poll()
                         .await;
-                    if let Some((winner_index, mut tx)) =
+                    if let Some((winner_index, tx)) =
                         self_broadcast_observation_outcome(observation, &submitted_attempts)?
                     {
                         let winner = self_broadcast_winner_output(&submitted_attempts, winner_index);
@@ -231,23 +231,11 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                             session
                                 .mark_pending_spent_utxos(
                                     &pending_spent_inputs,
-                                    parse_submitted_tx_hash(&receipt.tx_hash),
+                                    parse_submitted_tx_hash(&receipt.receipt.tx_hash),
                                 )
                                 .await;
                         }
-                        if let Some((owner, identity)) = &executor
-                            && let SelfBroadcastTxOutcome::Receipt(receipt) = tx
-                        {
-                            let reconciliation = match &signer {
-                                VaultedPublicSigner::Executor(_, guard) => guard.reconcile_account(owner, identity.operation(), client).await,
-                                _ => owner.reconcile_account(identity.operation(), client).await,
-                            };
-                            let state = reconciliation
-                                .ok()
-                                .and_then(|report| report.record().payload_state(identity.payload()))
-                                .unwrap_or(vault::ExecutorPayloadState::Pending);
-                            tx = SelfBroadcastTxOutcome::ExecutorReceipt { receipt, state };
-                        }
+                        let tx = self_broadcast_outcome_with_executor_state(tx, executor.as_ref());
                         return Ok(DesktopSelfBroadcastResult {
                             chain_id,
                             public_account_uuid,
@@ -349,6 +337,24 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
         }
     }
     }).await
+}
+
+/// `tx` with the recorded state of the executor payload it carries, when `executor` names
+/// one. It makes no chain read and takes no owner activity, so it returns at once even while
+/// an executor gas signer's guard holds that activity.
+pub(crate) fn self_broadcast_outcome_with_executor_state(
+    tx: SelfBroadcastTxOutcome,
+    executor: Option<&(Arc<ExecutorOwner>, ExecutorTransactionIdentity)>,
+) -> SelfBroadcastTxOutcome {
+    match tx {
+        SelfBroadcastTxOutcome::Receipt(SelfBroadcastReceipt { receipt, .. }) => {
+            SelfBroadcastTxOutcome::Receipt(reconcile_self_broadcast_receipt(
+                receipt,
+                executor.map(|(owner, identity)| (owner.as_ref(), *identity)),
+            ))
+        }
+        unobserved @ SelfBroadcastTxOutcome::InclusionUnobserved { .. } => unobserved,
+    }
 }
 
 pub(in crate::desktop) fn emit_self_broadcast_event(
@@ -511,11 +517,19 @@ pub(in crate::desktop) fn self_broadcast_gas_payer(
     view_session: &vault::DesktopViewSession,
     public_account_uuid: &str,
 ) -> Result<Address> {
+    self_broadcast_gas_payer_account(vault_store, view_session, public_account_uuid)
+        .map(|account| account.address)
+}
+
+pub(in crate::desktop) fn self_broadcast_gas_payer_account(
+    vault_store: &vault::DesktopVaultStore,
+    view_session: &vault::DesktopViewSession,
+    public_account_uuid: &str,
+) -> Result<vault::PublicAccountMetadata> {
     vault_store
         .list_active_public_accounts_for_session(view_session)
         .wrap_err("load active public accounts")?
         .into_iter()
         .find(|account| account.public_account_uuid == public_account_uuid)
-        .map(|account| account.address)
         .ok_or_else(|| eyre!("selected gas payer is not an active Public account"))
 }

@@ -258,17 +258,21 @@ fn hardware_refresh_carries_approved_public_executions_before_generation() {
 #[test]
 fn private_gas_quotes_survive_form_edits_but_not_chain_or_delivery_changes() {
     use wallet_ops::gateway::{
-        GatewayPrivateDelivery, GatewayPrivateDraftInput, GatewayPrivateFunding,
-        GatewayPrivateGasFee, GatewayPrivateSelfBroadcastInput,
+        GatewayPrivateDelivery, GatewayPrivateDraftEstimate, GatewayPrivateDraftInput,
+        GatewayPrivateFunding, GatewayPrivateGasFee, GatewayPrivateIncentive,
+        GatewayPrivateSelfBroadcastInput,
     };
     let (path, store, wallet) = synthetic_wallet();
     let mut input = GatewayPrivateDraftInput::default();
     input.wallet = "wallet".into();
     input.chain_id = 1;
+    // A sponsored draft keeps its estimate in the background, but not across an edit.
     input.delivery = GatewayPrivateDelivery::SelfBroadcast {
         delivery: GatewayPrivateSelfBroadcastInput::SelfBroadcast {
             signer: None,
-            funding: GatewayPrivateFunding::PublicBalance {},
+            funding: GatewayPrivateFunding::Sponsorship {
+                incentive: GatewayPrivateIncentive::Standard {},
+            },
             fee: GatewayPrivateGasFee::Auto {},
         },
     };
@@ -281,8 +285,12 @@ fn private_gas_quotes_survive_form_edits_but_not_chain_or_delivery_changes() {
         1,
     ));
     let id = book.records["peer"].view.draft_id.clone();
-    book.records.get_mut("peer").unwrap().view.gas_quote =
-        Some(GatewayDraftGasQuote::new("2".into(), "0.1".into()));
+    let record = book.records.get_mut("peer").unwrap();
+    record.view.gas_quote = Some(GatewayDraftGasQuote::new("2".into(), "0.1".into()));
+    record.view.estimate = Some(GatewayDraftEstimatePayload::Private(
+        GatewayPrivateDraftEstimate::default(),
+    ));
+    record.estimated_at = Some(Instant::now());
     input.amount = "1".into();
     assert!(book.update(
         "peer",
@@ -292,8 +300,10 @@ fn private_gas_quotes_survive_form_edits_but_not_chain_or_delivery_changes() {
         &wallet,
         1
     ));
-    assert!(book.records["peer"].view.gas_quote.is_some());
-    assert!(book.records["peer"].prepared.is_none());
+    let record = &book.records["peer"];
+    assert!(record.view.gas_quote.is_some());
+    assert!(record.prepared.is_none());
+    assert!(record.view.estimate.is_none() && record.estimated_at.is_none());
 
     input.chain_id = 137;
     assert!(book.update(

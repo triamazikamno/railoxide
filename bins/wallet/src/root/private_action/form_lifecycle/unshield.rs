@@ -587,7 +587,9 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let self_broadcast_gas_payer_uuid = if mode == DeliveryMode::SelfBroadcast {
-            let default = self.default_self_broadcast_gas_payer_uuid();
+            let default = default_self_broadcast_gas_payer_uuid(
+                &self.self_broadcast_form_gas_payer_accounts(DeliveryFormKind::Unshield, key),
+            );
             if default.is_none() && self.active_self_broadcast_gas_payer_accounts().is_empty() {
                 return;
             }
@@ -646,6 +648,7 @@ impl WalletRoot {
         if mode == DeliveryMode::PublicBroadcaster {
             self.refresh_public_broadcaster_anchor(DeliveryFormKind::Unshield, key, cx);
         } else if mode == DeliveryMode::SelfBroadcast {
+            self.sync_self_broadcast_gas_payer_select(DeliveryFormKind::Unshield, key, window, cx);
             self.schedule_account_public_balance_refresh(
                 key.chain_id,
                 self_broadcast_gas_payer_uuid.as_deref(),

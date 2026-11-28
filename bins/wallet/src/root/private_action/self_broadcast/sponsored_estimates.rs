@@ -79,6 +79,7 @@ impl WalletRoot {
             .selected_self_broadcast_gas_payer_account(
                 form.self_broadcast_gas_payer_uuid.as_deref(),
             )
+            .filter(|account| wallet_ops::sponsored_signer_eligible(&account.source))
             .map(|account| account.address)
         else {
             self.clear_sponsored_funding_estimate_if_current(
@@ -255,6 +256,7 @@ impl WalletRoot {
             .selected_self_broadcast_gas_payer_account(
                 form.self_broadcast_gas_payer_uuid.as_deref(),
             )
+            .filter(|account| wallet_ops::sponsored_signer_eligible(&account.source))
             .map(|account| account.address)
         else {
             self.clear_sponsored_funding_estimate_if_current(

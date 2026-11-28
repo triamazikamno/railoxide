@@ -37,6 +37,8 @@ impl SelectItem for SignerChoice {
 pub(super) struct SelfBroadcastForm {
     signer: Entity<SelectState<FullWidthSelectItems<SignerChoice>>>,
     choices: Vec<SignerChoice>,
+    /// The funding `choices` were offered for; sponsorship offers fewer signers.
+    choices_sponsored: bool,
     _signer_subscription: Subscription,
     incentive: Entity<InputState>,
     _incentive_subscription: Subscription,
@@ -51,6 +53,10 @@ const BROADCASTER_FIELDS: [&str; 4] = [
     "allow_out_of_range",
     "favorites_only",
 ];
+
+fn sponsored(input: &Value) -> bool {
+    input["delivery"]["funding"]["mode"] == "sponsorship"
+}
 
 fn broadcaster_fields(input: &Value) -> Value {
     BROADCASTER_FIELDS
@@ -77,10 +83,14 @@ impl SelfBroadcastForm {
         let signer_subscription = cx.subscribe(
             &signer,
             |this, _, event: &SelectEvent<FullWidthSelectItems<SignerChoice>>, cx| {
+                // Until the desktop answers a funding change, the choices are the old funding's.
                 if let SelectEvent::Confirm(Some(id)) = event
                     && let Some(form) = &mut this.draft_form
                     && form.input["delivery"]["mode"] == "self_broadcast"
                     && form.input["delivery"]["signer"] != *id
+                    && form.private.as_ref().is_some_and(|private| {
+                        private.self_broadcast.choices_sponsored == sponsored(&form.input)
+                    })
                 {
                     form.input["delivery"]["signer"] = id.clone().into();
                     this.draft_changed(cx);
@@ -121,6 +131,7 @@ impl SelfBroadcastForm {
         Self {
             signer,
             choices: Vec::new(),
+            choices_sponsored: false,
             _signer_subscription: signer_subscription,
             incentive,
             _incentive_subscription: incentive_subscription,
@@ -150,6 +161,7 @@ impl SelfBroadcastForm {
                 unavailable: choice["unavailable"].as_str().map(str::to_owned),
             })
             .collect();
+        self.choices_sponsored = sponsored(input);
         if self.choices != choices {
             self.choices.clone_from(&choices);
             self.signer.update(cx, |state, cx| {
@@ -362,6 +374,11 @@ impl GatewayView {
                     .as_str()
                     .map(str::to_owned),
                 no_signers: controls.choices.is_empty(),
+                // A refused selection's error repeats the note; show it once.
+                signer_note: options["signer_note"]
+                    .as_str()
+                    .filter(|note| options["signer_error"].as_str() != Some(*note))
+                    .map(str::to_owned),
                 signer_error: options["signer_error"].as_str().map(str::to_owned),
                 incentive_error: if form.input_error() == Some("Incentive is too long.") {
                     Some("Incentive is too long.".into())
@@ -374,13 +391,14 @@ impl GatewayView {
                         .iter()
                         .any(|choice| choice.random_candidate),
                 disabled,
+                sponsorship_disclosure: sponsored,
             },
             shared::signer_select(
                 &controls.signer,
                 sponsored,
                 missing,
                 options["signer_error"].is_string(),
-                disabled || controls.choices.is_empty(),
+                disabled || controls.choices_sponsored != sponsored || controls.choices.is_empty(),
             ),
             ui::controls::app_input(&controls.incentive)
                 .disabled(disabled)

@@ -436,15 +436,16 @@ impl EffectiveChainConfig {
             .ok_or_else(|| eyre::eyre!("chain {} has no Railgun deployment", self.chain_id))
     }
 
+    /// The chain's sponsorship prerequisites. Callers that have a session also check its
+    /// executor owner and the selected signer.
     #[must_use]
     pub fn has_sponsorship_prerequisites(&self) -> bool {
         !railgun_ui::is_testnet_chain(self.chain_id)
             && self.enabled
             && self.wrapped_native_token.is_some()
+            && self.accepted_executor_profile().is_some()
             && self.railgun.as_ref().is_some_and(|railgun| {
-                !railgun.sponsored_bundle_relays.is_empty()
-                    && railgun.coinbase_payer.is_some()
-                    && railgun.deployment.relay_adapt_contract.is_some()
+                !railgun.sponsored_bundle_relays.is_empty() && railgun.coinbase_payer.is_some()
             })
     }
 }

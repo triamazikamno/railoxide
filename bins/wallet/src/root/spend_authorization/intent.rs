@@ -7,12 +7,11 @@ use gpui::Entity;
 use wallet_ops::vault::PublicAccountSource;
 use wallet_ops::{
     BlockedShieldRescueUtxoId, DesktopPrivateSpendAuthorization, PublicBroadcasterApprovalBounds,
-    PublicBroadcasterCostEstimate, SponsoredAuthorizationLimit,
-    default_public_broadcaster_fee_limit,
+    PublicBroadcasterCostEstimate, default_public_broadcaster_fee_limit,
 };
 
 use super::super::governance_action::GovernanceSpendDraft;
-use super::super::private_action::UnshieldAssetKey;
+use super::super::private_action::{SponsoredApproval, UnshieldAssetKey};
 use super::super::public_action::{PublicSendDraft, PublicShieldDraft};
 use super::super::walletconnect::WalletConnectReviewedFeeProjection;
 use super::super::{DeliveryMode, WalletRoot};
@@ -54,26 +53,26 @@ pub(in crate::root) enum SpendAuthorizationIntent {
     ),
     PrivateSend(
         UnshieldAssetKey,
-        Option<SponsoredAuthorizationLimit>,
+        Option<SponsoredApproval>,
         Option<wallet_ops::gateway::GatewayDraftExecution>,
         Option<(alloy::primitives::Address, alloy::primitives::U256)>,
         Option<Arc<PrivateFeeReview>>,
     ),
     PrivateSendSelfBroadcastGasPassword(
         UnshieldAssetKey,
-        Option<SponsoredAuthorizationLimit>,
+        Option<SponsoredApproval>,
         Option<wallet_ops::gateway::GatewayDraftExecution>,
     ),
     PrivateUnshield(
         UnshieldAssetKey,
-        Option<SponsoredAuthorizationLimit>,
+        Option<SponsoredApproval>,
         Option<wallet_ops::gateway::GatewayDraftExecution>,
         Option<(alloy::primitives::Address, alloy::primitives::U256)>,
         Option<Arc<PrivateFeeReview>>,
     ),
     PrivateUnshieldSelfBroadcastGasPassword(
         UnshieldAssetKey,
-        Option<SponsoredAuthorizationLimit>,
+        Option<SponsoredApproval>,
         Option<wallet_ops::gateway::GatewayDraftExecution>,
     ),
     BlockedShieldRefund(BlockedShieldRescueUtxoId),
@@ -105,7 +104,12 @@ impl SpendAuthorizationIntent {
             Self::StealthAccounts(_, command) => return Some(command.hardware_executor_action()),
             Self::PrivateSwap(_, command) => return Some(command.hardware_executor_action()),
             Self::PublicSwap(_, command) => return Some(command.hardware_executor_action()),
-            Self::PrivateSend(key, ..) | Self::PrivateUnshield(key, ..) => {
+            Self::PrivateSend(key, sponsored, ..) | Self::PrivateUnshield(key, sponsored, ..) => {
+                // An executor-route sponsorship reserves the operation its review bound.
+                if let Some(operation) = sponsored.and_then(|approval| approval.executor_operation)
+                {
+                    return Some(HardwareExecutorAction::Execute(operation));
+                }
                 let (delivery, uuid) = if let Self::PrivateSend(..) = self {
                     let form = root.send_forms.get(key)?;
                     (

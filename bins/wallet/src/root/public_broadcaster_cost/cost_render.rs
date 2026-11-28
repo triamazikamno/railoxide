@@ -157,6 +157,10 @@ pub(in crate::root) const fn public_broadcaster_cost_status_text(
             "Estimating public broadcaster cost...",
             "Using current gas price, transaction fee rate, and selected private note shape.",
         ),
+        CostEstimateStatus::EstimatingSelfBroadcast => (
+            "Estimating self-broadcast cost...",
+            "Using current gas price and selected private note shape.",
+        ),
     }
 }
 
