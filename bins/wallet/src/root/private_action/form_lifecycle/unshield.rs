@@ -648,6 +648,7 @@ impl WalletRoot {
         if mode == DeliveryMode::PublicBroadcaster {
             self.refresh_public_broadcaster_anchor(DeliveryFormKind::Unshield, key, cx);
         } else if mode == DeliveryMode::SelfBroadcast {
+            self.sync_self_broadcast_gas_payer_select(DeliveryFormKind::Unshield, key, window, cx);
             self.schedule_account_public_balance_refresh(
                 key.chain_id,
                 self_broadcast_gas_payer_uuid.as_deref(),
