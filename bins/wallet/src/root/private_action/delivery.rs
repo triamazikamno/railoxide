@@ -205,6 +205,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
             incentive_error: None,
             random_enabled,
             disabled: generating,
+            sponsorship_disclosure: false,
         },
         shared::signer_select(
             gas_payer_select,

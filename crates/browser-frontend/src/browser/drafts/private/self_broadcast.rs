@@ -391,6 +391,7 @@ impl GatewayView {
                         .iter()
                         .any(|choice| choice.random_candidate),
                 disabled,
+                sponsorship_disclosure: sponsored,
             },
             shared::signer_select(
                 &controls.signer,

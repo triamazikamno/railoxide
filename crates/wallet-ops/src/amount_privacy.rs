@@ -1,6 +1,6 @@
-//! Amount privacy hints for the Shield and Unshield forms, evaluated from the amount-statistics
-//! snapshot and local wallet data. Nothing here sends a request, blocks an action or calls an
-//! amount safe. Results are figures and levels; the UI owns every word.
+//! Amount privacy hints for the Shield, Unshield and Send forms, evaluated from the
+//! amount-statistics snapshot and local wallet data. Nothing here sends a request, blocks an
+//! action or calls an amount safe. Results are figures and levels; the UI owns every word.
 
 use std::collections::BTreeMap;
 
@@ -100,6 +100,8 @@ pub enum PrivacyFactorKind {
     /// Unshield: the recipient is a profile Public account that deposited into the pool.
     RecipientDeposited,
     Network(NetworkRoute),
+    /// Sponsored self-broadcast: how the bundle reaches the block builder relays.
+    Relay(NetworkRoute),
 }
 
 /// Deposits of the token in one commitment tree.
@@ -109,10 +111,13 @@ pub struct TreeDeposits {
     pub deposits: u64,
 }
 
+/// Who sends an Unshield or Send transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnshieldSender {
     /// A Public account of this profile sends the transaction.
     PublicAccount,
+    /// A Public account of this profile signs the transaction and pays the block builder.
+    SponsoredPublicAccount,
     Broadcaster,
     /// The wallet only prepares calldata for the user to submit elsewhere.
     CalldataOnly,
@@ -209,6 +214,8 @@ pub struct UnshieldHintInput<'a> {
     /// From [`recipient_deposited`].
     pub recipient_deposited: bool,
     pub route: NetworkRoute,
+    /// How a sponsored self-broadcast's bundle reaches the relays; `None` without sponsorship.
+    pub relay: Option<NetworkRoute>,
     /// Unix seconds.
     pub now: u64,
     /// The entered amount when a broadcaster fee in the unshield's token is taken from it, so
@@ -217,6 +224,13 @@ pub struct UnshieldHintInput<'a> {
     /// The most the form lets the user enter: common exit amounts above it can't be chosen.
     /// `None` when unknown.
     pub max_amount: Option<U256>,
+}
+
+pub struct SendHintInput {
+    pub sender: UnshieldSender,
+    pub route: NetworkRoute,
+    /// How a sponsored self-broadcast's bundle reaches the relays; `None` without sponsorship.
+    pub relay: Option<NetworkRoute>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +321,7 @@ pub fn evaluate_unshield_hints(input: &UnshieldHintInput<'_>) -> UnshieldHints {
         input
             .planned
             .and_then(|planned| recent_deposit_factor(planned, input.now)),
+        input.relay.map(relay_factor),
         Some(network_factor(input.route)),
     ]
     .into_iter()
@@ -324,6 +339,21 @@ pub fn evaluate_unshield_hints(input: &UnshieldHintInput<'_>) -> UnshieldHints {
     });
     factors.sort_by_key(|factor| factor.level);
     UnshieldHints { lines, factors }
+}
+
+/// Bad first, then caution, then good.
+#[must_use]
+pub fn evaluate_send_hints(input: &SendHintInput) -> Vec<PrivacyFactor> {
+    let mut factors: Vec<PrivacyFactor> = [
+        sender_factor(input.sender),
+        input.relay.map(relay_factor),
+        Some(network_factor(input.route)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    factors.sort_by_key(|factor| factor.level);
+    factors
 }
 
 /// Maps each planned unshield's selected inputs back to `utxos`, the notes the estimate selected
@@ -633,7 +663,10 @@ fn recent_deposit_factor(planned: &[ResolvedPlannedUnshield], now: u64) -> Optio
 
 const fn sender_factor(sender: UnshieldSender) -> Option<PrivacyFactor> {
     let level = match sender {
-        UnshieldSender::PublicAccount => PrivacyLevel::Bad,
+        // A trade-off of the chosen delivery, as a direct RPC route is, not of this transaction.
+        UnshieldSender::PublicAccount | UnshieldSender::SponsoredPublicAccount => {
+            PrivacyLevel::Caution
+        }
         UnshieldSender::Broadcaster => PrivacyLevel::Good,
         UnshieldSender::CalldataOnly => return None,
     };
@@ -651,6 +684,15 @@ const fn network_factor(route: NetworkRoute) -> PrivacyFactor {
     PrivacyFactor {
         level,
         kind: PrivacyFactorKind::Network(route),
+    }
+}
+
+/// A caution on either route: the relay sees the transaction before inclusion, and a direct
+/// route also shows it the IP address.
+const fn relay_factor(route: NetworkRoute) -> PrivacyFactor {
+    PrivacyFactor {
+        level: PrivacyLevel::Caution,
+        kind: PrivacyFactorKind::Relay(route),
     }
 }
 

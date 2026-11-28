@@ -95,7 +95,8 @@ impl WalletRoot {
             summary.with_notice(AppNoticeTone::Warning, disclosure)
         } else {
             summary
-        };
+        }
+        .with_privacy_hints(self.send_privacy_presentation(key));
         self.request_spend_authorization(intent, summary, window, cx);
     }
 

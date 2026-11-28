@@ -22,6 +22,7 @@ fn mixed_unshield_presentation() -> AmountPrivacyPresentation {
         sender: UnshieldSender::Broadcaster,
         recipient_deposited: true,
         route: NetworkRoute::Direct,
+        relay: None,
         now: 0,
         entered_amount_with_deducted_fee: None,
         max_amount: None,
@@ -134,14 +135,16 @@ fn choosing_an_amount_fills_the_shield_amount_in_token_units(cx: &mut TestAppCon
     });
 }
 
+/// The relay route ignores RPC endpoint marks: relays go through the general client.
 #[test]
 fn a_direct_rpc_endpoint_makes_the_route_direct_even_through_tor() {
     let mut chain = mainnet();
-    for (name, transports, mode, expected) in [
+    for (name, transports, mode, expected, relay) in [
         (
             "Tor",
             &[RpcTransport::Wallet][..],
             WalletNetworkMode::Tor,
+            NetworkRoute::Private,
             NetworkRoute::Private,
         ),
         (
@@ -149,11 +152,13 @@ fn a_direct_rpc_endpoint_makes_the_route_direct_even_through_tor() {
             &[RpcTransport::Wallet, RpcTransport::Direct][..],
             WalletNetworkMode::Tor,
             NetworkRoute::Direct,
+            NetworkRoute::Private,
         ),
         (
             "direct mode",
             &[RpcTransport::Wallet][..],
             WalletNetworkMode::Direct,
+            NetworkRoute::Direct,
             NetworkRoute::Direct,
         ),
     ] {
@@ -174,6 +179,7 @@ fn a_direct_rpc_endpoint_makes_the_route_direct_even_through_tor() {
                 .collect(),
         );
         assert_eq!(network_route(Some(&chain), mode), expected, "{name}");
+        assert_eq!(relay_route(mode), relay, "{name}");
     }
 }
 

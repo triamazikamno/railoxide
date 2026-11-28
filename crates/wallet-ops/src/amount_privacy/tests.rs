@@ -112,6 +112,7 @@ fn unshield_input<'a>(
         sender: UnshieldSender::CalldataOnly,
         recipient_deposited: false,
         route: NetworkRoute::Private,
+        relay: None,
         now: NOW,
         entered_amount_with_deducted_fee: None,
         max_amount: None,
@@ -743,9 +744,10 @@ fn recent_deposit_cautions_with_its_age() {
 }
 
 #[test]
-fn sender_is_bad_for_a_public_account_and_good_for_a_broadcaster() {
+fn sender_is_a_caution_for_a_public_account_and_good_for_a_broadcaster() {
     for (sender, expected) in [
-        (UnshieldSender::PublicAccount, Some(Bad)),
+        (UnshieldSender::PublicAccount, Some(Caution)),
+        (UnshieldSender::SponsoredPublicAccount, Some(Caution)),
         (UnshieldSender::Broadcaster, Some(Good)),
         (UnshieldSender::CalldataOnly, None),
     ] {
@@ -761,6 +763,75 @@ fn sender_is_bad_for_a_public_account_and_good_for_a_broadcaster() {
             }),
             "{sender:?}"
         );
+    }
+}
+
+#[test]
+fn sponsorship_adds_a_relay_caution_on_either_route() {
+    for relay in [
+        None,
+        Some(NetworkRoute::Private),
+        Some(NetworkRoute::Direct),
+    ] {
+        let hints = evaluate_unshield_hints(&UnshieldHintInput {
+            relay,
+            ..unshield_input(&AmountStatisticsStatus::NotConfigured, None)
+        });
+        assert_eq!(
+            find(&hints.factors, |kind| matches!(kind, Kind::Relay(_))),
+            relay.map(|route| PrivacyFactor {
+                level: Caution,
+                kind: Kind::Relay(route),
+            }),
+            "{relay:?}"
+        );
+    }
+}
+
+#[test]
+fn send_hints_list_the_sender_relay_and_network_worst_first() {
+    for (sender, route, relay, expected) in [
+        (
+            UnshieldSender::SponsoredPublicAccount,
+            NetworkRoute::Private,
+            Some(NetworkRoute::Direct),
+            vec![
+                PrivacyFactor {
+                    level: Caution,
+                    kind: Kind::Sender(UnshieldSender::SponsoredPublicAccount),
+                },
+                PrivacyFactor {
+                    level: Caution,
+                    kind: Kind::Relay(NetworkRoute::Direct),
+                },
+                PrivacyFactor {
+                    level: Good,
+                    kind: Kind::Network(NetworkRoute::Private),
+                },
+            ],
+        ),
+        (
+            UnshieldSender::Broadcaster,
+            NetworkRoute::Direct,
+            None,
+            vec![
+                PrivacyFactor {
+                    level: Caution,
+                    kind: Kind::Network(NetworkRoute::Direct),
+                },
+                PrivacyFactor {
+                    level: Good,
+                    kind: Kind::Sender(UnshieldSender::Broadcaster),
+                },
+            ],
+        ),
+    ] {
+        let factors = evaluate_send_hints(&SendHintInput {
+            sender,
+            route,
+            relay,
+        });
+        assert_eq!(factors, expected, "{sender:?}");
     }
 }
 
@@ -823,11 +894,11 @@ fn unavailable_statistics_leave_only_the_local_factors() {
             [
                 PrivacyFactor {
                     level: Bad,
-                    kind: Kind::Sender(UnshieldSender::PublicAccount),
+                    kind: Kind::RecipientDeposited,
                 },
                 PrivacyFactor {
-                    level: Bad,
-                    kind: Kind::RecipientDeposited,
+                    level: Caution,
+                    kind: Kind::Sender(UnshieldSender::PublicAccount),
                 },
                 PrivacyFactor {
                     level: Caution,

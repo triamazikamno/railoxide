@@ -143,6 +143,7 @@ impl WalletRoot {
         root: Entity<Self>,
         key: UnshieldAssetKey,
         content_width: Pixels,
+        cx: &App,
     ) -> gpui::Div {
         let Some(form) = self.send_forms.get(&key) else {
             return div();
@@ -165,7 +166,7 @@ impl WalletRoot {
             );
         }
 
-        let (card, submit_disabled) = self.render_send_inputs(&view, form, card);
+        let (card, submit_disabled) = self.render_send_inputs(&view, form, card, cx);
         let card = self.render_submit_section(&view, card, submit_disabled);
         let mut card = self.render_delivery_status(&view, card);
 
@@ -258,26 +259,39 @@ impl WalletRoot {
         card
     }
 
-    /// Delivery controls, then Send's recipient and amount row. Also returns whether submit is
-    /// disabled.
+    /// Delivery controls, then Send's recipient and amount row and privacy hints. Also returns
+    /// whether submit is disabled.
     fn render_send_inputs(
         &self,
         view: &DeliveryFormView<'_>,
         form: &SendFormState,
         card: gpui::Div,
+        cx: &App,
     ) -> (gpui::Div, bool) {
         let (card, submit_disabled) = self.render_delivery_controls(view, card);
-        let card = card.child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .child(view.recipient_field(
-                    "Recipient 0zk address",
-                    &self.private_send_recipient_options(),
-                ))
-                .child(view.amount_field(send_form_max_label(form), submit_disabled)),
-        );
+        let card = card
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_3()
+                    .child(view.recipient_field(
+                        "Recipient 0zk address",
+                        &self.private_send_recipient_options(),
+                    ))
+                    .child(view.amount_field(send_form_max_label(form), submit_disabled)),
+            )
+            .children(
+                self.send_privacy_presentation(view.key)
+                    .map(|presentation| {
+                        render_amount_privacy_hints(
+                            &send_element_id(view.key, "privacy"),
+                            &presentation,
+                            None,
+                            cx,
+                        )
+                    }),
+            );
         (card, submit_disabled)
     }
 

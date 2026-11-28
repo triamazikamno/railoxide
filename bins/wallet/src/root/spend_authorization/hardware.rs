@@ -634,6 +634,8 @@ impl WalletRoot {
             return;
         };
         draft.sponsored_authorization_limit = authorization_limit.map(|approval| approval.limit);
+        let summary = super::super::private_action::private_send_authorization_summary(&draft)
+            .with_privacy_hints(self.send_privacy_presentation(key));
         self.open_hardware_spend_authorization_dialog(
             HardwareSpendAuthorizationCompletion::PrivateSendSelfBroadcast {
                 key,
@@ -641,7 +643,7 @@ impl WalletRoot {
                 authorization_limit: authorization_limit.copied(),
                 execution,
             },
-            super::super::private_action::private_send_authorization_summary(&draft),
+            summary,
             window,
             cx,
         );

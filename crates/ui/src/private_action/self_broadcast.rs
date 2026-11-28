@@ -53,6 +53,9 @@ pub struct Settings {
     pub incentive_error: Option<String>,
     pub random_enabled: bool,
     pub disabled: bool,
+    /// Shows the sponsorship privacy warning; set only while sponsored. The desktop lists it as
+    /// privacy factors instead.
+    pub sponsorship_disclosure: bool,
 }
 
 #[must_use]
@@ -359,7 +362,7 @@ pub fn settings(
                 this.child(Alert::warning("signer-error", error).small())
             })
             .child(gas_editor)
-            .when(sponsored, |this| {
+            .when(settings.sponsorship_disclosure, |this| {
                 this.child(Alert::warning("sponsorship-privacy", SPONSORSHIP_DISCLOSURE).small())
             }),
     )

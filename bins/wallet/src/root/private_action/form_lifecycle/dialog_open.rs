@@ -30,7 +30,7 @@ impl WalletRoot {
                 content.private_action_dialog_asset_select(kind, key);
             let child = match kind {
                 DeliveryFormKind::Send => {
-                    content.render_send_form(content_root.clone(), key, content_width)
+                    content.render_send_form(content_root.clone(), key, content_width, cx)
                 }
                 DeliveryFormKind::Unshield => {
                     content.render_unshield_form(content_root.clone(), key, content_width, cx)

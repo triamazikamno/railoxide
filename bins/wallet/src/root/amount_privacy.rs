@@ -1,4 +1,4 @@
-//! Amount privacy hints on the Shield and Unshield forms and in their review: the inputs each
+//! Amount privacy hints on the Shield, Unshield and Send forms and in their review: the inputs each
 //! form reads from local data, and the component that shows wallet-ops' evaluation. wallet-ops
 //! owns every threshold and this module owns every word. Nothing here sends a request, waits,
 //! or changes whether an action can proceed.
@@ -22,9 +22,10 @@ use ui::hint::hint_card;
 use ui::theme::{self, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 use wallet_ops::{
     AmountStatisticsStatus, FeeHandlingMode, NetworkRoute, OwnDeposit, PrivacyLevel, PublicAssetId,
-    PublicBroadcasterCostEstimate, RAILGUN_PROTOCOL_FEE_BPS, RpcTransport, ShieldHintInput,
-    UnshieldHintInput, UnshieldSender, WalletNetworkMode, amount_statistics_status_for_chain,
-    evaluate_shield_hints, evaluate_unshield_hints, parse_send_amount, recipient_deposited,
+    PublicBroadcasterCostEstimate, RAILGUN_PROTOCOL_FEE_BPS, RpcTransport, SendHintInput,
+    ShieldHintInput, UnshieldHintInput, UnshieldSender, WalletNetworkMode,
+    amount_statistics_status_for_chain, evaluate_send_hints, evaluate_shield_hints,
+    evaluate_unshield_hints, parse_send_amount, recipient_deposited,
     settings::EffectiveChainConfig,
 };
 
@@ -45,7 +46,7 @@ use common_amounts::{CommonAmountsTrigger, render_common_amounts};
 pub(in crate::root) use presentation::AmountPrivacyPresentation;
 use presentation::{
     AMOUNT_CROWD_KEY, PrivacyFactorLine, TREES_INFO_LABEL, TREES_INFO_TEXT, TREES_INFO_TITLE,
-    shield_presentation, unshield_presentation,
+    send_presentation, shield_presentation, unshield_presentation,
 };
 
 /// Called with an amount to type, before the shield fee, when a choosable common amount is picked.
@@ -408,25 +409,21 @@ impl WalletRoot {
                     && estimate.fee_token == estimate.action_token
             })
             .map(|estimate| estimate.entered_amount);
+        let funding = effective_delivery_funding_mode(
+            form.delivery_mode,
+            self.effective_chain_configs.get(chain_id),
+            form.self_broadcast_funding,
+        );
         let planned = if form.delivery_mode == DeliveryMode::PublicBroadcaster {
             estimate.and_then(|estimate| estimate.planned_unshields.as_deref())
         } else {
             // A native top-up or a private sponsorship selects its notes another way.
-            let funding = effective_delivery_funding_mode(
-                form.delivery_mode,
-                self.effective_chain_configs.get(chain_id),
-                form.self_broadcast_funding,
-            );
             form.self_broadcast_plan.as_deref().filter(|_| {
                 !form.native_top_up_enabled && funding == SelfBroadcastFundingMode::PublicBalance
             })
         };
         let own_deposits = self.own_shield_deposits(&form.asset);
-        let sender = match form.delivery_mode {
-            DeliveryMode::SelfBroadcast => UnshieldSender::PublicAccount,
-            DeliveryMode::PublicBroadcaster => UnshieldSender::Broadcaster,
-            DeliveryMode::ManualCalldata => UnshieldSender::CalldataOnly,
-        };
+        let (sender, relay) = self.privacy_sender(form.delivery_mode, funding);
         let recipient_deposited =
             form.recipient_value
                 .trim()
@@ -448,6 +445,7 @@ impl WalletRoot {
             sender,
             recipient_deposited,
             route: self.amount_privacy_route(chain_id),
+            relay,
             now: now_unix(),
             entered_amount_with_deducted_fee,
             max_amount: Some(unshield_form_max_label(form).0),
@@ -459,6 +457,46 @@ impl WalletRoot {
             // With fees added on top, the amount field holds what the recipient gets, not the exit.
             form.fee_mode == FeeHandlingMode::DeductFromAmount,
         ))
+    }
+
+    /// The Send form's sender, relay and network factors.
+    pub(in crate::root) fn send_privacy_presentation(
+        &self,
+        key: UnshieldAssetKey,
+    ) -> Option<AmountPrivacyPresentation> {
+        let form = self.send_forms.get(&key)?;
+        let chain_id = form.asset.chain_id;
+        let funding = effective_delivery_funding_mode(
+            form.delivery_mode,
+            self.effective_chain_configs.get(chain_id),
+            form.self_broadcast_funding,
+        );
+        let (sender, relay) = self.privacy_sender(form.delivery_mode, funding);
+        Some(send_presentation(&evaluate_send_hints(&SendHintInput {
+            sender,
+            route: self.amount_privacy_route(chain_id),
+            relay,
+        })))
+    }
+
+    /// Who sends the transaction, and under sponsorship how its bundle reaches the relays.
+    /// `funding` is the effective one.
+    fn privacy_sender(
+        &self,
+        delivery_mode: DeliveryMode,
+        funding: SelfBroadcastFundingMode,
+    ) -> (UnshieldSender, Option<NetworkRoute>) {
+        let sponsored = funding == SelfBroadcastFundingMode::PrivateSponsorship;
+        let sender = match delivery_mode {
+            DeliveryMode::SelfBroadcast if sponsored => UnshieldSender::SponsoredPublicAccount,
+            DeliveryMode::SelfBroadcast => UnshieldSender::PublicAccount,
+            DeliveryMode::PublicBroadcaster => UnshieldSender::Broadcaster,
+            DeliveryMode::ManualCalldata => UnshieldSender::CalldataOnly,
+        };
+        (
+            sender,
+            sponsored.then(|| relay_route(self.http.network_mode())),
+        )
     }
 
     /// The wallet's own deposits of `asset`'s token, from its chain's session.
@@ -546,6 +584,16 @@ fn network_route(
             .any(|url| chain.rpc_route.endpoint_transport(url) == RpcTransport::Direct)
     });
     if direct_endpoint || network_mode == WalletNetworkMode::Direct {
+        NetworkRoute::Direct
+    } else {
+        NetworkRoute::Private
+    }
+}
+
+/// Direct only in direct network mode: relays are reached through the general client, which an
+/// RPC endpoint marked direct does not change.
+fn relay_route(network_mode: WalletNetworkMode) -> NetworkRoute {
+    if network_mode == WalletNetworkMode::Direct {
         NetworkRoute::Direct
     } else {
         NetworkRoute::Private
