@@ -107,12 +107,7 @@ impl WalletRoot {
         if !progress.accepts_update(kind, key, generation_id) {
             return;
         }
-        finish_private_self_broadcast_progress_result(
-            progress,
-            final_stage,
-            result.tx.receipt().is_some(),
-            result.tx.execution_status(),
-        );
+        finish_private_self_broadcast_progress_result(progress, final_stage, result.tx.receipt());
         progress
             .self_broadcast_attempts
             .clone_from(&result.attempts);
@@ -142,19 +137,12 @@ impl WalletRoot {
         if !progress.accepts_update(kind, key, generation_id) {
             return;
         }
-        match outcome {
-            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { .. } => {
-                finish_private_self_broadcast_progress_result(
-                    progress,
-                    final_stage,
-                    true,
-                    outcome.execution_status(),
-                );
-            }
-            SponsoredSelfBroadcastSessionOutcome::Stopped { .. } => {
-                mark_private_broadcaster_active_step_stopped(&mut progress.steps);
-                progress.stopped = true;
-            }
+        if let Some(receipt) = outcome.receipt() {
+            finish_private_self_broadcast_progress_result(progress, final_stage, Some(receipt));
+        } else {
+            // The session stopped without a receipt.
+            mark_private_broadcaster_active_step_stopped(&mut progress.steps);
+            progress.stopped = true;
         }
         progress.sponsored_self_broadcast_outcome = Some(outcome);
         progress.sponsored_self_broadcast_command_tx = None;

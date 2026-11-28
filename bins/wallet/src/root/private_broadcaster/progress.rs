@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wallet_ops::{
-    PublicBroadcasterResultKind, SubmissionRouteProgress, SubmissionRouteState,
-    TransactionGenerationStage,
+    PublicBroadcasterResultKind, SelfBroadcastReceipt, SubmissionRouteProgress,
+    SubmissionRouteState, TransactionGenerationStage,
 };
 
 use super::types::{
@@ -253,8 +253,7 @@ pub(in crate::root) fn private_broadcaster_progress_is_terminal(
 ) -> bool {
     progress.stopped
         || progress.result.is_some()
-        || progress.self_broadcast_result.is_some()
-        || progress.sponsored_self_broadcast_outcome.is_some()
+        || progress.self_broadcast_finished().is_some()
         || progress.error.is_some()
         || (!progress.steps.is_empty()
             && (progress
@@ -280,13 +279,10 @@ pub(in crate::root) fn private_broadcaster_progress_is_successful(
         }
         PrivateSubmissionProgressFlow::SelfBroadcast => {
             progress
-                .self_broadcast_result
-                .as_ref()
-                .is_some_and(|result| result.tx.execution_status() == Some(true))
-                || progress
-                    .sponsored_self_broadcast_outcome
-                    .as_ref()
-                    .is_some_and(|outcome| outcome.execution_status() == Some(true))
+                .self_broadcast_finished()
+                .and_then(|finished| finished.receipt)
+                .and_then(SelfBroadcastReceipt::execution_status)
+                == Some(true)
         }
     }
 }
@@ -432,21 +428,22 @@ pub(in crate::root) fn finish_private_self_broadcast_progress_steps_at_stage(
 pub(in crate::root) const SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE: &str =
     "The execution is not confirmed yet. This operation remains available in Stealth accounts.";
 
-/// Ends a self-broadcast's steps at `final_stage` on its `execution_status`. A receipt whose
-/// execution is not confirmed points to Stealth accounts.
+/// Ends a self-broadcast's steps at `final_stage` on its `receipt`'s execution status, `None`
+/// when inclusion went unobserved. A receipt whose execution is not confirmed points to
+/// Stealth accounts.
 pub(in crate::root) fn finish_private_self_broadcast_progress_result(
     progress: &mut PrivateBroadcasterProgressState,
     final_stage: TransactionGenerationStage,
-    has_receipt: bool,
-    execution_status: Option<bool>,
+    receipt: Option<&SelfBroadcastReceipt>,
 ) {
+    let execution_status = receipt.and_then(SelfBroadcastReceipt::execution_status);
     ensure_private_broadcaster_progress_stage(progress, final_stage);
     finish_private_self_broadcast_progress_steps_at_stage(
         &mut progress.steps,
         final_stage,
         execution_status,
     );
-    if has_receipt
+    if receipt.is_some()
         && execution_status.is_none()
         && let Some(step) = progress.steps.last_mut()
     {

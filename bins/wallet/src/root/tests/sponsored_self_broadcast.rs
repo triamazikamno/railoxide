@@ -574,3 +574,116 @@ fn executor_route_sponsorship_binds_its_reservation_to_the_hardware_approval(
     drop(runtime);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+/// A sponsored Send result with `outcome`.
+fn sponsored_result(
+    outcome: wallet_ops::SponsoredSelfBroadcastSessionOutcome,
+) -> wallet_ops::DesktopSponsoredSelfBroadcastResult {
+    let payment = sponsorship_payment(100, 1, U256::ZERO, SponsoredIncentive::Standard)
+        .expect("sponsorship payment");
+    wallet_ops::DesktopSponsoredSelfBroadcastResult {
+        prepared: wallet_ops::PreparedSponsoredCall {
+            chain_id: 1,
+            action: SponsoredActionKind::Send,
+            authorization: wallet_ops::sponsored_authorization(
+                SponsoredActionKind::Send,
+                Address::ZERO,
+                Address::ZERO,
+                SponsoredRoute::Direct,
+                payment,
+                1,
+                1,
+                Address::ZERO,
+            ),
+            transaction_count: 1,
+            input_count: 1,
+            private_output_count: 1,
+            public_output_count: 0,
+            relay_call_count: 0,
+            uses_relay_adapt: false,
+            selected_inputs: Vec::new(),
+            native_top_up: None,
+            total_wrapped_native_spend: U256::ZERO,
+            transaction: alloy::rpc::types::TransactionRequest::default(),
+            executor_payload: None,
+        },
+        outcome,
+    }
+}
+
+/// A sponsored result submits its form once the outer receipt succeeds, also while the
+/// executor payload is pending, and a stopped session leaves the form open.
+#[gpui::test]
+fn sponsored_form_is_submitted_by_a_successful_outer_receipt(cx: &mut gpui::TestAppContext) {
+    use crate::root::private_action::{
+        SendResult, UnshieldResult, send_form_submitted, unshield_form_submitted,
+    };
+    use wallet_ops::{
+        SelfBroadcastReceipt, SponsoredSelfBroadcastSessionOutcome,
+        SponsoredSelfBroadcastStopReason, TxReceiptOutput,
+    };
+    let outcomes = [
+        (
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(SelfBroadcastReceipt {
+                receipt: TxReceiptOutput {
+                    tx_hash: "0xabc".to_owned(),
+                    status: true,
+                    block_number: 10,
+                    gas_used: 21_000,
+                    contract_address: None,
+                },
+                executor: Some(wallet_ops::vault::ExecutorPayloadState::Pending),
+            }),
+            true,
+        ),
+        (
+            SponsoredSelfBroadcastSessionOutcome::Stopped {
+                reason: SponsoredSelfBroadcastStopReason::Cancelled,
+                bundle_was_accepted: true,
+            },
+            false,
+        ),
+    ];
+    let path = temp_wallet_db_root("sponsored-form-submitted");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    let asset = UnshieldAsset {
+        chain_id: 1,
+        token: Address::from([0x31; 20]),
+        label: "WETH".to_string(),
+        decimals: Some(18),
+        total: U256::from(10),
+        poi_verified_total: U256::from(10),
+        max_batched: U256::from(10),
+        icon_path: None,
+    };
+    let key = UnshieldAssetKey::from_asset(&asset);
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            // Each form opens alone, so Send is checked before Unshield replaces it.
+            root.initialize_send_form(asset.clone(), window, cx);
+            for (outcome, submitted) in outcomes.clone() {
+                let form = root.send_forms.get_mut(&key).expect("send form");
+                form.result = Some(SendResult::Sponsored(Box::new(sponsored_result(outcome))));
+                assert_eq!(send_form_submitted(form), submitted);
+            }
+            root.initialize_unshield_form(asset, window, cx);
+            for (outcome, submitted) in outcomes {
+                let form = root.unshield_forms.get_mut(&key).expect("unshield form");
+                form.result = Some(UnshieldResult::Sponsored(Box::new(sponsored_result(
+                    outcome,
+                ))));
+                assert_eq!(unshield_form_submitted(form), submitted);
+            }
+        });
+    });
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}

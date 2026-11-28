@@ -18,8 +18,8 @@ use wallet_ops::{
     DesktopSelfBroadcastResult, PublicBroadcasterCostEstimate, PublicBroadcasterResultKind,
     PublicBroadcasterSubmissionResult, SelfBroadcastAttemptInfo, SelfBroadcastCommand,
     SelfBroadcastCommandKind, SelfBroadcastCommandSender, SelfBroadcastGasFeeSelection,
-    SponsoredSelfBroadcastCommand, SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress,
-    SubmissionRouteSender, TransactionGenerationStage, WalletNetworkMode,
+    SelfBroadcastReceipt, SponsoredSelfBroadcastCommand, SponsoredSelfBroadcastSessionOutcome,
+    SubmissionRouteProgress, SubmissionRouteSender, TransactionGenerationStage, WalletNetworkMode,
     self_broadcast_replacement_bumped_fee,
 };
 

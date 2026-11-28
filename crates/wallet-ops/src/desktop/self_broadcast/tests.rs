@@ -95,7 +95,13 @@ fn self_broadcast_observation_preserves_unknown_hash_and_canonical_winner() {
         let (index, outcome) = self_broadcast_observation_outcome(Ok(observed), &attempts)
             .expect("canonical observation")
             .expect("receipt outcome");
-        assert_eq!(outcome.receipt(), Some(&receipt));
+        assert_eq!(
+            outcome.receipt(),
+            Some(&SelfBroadcastReceipt {
+                receipt,
+                executor: None,
+            })
+        );
         assert_eq!(
             self_broadcast_winner_output(&attempts, index).max_fee_per_gas,
             attempts[0].info.max_fee_per_gas,
@@ -1073,7 +1079,11 @@ async fn sponsored_canonical_revert_is_authoritative_after_relay_acceptance() {
     .await
     .expect("session outcome");
 
-    let SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { receipt, .. } = outcome else {
+    let SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(SelfBroadcastReceipt {
+        receipt,
+        ..
+    }) = outcome
+    else {
         panic!("expected canonical receipt");
     };
     assert!(!receipt.status);

@@ -28,38 +28,50 @@ pub struct DesktopSponsoredSelfBroadcastResult {
     pub outcome: SponsoredSelfBroadcastSessionOutcome,
 }
 
+/// The receipt of a self-broadcast transaction, plain or sponsored, which reports inclusion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfBroadcastReceipt {
+    pub receipt: TxReceiptOutput,
+    /// Set when the transaction ran an executor payload: whether the account's nonce was read
+    /// past the payload's afterwards. `None` on a direct call.
+    pub executor: Option<vault::ExecutorPayloadState>,
+}
+
+impl SelfBroadcastReceipt {
+    /// A stealth account's receipt tells a revert at the time. Its success establishes
+    /// completion only once the account's nonce is read past the payload's. A direct call's
+    /// receipt alone decides.
+    #[must_use]
+    pub const fn execution_status(&self) -> Option<bool> {
+        match (self.receipt.status, self.executor) {
+            (status, None) => Some(status),
+            (false, Some(_)) => Some(false),
+            (true, Some(vault::ExecutorPayloadState::Resolved)) => Some(true),
+            (true, Some(vault::ExecutorPayloadState::Pending)) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelfBroadcastTxOutcome {
-    Receipt(TxReceiptOutput),
-    /// The receipt of a transaction the wallet sent for a stealth account, with whether
-    /// the account's nonce was read past the payload's afterwards.
-    ExecutorReceipt {
-        receipt: TxReceiptOutput,
-        state: vault::ExecutorPayloadState,
-    },
-    InclusionUnobserved {
-        tx_hash: String,
-    },
+    Receipt(SelfBroadcastReceipt),
+    InclusionUnobserved { tx_hash: String },
 }
 
 impl SelfBroadcastTxOutcome {
     #[must_use]
-    pub const fn receipt(&self) -> Option<&TxReceiptOutput> {
+    pub const fn receipt(&self) -> Option<&SelfBroadcastReceipt> {
         match self {
-            Self::Receipt(receipt) | Self::ExecutorReceipt { receipt, .. } => Some(receipt),
+            Self::Receipt(receipt) => Some(receipt),
             Self::InclusionUnobserved { .. } => None,
         }
     }
 
-    /// A stealth account's receipt tells a revert at the time. Its success establishes
-    /// completion only once the account's nonce is read past the payload's.
+    /// As [`SelfBroadcastReceipt::execution_status`]; unknown when inclusion went unobserved.
     #[must_use]
     pub const fn execution_status(&self) -> Option<bool> {
         match self {
-            Self::Receipt(receipt) => receipt_execution_status(receipt.status, None),
-            Self::ExecutorReceipt { receipt, state } => {
-                receipt_execution_status(receipt.status, Some(*state))
-            }
+            Self::Receipt(receipt) => receipt.execution_status(),
             Self::InclusionUnobserved { .. } => None,
         }
     }
@@ -67,23 +79,45 @@ impl SelfBroadcastTxOutcome {
     #[must_use]
     pub fn tx_hash(&self) -> &str {
         match self {
-            Self::Receipt(receipt) | Self::ExecutorReceipt { receipt, .. } => &receipt.tx_hash,
+            Self::Receipt(receipt) => &receipt.receipt.tx_hash,
             Self::InclusionUnobserved { tx_hash } => tx_hash,
         }
     }
 }
 
-/// Whether a receipt with `status` executed. `executor` is its payload's state, `None` for a
-/// plain transaction, whose receipt alone decides.
-const fn receipt_execution_status(
-    status: bool,
-    executor: Option<vault::ExecutorPayloadState>,
-) -> Option<bool> {
-    match (status, executor) {
-        (status, None) => Some(status),
-        (false, Some(_)) => Some(false),
-        (true, Some(vault::ExecutorPayloadState::Resolved)) => Some(true),
-        (true, Some(vault::ExecutorPayloadState::Pending)) => None,
+/// `receipt` with the state of the executor payload it carries, after one account read.
+/// `executor` is the owner and that payload, `None` on a direct call. A failed read leaves
+/// the payload `Pending`.
+///
+/// A caller holding an executor signing guard passes it as `guard`: the guard holds the
+/// owner's activity, so reading through the owner would wait on it forever.
+async fn reconcile_self_broadcast_receipt(
+    receipt: TxReceiptOutput,
+    executor: Option<(&Arc<ExecutorOwner>, &ExecutorTransactionIdentity)>,
+    guard: Option<&ExecutorPublicSigningGuard>,
+    client: &OperationHttpClient,
+) -> SelfBroadcastReceipt {
+    let Some((owner, identity)) = executor else {
+        return SelfBroadcastReceipt {
+            receipt,
+            executor: None,
+        };
+    };
+    let reconciliation = match guard {
+        Some(guard) => {
+            guard
+                .reconcile_account(owner, identity.operation(), client)
+                .await
+        }
+        None => owner.reconcile_account(identity.operation(), client).await,
+    };
+    let state = reconciliation
+        .ok()
+        .and_then(|report| report.record().payload_state(identity.payload()))
+        .unwrap_or(vault::ExecutorPayloadState::Pending);
+    SelfBroadcastReceipt {
+        receipt,
+        executor: Some(state),
     }
 }
 
@@ -151,9 +185,15 @@ fn self_broadcast_observation_outcome(
     attempts: &[SubmittedSelfBroadcastAttempt],
 ) -> Result<Option<(usize, SelfBroadcastTxOutcome)>> {
     match observation {
-        Ok(observation) => Ok(observation
-            .receipt
-            .map(|(index, receipt)| (index, SelfBroadcastTxOutcome::Receipt(receipt)))),
+        Ok(observation) => Ok(observation.receipt.map(|(index, receipt)| {
+            (
+                index,
+                SelfBroadcastTxOutcome::Receipt(SelfBroadcastReceipt {
+                    receipt,
+                    executor: None,
+                }),
+            )
+        })),
         Err(error) => {
             let index = attempts.len().checked_sub(1).ok_or(error)?;
             Ok(Some((

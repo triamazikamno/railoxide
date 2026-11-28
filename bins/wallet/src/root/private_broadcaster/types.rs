@@ -5,8 +5,9 @@ use gpui::{Pixels, px};
 use tokio::sync::watch;
 use wallet_ops::{
     DesktopSelfBroadcastResult, PublicBroadcasterCostEstimate, PublicBroadcasterSubmissionResult,
-    SelfBroadcastAttemptInfo, SelfBroadcastCommandSender, SponsoredSelfBroadcastCommandSender,
-    SponsoredSelfBroadcastSessionOutcome, SubmissionRouteProgress, TransactionGenerationStage,
+    SelfBroadcastAttemptInfo, SelfBroadcastCommandSender, SelfBroadcastReceipt,
+    SponsoredSelfBroadcastCommandSender, SponsoredSelfBroadcastSessionOutcome,
+    SubmissionRouteProgress, TransactionGenerationStage,
 };
 
 use crate::assets::WalletIconSource;
@@ -126,11 +127,31 @@ impl PrivateBroadcasterProgressState {
             && self.key == key
             && self.generation_id == generation_id
             && self.result.is_none()
-            && self.self_broadcast_result.is_none()
-            && self.sponsored_self_broadcast_outcome.is_none()
+            && self.self_broadcast_finished().is_none()
             && self.error.is_none()
             && !self.stopped
     }
+
+    /// Set once either self-broadcast flow has its result.
+    pub(in crate::root) fn self_broadcast_finished(&self) -> Option<SelfBroadcastFinished<'_>> {
+        self.self_broadcast_result
+            .as_ref()
+            .map(|result| result.tx.receipt())
+            .or_else(|| {
+                self.sponsored_self_broadcast_outcome
+                    .as_ref()
+                    .map(SponsoredSelfBroadcastSessionOutcome::receipt)
+            })
+            .map(|receipt| SelfBroadcastFinished { receipt })
+    }
+}
+
+/// A finished self-broadcast, plain or sponsored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::root) struct SelfBroadcastFinished<'a> {
+    /// `None` when a plain transaction's inclusion went unobserved or a sponsored session
+    /// stopped.
+    pub(in crate::root) receipt: Option<&'a SelfBroadcastReceipt>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

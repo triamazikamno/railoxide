@@ -12,16 +12,16 @@ use super::{
     InputState, InteractiveElement, ParentElement, Pixels, PublicBroadcasterCostEstimate,
     PublicBroadcasterFeeTokenOption, RecipientOption, SPONSORED_SIGNER_HIDDEN_NOTE, ScrollHandle,
     SelectState, SelfBroadcastFundingMode, SelfBroadcastGasPayerSelectItem, SendFormState,
-    SendResult, SharedString, Sizable, SponsoredFundingEstimateState, SponsoredIncentive,
-    SponsoredSelfBroadcastSessionOutcome, Styled, TransactionGenerationStage, U256, UnshieldAsset,
-    UnshieldAssetKey, UnshieldFormState, UnshieldResult, WalletRoot, Window, app_button,
-    app_muted_text, app_strong_text, delivery_element_id, div,
-    effective_self_broadcast_funding_mode, fee_policy_eligible_public_broadcasters,
-    format_form_error_for_asset, is_effective_wrapped_native_token, labeled_field,
-    private_action_amount_input, private_action_metric_display_amount,
-    private_broadcaster_closed_active_progress, public_broadcaster_cost_status,
-    public_broadcaster_fee_token_warning, public_broadcaster_submit_disabled_for_fee_token_options,
-    px, render_delivery_selector, render_fee_mode_toggle, render_private_action_amount_field,
+    SendResult, SharedString, Sizable, SponsoredFundingEstimateState, SponsoredIncentive, Styled,
+    TransactionGenerationStage, U256, UnshieldAsset, UnshieldAssetKey, UnshieldFormState,
+    UnshieldResult, WalletRoot, Window, app_button, app_muted_text, app_strong_text,
+    delivery_element_id, div, effective_self_broadcast_funding_mode,
+    fee_policy_eligible_public_broadcasters, format_form_error_for_asset,
+    is_effective_wrapped_native_token, labeled_field, private_action_amount_input,
+    private_action_metric_display_amount, private_broadcaster_closed_active_progress,
+    public_broadcaster_cost_status, public_broadcaster_fee_token_warning,
+    public_broadcaster_submit_disabled_for_fee_token_options, px, render_delivery_selector,
+    render_fee_mode_toggle, render_private_action_amount_field,
     render_private_broadcaster_status_notice, render_private_self_broadcast_status_notice,
     render_private_submission_active_status_notice, render_public_broadcaster_cost_estimate,
     render_public_broadcaster_cost_status, render_public_broadcaster_settings,
@@ -36,7 +36,7 @@ use super::{
     unshield_form_submitted,
 };
 use crate::root::amount_privacy::{UseAmount, render_amount_privacy_hints};
-use crate::root::private_broadcaster::SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL;
+use crate::root::private_broadcaster::self_broadcast_receipt_tone;
 
 /// One Send or Unshield form, as the shared form sections read it.
 struct DeliveryFormView<'a> {
@@ -842,17 +842,17 @@ fn render_sponsored_self_broadcast_result(
     result: &wallet_ops::DesktopSponsoredSelfBroadcastResult,
 ) -> gpui::Div {
     let authorization = result.prepared.authorization;
-    let (status, detail, border) = match (&result.outcome, result.outcome.execution_status()) {
-        (SponsoredSelfBroadcastSessionOutcome::Stopped { .. }, _) => {
-            ("Sponsored retries stopped locally", None, theme::WARNING)
+    let (status, detail, border) = match result.outcome.receipt() {
+        Some(receipt) => {
+            let (border, detail) = self_broadcast_receipt_tone(receipt);
+            let status = match receipt.execution_status() {
+                Some(true) => "Sponsored transaction confirmed",
+                Some(false) => "Sponsored transaction reverted",
+                None => "Execution not confirmed",
+            };
+            (status, detail, border)
         }
-        (_, Some(true)) => ("Sponsored transaction confirmed", None, theme::SUCCESS),
-        (_, Some(false)) => ("Sponsored transaction reverted", None, theme::DANGER),
-        (_, None) => (
-            "Execution not confirmed",
-            Some(SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL),
-            theme::WARNING,
-        ),
+        None => ("Sponsored retries stopped locally", None, theme::WARNING),
     };
     let mut content = div()
         .flex()
@@ -881,11 +881,16 @@ fn render_sponsored_self_broadcast_result(
         .child(app_muted_text(
             "Priority fee is paid to the block builder in addition to the private builder payment.",
         ));
-    if let SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { receipt, .. } = &result.outcome
-    {
+    if let Some(receipt) = result.outcome.receipt() {
         content = content
-            .child(app_muted_text(format!("Transaction: {}", receipt.tx_hash)))
-            .child(app_muted_text(format!("Block: {}", receipt.block_number)));
+            .child(app_muted_text(format!(
+                "Transaction: {}",
+                receipt.receipt.tx_hash
+            )))
+            .child(app_muted_text(format!(
+                "Block: {}",
+                receipt.receipt.block_number
+            )));
     }
     content
 }

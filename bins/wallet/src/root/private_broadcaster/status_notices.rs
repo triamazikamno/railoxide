@@ -35,22 +35,20 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
     kind: DeliveryFormKind,
     result: &DesktopSelfBroadcastResult,
 ) -> gpui::Div {
-    let (title, detail, border) = match result.tx.execution_status() {
-        Some(true) => (
-            "Self-broadcast confirmed",
-            "Open the self-broadcast status dialog for transaction details.",
-            theme::SUCCESS,
-        ),
-        Some(_) => (
-            "Self-broadcast reverted",
-            "Open the self-broadcast status dialog for receipt details.",
-            theme::DANGER,
-        ),
-        None if result.tx.receipt().is_some() => (
-            "Execution not confirmed",
-            SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL,
-            theme::WARNING,
-        ),
+    let (title, detail, border) = match result.tx.receipt() {
+        Some(receipt) => match self_broadcast_receipt_tone(receipt) {
+            (border, Some(unconfirmed)) => ("Execution not confirmed", unconfirmed, border),
+            (border, None) if receipt.execution_status() == Some(true) => (
+                "Self-broadcast confirmed",
+                "Open the self-broadcast status dialog for transaction details.",
+                border,
+            ),
+            (border, None) => (
+                "Self-broadcast reverted",
+                "Open the self-broadcast status dialog for receipt details.",
+                border,
+            ),
+        },
         None => (
             "Transaction inclusion unknown",
             progress::SELF_BROADCAST_INCLUSION_UNOBSERVED_MESSAGE,
@@ -58,6 +56,21 @@ pub(in crate::root) fn render_private_self_broadcast_status_notice(
         ),
     };
     render_private_broadcaster_status_notice_box(root, key, kind, title, detail, border, None)
+}
+
+/// A self-broadcast receipt's border tone, with the detail line its result shows while the
+/// execution is not confirmed. Each flow titles its result itself.
+pub(in crate::root) const fn self_broadcast_receipt_tone(
+    receipt: &SelfBroadcastReceipt,
+) -> (u32, Option<&'static str>) {
+    match receipt.execution_status() {
+        Some(true) => (theme::SUCCESS, None),
+        Some(false) => (theme::DANGER, None),
+        None => (
+            theme::WARNING,
+            Some(SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL),
+        ),
+    }
 }
 
 pub(in crate::root) fn render_private_submission_active_status_notice(

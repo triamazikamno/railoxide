@@ -1,19 +1,21 @@
 use super::*;
 use crate::root::private_broadcaster::{
-    BroadcasterPreferenceControl, SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE,
-    broadcaster_preference_control, cancel_private_broadcaster_progress,
-    finish_private_self_broadcast_progress_result, gateway_self_broadcast_result,
-    private_broadcaster_progress_dialog_close_behavior, private_broadcaster_progress_is_terminal,
-    private_broadcaster_route_card, request_sponsored_session_cancel,
-    spawn_sponsored_abort_watchdog, sponsored_stop_uses_session_command,
+    BroadcasterPreferenceControl, SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL,
+    SELF_BROADCAST_EXECUTION_UNCONFIRMED_MESSAGE, broadcaster_preference_control,
+    cancel_private_broadcaster_progress, finish_private_self_broadcast_progress_result,
+    gateway_self_broadcast_result, private_broadcaster_progress_dialog_close_behavior,
+    private_broadcaster_progress_is_terminal, private_broadcaster_route_card,
+    request_sponsored_session_cancel, self_broadcast_progress_context_rows,
+    self_broadcast_receipt_tone, spawn_sponsored_abort_watchdog,
+    sponsored_stop_uses_session_command,
 };
 use crate::root::public_action::{
     PublicActionGasRetryKind, public_action_discard_attempt_available,
     public_action_error_retry_kind, public_action_step_detail_for_context, public_action_step_id,
 };
 use wallet_ops::{
-    DesktopSelfBroadcastResult, SelfBroadcastAttemptInfo, SponsoredSelfBroadcastSessionOutcome,
-    TxReceiptOutput,
+    DesktopSelfBroadcastResult, SelfBroadcastAttemptInfo, SelfBroadcastReceipt,
+    SelfBroadcastTxOutcome, SponsoredSelfBroadcastSessionOutcome, TxReceiptOutput,
 };
 
 fn test_self_broadcast_result(status: bool) -> DesktopSelfBroadcastResult {
@@ -27,12 +29,15 @@ fn test_self_broadcast_result(status: bool) -> DesktopSelfBroadcastResult {
         max_priority_fee_per_gas: 1,
         estimated_native_gas_cost: U256::from(21_000),
         live_native_balance: U256::from(42_000),
-        tx: wallet_ops::SelfBroadcastTxOutcome::Receipt(TxReceiptOutput {
-            tx_hash: "0xabc".to_string(),
-            status,
-            block_number: 10,
-            gas_used: 21_000,
-            contract_address: None,
+        tx: SelfBroadcastTxOutcome::Receipt(SelfBroadcastReceipt {
+            receipt: TxReceiptOutput {
+                tx_hash: "0xabc".to_string(),
+                status,
+                block_number: 10,
+                gas_used: 21_000,
+                contract_address: None,
+            },
+            executor: None,
         }),
         attempts: Vec::new(),
         native_top_up: None,

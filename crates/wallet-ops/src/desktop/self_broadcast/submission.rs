@@ -223,7 +223,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                         .expect("self-broadcast observer established")
                         .poll()
                         .await;
-                    if let Some((winner_index, mut tx)) =
+                    if let Some((winner_index, tx)) =
                         self_broadcast_observation_outcome(observation, &submitted_attempts)?
                     {
                         let winner = self_broadcast_winner_output(&submitted_attempts, winner_index);
@@ -231,23 +231,17 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                             session
                                 .mark_pending_spent_utxos(
                                     &pending_spent_inputs,
-                                    parse_submitted_tx_hash(&receipt.tx_hash),
+                                    parse_submitted_tx_hash(&receipt.receipt.tx_hash),
                                 )
                                 .await;
                         }
-                        if let Some((owner, identity)) = &executor
-                            && let SelfBroadcastTxOutcome::Receipt(receipt) = tx
-                        {
-                            let reconciliation = match &signer {
-                                VaultedPublicSigner::Executor(_, guard) => guard.reconcile_account(owner, identity.operation(), client).await,
-                                _ => owner.reconcile_account(identity.operation(), client).await,
-                            };
-                            let state = reconciliation
-                                .ok()
-                                .and_then(|report| report.record().payload_state(identity.payload()))
-                                .unwrap_or(vault::ExecutorPayloadState::Pending);
-                            tx = SelfBroadcastTxOutcome::ExecutorReceipt { receipt, state };
-                        }
+                        let tx = self_broadcast_outcome_with_executor_state(
+                            tx,
+                            executor.as_ref(),
+                            &signer,
+                            client,
+                        )
+                        .await;
                         return Ok(DesktopSelfBroadcastResult {
                             chain_id,
                             public_account_uuid,
@@ -349,6 +343,34 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
         }
     }
     }).await
+}
+
+/// `tx` with the state of the executor payload it carries, when `executor` names one. An
+/// executor gas signer's guard holds the owner's activity, so the account is read through it.
+pub(crate) async fn self_broadcast_outcome_with_executor_state(
+    tx: SelfBroadcastTxOutcome,
+    executor: Option<&(Arc<ExecutorOwner>, ExecutorTransactionIdentity)>,
+    signer: &VaultedPublicSigner,
+    client: &OperationHttpClient,
+) -> SelfBroadcastTxOutcome {
+    match tx {
+        SelfBroadcastTxOutcome::Receipt(SelfBroadcastReceipt { receipt, .. }) => {
+            let guard = match signer {
+                VaultedPublicSigner::Executor(_, guard) => Some(guard),
+                VaultedPublicSigner::Software(_) | VaultedPublicSigner::Hardware(_) => None,
+            };
+            SelfBroadcastTxOutcome::Receipt(
+                reconcile_self_broadcast_receipt(
+                    receipt,
+                    executor.map(|executor| (&executor.0, &executor.1)),
+                    guard,
+                    client,
+                )
+                .await,
+            )
+        }
+        unobserved @ SelfBroadcastTxOutcome::InclusionUnobserved { .. } => unobserved,
+    }
 }
 
 pub(in crate::desktop) fn emit_self_broadcast_event(

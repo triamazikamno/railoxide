@@ -319,8 +319,8 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
     assert_eq!(record().issued().len(), 2);
 
     // The receipt of an unresolved payload reports inclusion, not execution.
-    let outcome = sponsored_outcome_with_executor_state(
-        crate::SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
+    let canonical = crate::SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(
+        crate::SelfBroadcastReceipt {
             receipt: crate::TxReceiptOutput {
                 tx_hash: outer.to_string(),
                 status: true,
@@ -330,17 +330,12 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
             },
             executor: None,
         },
-        &hold,
-        client,
-    )
-    .await;
-    assert!(matches!(
-        outcome,
-        crate::SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
-            executor: Some(crate::vault::ExecutorPayloadState::Pending),
-            ..
-        }
-    ));
+    );
+    let outcome = sponsored_outcome_with_executor_state(canonical.clone(), &hold, client).await;
+    assert_eq!(
+        outcome.receipt().and_then(|receipt| receipt.executor),
+        Some(crate::vault::ExecutorPayloadState::Pending)
+    );
     assert_eq!(outcome.execution_status(), None);
     drop(hold);
 
@@ -362,14 +357,16 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
         prepared.context().delegate,
         U256::ONE,
     );
-    let restarted = ExecutorOwner::new(
-        1,
-        db.clone(),
-        view.clone(),
-        chain(&rpc),
-        HttpContext::direct_for_tests(),
-    )
-    .unwrap();
+    let restarted = Arc::new(
+        ExecutorOwner::new(
+            1,
+            db.clone(),
+            view.clone(),
+            chain(&rpc),
+            HttpContext::direct_for_tests(),
+        )
+        .unwrap(),
+    );
     let again = restarted
         .prepare_sponsored_operation(
             operation,
@@ -402,6 +399,18 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
         Some(crate::vault::ExecutorPayloadState::Resolved)
     );
     assert_eq!(record().issued().len(), 2);
+    // Its receipt then reports execution.
+    let hold = SponsoredInputHold::Executor {
+        owner: Arc::clone(&restarted),
+        identity,
+    };
+    let outcome = sponsored_outcome_with_executor_state(canonical, &hold, client).await;
+    assert_eq!(
+        outcome.receipt().and_then(|receipt| receipt.executor),
+        Some(crate::vault::ExecutorPayloadState::Resolved)
+    );
+    assert_eq!(outcome.execution_status(), Some(true));
+    drop(hold);
     restarted.shutdown().await;
     drop(restarted);
     drop(store);

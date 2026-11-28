@@ -7,12 +7,12 @@ use super::{
     PublicBroadcasterSubmissionResult, ScrollHandle, SearchableVec, SelectItem, SelectState,
     SelfBroadcastGasFeeSelection, SharedString, SpendAuthorizationSummary,
     SpendAuthorizationSummaryRow, SponsoredAuthorizationLimit, SponsoredFundingEstimateState,
-    SponsoredIncentive, SponsoredSelfBroadcastSessionOutcome, TransactionGenerationStage, U256,
-    WalletIconSource, WalletRoot, WalletSession, Window, format_send_amount_input,
-    format_unshield_amount_input, native_top_up_primary_recipient_amount_for_fee_mode,
-    private_action_asset_select_row, self_broadcast_gas_payer_fetch_button,
-    self_broadcast_gas_payer_fields_match, self_broadcast_gas_payer_select_menu_row,
-    self_broadcast_gas_payer_select_trigger_row, short_address,
+    SponsoredIncentive, TransactionGenerationStage, U256, WalletIconSource, WalletRoot,
+    WalletSession, Window, format_send_amount_input, format_unshield_amount_input,
+    native_top_up_primary_recipient_amount_for_fee_mode, private_action_asset_select_row,
+    self_broadcast_gas_payer_fetch_button, self_broadcast_gas_payer_fields_match,
+    self_broadcast_gas_payer_select_menu_row, self_broadcast_gas_payer_select_trigger_row,
+    short_address,
 };
 
 #[cfg(test)]
@@ -166,6 +166,8 @@ pub(in crate::root) enum UnshieldResult {
     Sponsored(Box<DesktopSponsoredSelfBroadcastResult>),
 }
 
+// The self-broadcast flows differ: a plain one is submitted by any result, a sponsored one only
+// by a successful outer receipt, also while its executor payload is still pending.
 pub(in crate::root) fn send_form_submitted(form: &SendFormState) -> bool {
     matches!(
         form.result.as_ref(),
@@ -174,12 +176,8 @@ pub(in crate::root) fn send_form_submitted(form: &SendFormState) -> bool {
     ) || matches!(form.result.as_ref(), Some(SendResult::SelfBroadcast(_)))
         || matches!(
             form.result.as_ref(),
-        Some(SendResult::Sponsored(result))
-            if matches!(
-                result.outcome,
-                SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { ref receipt, .. }
-                    if receipt.status
-            )
+            Some(SendResult::Sponsored(result))
+                if result.outcome.receipt().is_some_and(|receipt| receipt.receipt.status)
         )
 }
 
@@ -191,12 +189,8 @@ pub(in crate::root) fn unshield_form_submitted(form: &UnshieldFormState) -> bool
     ) || matches!(form.result.as_ref(), Some(UnshieldResult::SelfBroadcast(_)))
         || matches!(
             form.result.as_ref(),
-        Some(UnshieldResult::Sponsored(result))
-            if matches!(
-                result.outcome,
-                SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt { ref receipt, .. }
-                    if receipt.status
-            )
+            Some(UnshieldResult::Sponsored(result))
+                if result.outcome.receipt().is_some_and(|receipt| receipt.receipt.status)
         )
 }
 

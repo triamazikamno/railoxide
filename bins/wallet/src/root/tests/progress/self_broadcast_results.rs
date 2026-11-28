@@ -175,10 +175,10 @@ fn private_self_broadcast_success_requires_successful_receipt() {
         ),
     ] {
         let mut result = test_self_broadcast_result(true);
-        result.tx = wallet_ops::SelfBroadcastTxOutcome::ExecutorReceipt {
-            receipt: result.tx.receipt().unwrap().clone(),
-            state,
-        };
+        result.tx = SelfBroadcastTxOutcome::Receipt(SelfBroadcastReceipt {
+            receipt: result.tx.receipt().unwrap().receipt.clone(),
+            executor: Some(state),
+        });
         progress.self_broadcast_result = Some(result);
         assert_eq!(
             gateway_self_broadcast_result(&progress).unwrap().0,
@@ -278,11 +278,9 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             .clone()
     };
     for success in [false, true] {
-        progress.sponsored_self_broadcast_outcome =
-            Some(SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
-                receipt: sponsored_receipt(success),
-                executor: None,
-            });
+        progress.sponsored_self_broadcast_outcome = Some(
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(sponsored_receipt(success)),
+        );
         assert_eq!(
             gateway_self_broadcast_result(&progress).unwrap().0,
             if success {
@@ -308,15 +306,15 @@ fn private_self_broadcast_success_requires_successful_receipt() {
             ResultKind::Confirmed,
         ),
     ] {
-        let outcome = SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
-            receipt: sponsored_receipt(true),
-            executor: Some(state),
-        };
+        let outcome =
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(SelfBroadcastReceipt {
+                executor: Some(state),
+                ..sponsored_receipt(true)
+            });
         finish_private_self_broadcast_progress_result(
             &mut progress,
             TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
-            true,
-            outcome.execution_status(),
+            outcome.receipt(),
         );
         progress.sponsored_self_broadcast_outcome = Some(outcome);
         assert_eq!(
@@ -339,6 +337,107 @@ fn private_self_broadcast_success_requires_successful_receipt() {
                 .all(|step| step.status == PublicActionStepStatus::Done)
         );
     }
+}
+
+/// The progress dialog and the browser list a receipt's rows in the same order for both flows;
+/// only the sponsored flow lists its transaction hash among them.
+#[test]
+fn self_broadcast_context_rows_list_the_receipt_in_order() {
+    use wallet_ops::vault::ExecutorPayloadState::Pending;
+    let key = UnshieldAssetKey::new(1, Address::from([0x11; 20]));
+    let rows = |progress: &PrivateBroadcasterProgressState| {
+        self_broadcast_progress_context_rows(progress)
+            .into_iter()
+            .map(|row| (row.label, row.value))
+            .collect::<Vec<_>>()
+    };
+    let owned = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let receipt = |executor| SelfBroadcastReceipt {
+        executor,
+        ..test_self_broadcast_result(true)
+            .tx
+            .receipt()
+            .unwrap()
+            .clone()
+    };
+
+    let mut progress = private_progress_state(PrivateSubmissionProgressFlow::SelfBroadcast, key);
+    progress.sponsored_funding = true;
+    for (executor, execution) in [(Some(Pending), Some("not confirmed")), (None, None)] {
+        progress.sponsored_self_broadcast_outcome = Some(
+            SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt(receipt(executor)),
+        );
+        let mut expected = vec![
+            ("Transaction signer", "Selected Public account"),
+            ("Recipient", "0zk"),
+            ("Receipt", "confirmed"),
+            ("Transaction hash", "0xabc"),
+            ("Block", "10"),
+        ];
+        expected.extend(execution.map(|execution| ("Execution", execution)));
+        assert_eq!(rows(&progress), owned(&expected));
+    }
+
+    // A plain receipt's rows follow the gas rows.
+    let mut progress = private_progress_state(PrivateSubmissionProgressFlow::SelfBroadcast, key);
+    for (tx, expected) in [
+        (
+            SelfBroadcastTxOutcome::Receipt(receipt(Some(Pending))),
+            vec![
+                ("Receipt", "confirmed"),
+                ("Block", "10"),
+                ("Execution", "not confirmed"),
+            ],
+        ),
+        (
+            SelfBroadcastTxOutcome::InclusionUnobserved {
+                tx_hash: "0xabc".to_owned(),
+            },
+            vec![("Receipt", "inclusion unknown")],
+        ),
+    ] {
+        let mut result = test_self_broadcast_result(true);
+        result.tx = tx;
+        progress.self_broadcast_result = Some(result);
+        let listed = rows(&progress);
+        let receipt_at = listed.len() - expected.len();
+        assert_eq!(listed[receipt_at - 1].0, "Estimated gas cost");
+        assert_eq!(listed[receipt_at..], owned(&expected));
+    }
+}
+
+/// Both flows' result notices take their tone from the receipt's execution, and only an
+/// unconfirmed execution adds its detail.
+#[test]
+fn self_broadcast_receipt_tone_follows_execution_status() {
+    use wallet_ops::vault::ExecutorPayloadState::Pending;
+    let receipt = |status, executor| SelfBroadcastReceipt {
+        executor,
+        ..test_self_broadcast_result(status)
+            .tx
+            .receipt()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        self_broadcast_receipt_tone(&receipt(true, None)),
+        (ui::theme::SUCCESS, None)
+    );
+    assert_eq!(
+        self_broadcast_receipt_tone(&receipt(false, Some(Pending))),
+        (ui::theme::DANGER, None)
+    );
+    assert_eq!(
+        self_broadcast_receipt_tone(&receipt(true, Some(Pending))),
+        (
+            ui::theme::WARNING,
+            Some(SELF_BROADCAST_EXECUTION_UNCONFIRMED_DETAIL)
+        )
+    );
 }
 
 #[test]

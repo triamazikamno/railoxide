@@ -617,18 +617,15 @@ impl WalletRoot {
                                     if result
                                         .tx
                                         .receipt()
-                                        .is_some_and(|receipt| receipt.status) =>
+                                        .is_some_and(|receipt| receipt.receipt.status) =>
                                 {
                                     visible_public_account
                                 }
                                 UnshieldResult::Sponsored(result)
-                                    if matches!(
-                                        result.outcome,
-                                        SponsoredSelfBroadcastSessionOutcome::CanonicalReceipt {
-                                            ref receipt,
-                                            ..
-                                        } if receipt.status
-                                    ) =>
+                                    if result
+                                        .outcome
+                                        .receipt()
+                                        .is_some_and(|receipt| receipt.receipt.status) =>
                                 {
                                     visible_public_account
                                 }
