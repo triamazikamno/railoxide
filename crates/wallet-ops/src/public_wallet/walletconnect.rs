@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use alloy::primitives::TxKind;
 use alloy::rpc::types::TransactionRequest;
 use eyre::{Result, WrapErr, eyre};
 
@@ -233,6 +234,26 @@ fn ensure_not_executor_own_domain(
     Ok(())
 }
 
+/// A stealth account's call to itself runs its `RelayAdapt7702` delegate's self-only helpers,
+/// which move whole balances without an amount the review could show. An empty call only
+/// reaches the delegate's no-op `receive()`.
+fn ensure_not_executor_self_call(
+    signer: &VaultedPublicSigner,
+    tx_req: &TransactionRequest,
+) -> Result<()> {
+    if !matches!(signer, VaultedPublicSigner::Executor(..)) {
+        return Ok(());
+    }
+    if tx_req.to == Some(TxKind::Call(signer.address()))
+        && tx_req.input.input().is_some_and(|input| !input.is_empty())
+    {
+        return Err(eyre!(
+            "refused a transaction that would let the dapp move all funds out of this Stealth account"
+        ));
+    }
+    Ok(())
+}
+
 pub async fn walletconnect_sign_typed_data_v4(
     request: WalletConnectTypedDataSignRequest,
     client: &OperationHttpClient,
@@ -310,6 +331,8 @@ pub async fn submit_walletconnect_send_transaction(
                 request.chain_id,
                 from_address,
             );
+            ensure_not_executor_self_call(&signer, &tx_req)
+                .wrap_err("WalletConnect eth_sendTransaction")?;
             let activity = walletconnect_activity(
                 &request.vault_store,
                 &request.view_session,

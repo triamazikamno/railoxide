@@ -1,7 +1,9 @@
 use super::*;
 use crate::public_wallet::{
-    WalletConnectPersonalSignRequest, WalletConnectTypedDataSignRequest, admitted_public_signer,
-    walletconnect_sign_personal_message, walletconnect_sign_typed_data_v4,
+    DappRpcReadClient, PublicActionGasFeeSelection, WalletConnectPersonalSignRequest,
+    WalletConnectSendTransactionRequest, WalletConnectTypedDataSignRequest, admitted_public_signer,
+    submit_walletconnect_send_transaction, walletconnect_sign_personal_message,
+    walletconnect_sign_typed_data_v4,
 };
 use crate::{DesktopPrivateSpendAuthorization, ExecutorOwner, HttpContext};
 use alloy::network::TransactionBuilder as _;
@@ -500,6 +502,79 @@ async fn executor_public_typed_data_refuses_the_accounts_own_delegate_domain() {
     assert!(format!("{error:#}").contains("move all funds"), "{error:#}");
     // Another contract's domain is an ordinary dapp request.
     assert!(sign(multicall(Address::repeat_byte(0x22))).await.is_ok());
+    owner.shutdown().await;
+    drop((owner, view, vault, db));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn executor_dapp_transaction_refuses_calls_into_the_accounts_own_delegate() {
+    let (root, db, vault) = desktop_store_with_vault();
+    let view = Arc::new(import_wallet_with_metadata(
+        &vault,
+        TEST_WALLET_ID,
+        "Wallet",
+    ));
+    let record = restore(&vault, &view, &db, 5);
+    let owner = Arc::new(
+        ExecutorOwner::new(
+            0,
+            db.clone(),
+            view.clone(),
+            chain(),
+            HttpContext::direct_for_tests(),
+        )
+        .unwrap(),
+    );
+    let account = owner
+        .register_public_account(record.operation(), &authorization())
+        .await
+        .unwrap();
+    let vault = Arc::new(vault);
+    let http = HttpContext::direct_for_tests();
+    let send = |to: Address, input: &'static [u8]| {
+        submit_walletconnect_send_transaction(
+            WalletConnectSendTransactionRequest {
+                executor_owner: Some(owner.clone()),
+                request_control: None,
+                // Preflight reads fail, so a request that passes the guard stops there.
+                rpc_reads: Some(DappRpcReadClient::new(|_, _| {
+                    Box::pin(async { Err(crate::RpcBrokerError::OriginRejected) })
+                })),
+                transaction_tracking: None,
+                chain_id: 1,
+                effective_chain: chain(),
+                view_session: view.clone(),
+                vault_store: vault.clone(),
+                authorization: Some(authorization()),
+                trezor_app_passphrase: None,
+                trezor_pin_matrix_provider: None,
+                public_account_uuid: account.public_account_uuid.clone(),
+                dapp_name: "Dapp".to_owned(),
+                tx_req: alloy::rpc::types::TransactionRequest::default()
+                    .with_to(to)
+                    .with_input(Bytes::from_static(input)),
+                decoded_transaction: None,
+                reviewed_transaction: None,
+                reviewed_fee: None,
+                gas_fee: PublicActionGasFeeSelection::Auto,
+                expiry_timestamp: None,
+                event_tx: None,
+            },
+            &http,
+            crate::OperationHttpClient::direct_for_tests(),
+        )
+    };
+    let error = send(account.address, &[0xde; 4]).await.unwrap_err();
+    assert!(format!("{error:#}").contains("move all funds"), "{error:#}");
+    // An empty self-send and a call elsewhere are ordinary requests.
+    for (to, input) in [
+        (account.address, &[][..]),
+        (Address::repeat_byte(0x22), &[0xde; 4][..]),
+    ] {
+        let error = send(to, input).await.unwrap_err();
+        assert!(format!("{error:#}").contains("preflight"), "{error:#}");
+    }
     owner.shutdown().await;
     drop((owner, view, vault, db));
     std::fs::remove_dir_all(root).unwrap();
