@@ -58,6 +58,7 @@ impl WalletRoot {
         self.sync_wallet_select(window, cx);
         self.send_forms.clear();
         self.unshield_forms.clear();
+        self.pool.forget_wallet_data();
         self.reset_public_wallet_state(window, cx);
         self.private_action_form = None;
         self.broadcaster_picker = None;

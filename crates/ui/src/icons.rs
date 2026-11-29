@@ -6,6 +6,7 @@ const CLOSE_ICON_PATH: &str = "ui/icons/close.svg";
 const SEARCH_ICON_PATH: &str = "ui/icons/search.svg";
 const WALLET_ICON_PATH: &str = "ui/icons/wallet.svg";
 const SHIELD_PLUS_ICON_PATH: &str = "ui/icons/shield-plus.svg";
+const SHIELD_MINUS_ICON_PATH: &str = "ui/icons/shield-minus.svg";
 const SHIELD_CHECK_ICON_PATH: &str = "ui/icons/shield-check.svg";
 const SHIELD_KEYHOLE_ICON_PATH: &str = "ui/icons/shield-keyhole.svg";
 const EYE_ICON_PATH: &str = "ui/icons/eye.svg";
@@ -58,6 +59,11 @@ pub const fn wallet_icon_path() -> &'static str {
 #[must_use]
 pub const fn shield_plus_icon_path() -> &'static str {
     SHIELD_PLUS_ICON_PATH
+}
+
+#[must_use]
+pub const fn shield_minus_icon_path() -> &'static str {
+    SHIELD_MINUS_ICON_PATH
 }
 
 #[must_use]

@@ -1,6 +1,12 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The sidebar's width collapsed to its icons.
+const COLLAPSED_SIDEBAR_WIDTH: gpui::Pixels = px(48.0);
+/// Narrower than this beside the sidebar, the tabs need the shortcut hint's room: with it, the
+/// last tab would be hidden behind it.
+const WALLET_TAB_HINT_MIN_WIDTH: gpui::Rems = gpui::rems(44.0);
+
 impl WalletRoot {
     pub(super) fn render_wallet_tabs(
         &self,
@@ -37,7 +43,9 @@ impl WalletRoot {
                 let icon = Icon::empty()
                     .path(tab.icon_path())
                     .with_size(px(18.0))
-                    .text_color(rgb(theme::TEXT));
+                    .text_color(rgb(theme::TEXT))
+                    // With the tab's own gap, 8px from the label, as in a Button.
+                    .mr_1();
                 let unread = tab == WalletTab::Activity
                     && self.active_wallet_tab != WalletTab::Activity
                     && self.wallet_activity.unread();
@@ -53,7 +61,6 @@ impl WalletRoot {
                                 .build(window, cx)
                         })
                     })
-                    .min_w(px(92.0))
                     .label(tab.label())
                     .map(|tab| {
                         if unread {
@@ -81,7 +88,27 @@ impl WalletRoot {
             }))
     }
 
+    /// The width beside the sidebar, where the wallet's tabs and content lie.
+    pub(in crate::root) fn wallet_workspace_width(&self, window: &Window) -> gpui::Pixels {
+        let viewport = window.viewport_size().width;
+        let collapsed = if viewport < SIDEBAR_AUTO_COLLAPSE_WIDTH {
+            !self.sidebar_narrow_expanded
+        } else {
+            self.sidebar_manually_collapsed
+        };
+        let sidebar = if collapsed {
+            COLLAPSED_SIDEBAR_WIDTH
+        } else {
+            crate::root::SIDEBAR_WIDTH
+        };
+        (viewport - sidebar).max(px(0.0))
+    }
+
     fn render_wallet_tab_hint(&self, window: &Window, cx: &App) -> Option<gpui::Div> {
+        let room = WALLET_TAB_HINT_MIN_WIDTH.to_pixels(window.rem_size());
+        if self.wallet_workspace_width(window) < room {
+            return None;
+        }
         let key = Kbd::binding_for_action_in(&NextWalletTab, &self.wallet_focus, window)?;
         Some(
             div()
@@ -119,6 +146,7 @@ impl WalletRoot {
                 .render_utxo_body(root, window)
                 .debug_selector(|| "wallet-utxos-body".to_owned())
                 .into_any_element(),
+            WalletTab::Pool => self.render_pool_body(root, window, cx),
         }
     }
 

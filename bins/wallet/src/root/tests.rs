@@ -39,6 +39,7 @@ mod gateway_private_view;
 mod helpers;
 mod key_export;
 mod logs;
+mod pool;
 mod private_assets;
 mod private_display;
 mod progress;

@@ -88,10 +88,17 @@ pub(super) enum WalletTab {
     Public,
     Activity,
     UTXOs,
+    Pool,
 }
 
 impl WalletTab {
-    pub(super) const ALL: [Self; 4] = [Self::Private, Self::Public, Self::Activity, Self::UTXOs];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Private,
+        Self::Public,
+        Self::Activity,
+        Self::UTXOs,
+        Self::Pool,
+    ];
 
     pub(super) const fn label(self) -> &'static str {
         match self {
@@ -99,6 +106,7 @@ impl WalletTab {
             Self::Public => "Public",
             Self::Activity => "Activity",
             Self::UTXOs => "UTXOs",
+            Self::Pool => "Pool",
         }
     }
 
@@ -108,6 +116,7 @@ impl WalletTab {
             Self::Public => icons::eye_icon_path(),
             Self::Activity => icons::activity_icon_path(),
             Self::UTXOs => crate::assets::LIST_ICON_PATH,
+            Self::Pool => crate::assets::CHART_COLUMN_ICON_PATH,
         }
     }
 
@@ -115,10 +124,10 @@ impl WalletTab {
         matches!(self, Self::UTXOs)
     }
 
-    /// Private and UTXOs show private notes, which only a chain with Railgun has. Public and
-    /// Activity work on every network.
+    /// Private, UTXOs and Pool show private notes and pool statistics, which only a chain with
+    /// Railgun has. Public and Activity work on every network.
     pub(super) const fn needs_railgun(self) -> bool {
-        matches!(self, Self::Private | Self::UTXOs)
+        matches!(self, Self::Private | Self::UTXOs | Self::Pool)
     }
 }
 

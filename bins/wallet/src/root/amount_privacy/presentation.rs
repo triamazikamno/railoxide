@@ -478,7 +478,7 @@ const fn relay_text(route: NetworkRoute) -> &'static str {
     }
 }
 
-const fn notice_text(notice: StatisticsNotice) -> &'static str {
+pub(in crate::root) const fn notice_text(notice: StatisticsNotice) -> &'static str {
     match notice {
         StatisticsNotice::NotConfigured => {
             "Amount statistics are not configured for this data source."
@@ -488,7 +488,7 @@ const fn notice_text(notice: StatisticsNotice) -> &'static str {
     }
 }
 
-const fn level_name(level: PrivacyLevel) -> &'static str {
+pub(in crate::root) const fn level_name(level: PrivacyLevel) -> &'static str {
     match level {
         PrivacyLevel::Bad => "Bad",
         PrivacyLevel::Caution => "Caution",

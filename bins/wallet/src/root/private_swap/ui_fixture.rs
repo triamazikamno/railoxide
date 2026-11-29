@@ -3,8 +3,8 @@
 //! cancelled preparation and delivery to a non-EVM network, at the Stealth accounts inspector, at the refund dialog of a blocked
 //! Shield, at a private Send's broadcaster progress and review, at a finished sponsored Send's
 //! progress, at the rows of the UTXO table,
-//! at the privacy hints of Shield and Unshield, and at a hardware wallet's Derive from private
-//! dialog and Ledger unlock warnings without a device: it opens
+//! at the privacy hints of Shield and Unshield, at the Pool tab, and at a hardware wallet's
+//! Derive from private dialog and Ledger unlock warnings without a device: it opens
 //! them on a scratch wallet without private
 //! funds and holds a chosen state on screen. It is compiled only with `debug_assertions`, and
 //! does nothing unless `RAILOXIDE_UI_FIXTURE` is set.
@@ -427,6 +427,38 @@
 //!   Switching the form to Add on top makes the common exit amounts browse-only, but here the
 //!   switch is such an edit: it drops the plan, and the list with it, so the fixture can't show
 //!   the browse-only list. Reopening the form restores Deduct and the estimate.
+//! - `pool:<state>` puts stand-in sources in place of the Pool tab's on the selected network,
+//!   for any wallet and whatever its sync state, and opens the tab with the state's controls
+//!   the first time a wallet session is open on a network with Railgun. Nothing is fetched or
+//!   stored. The snapshot covers block 21,412,880, mined 12 minutes before the stand-in was
+//!   built, and lists the network's USDC, or Ethereum's where it lists none, then its wrapped
+//!   native token. The forest holds trees 0 to 5: tree 3 ended short at 65,120 leaves, tree 5
+//!   is current at 41,233, and the others are full. USDC has 20,733 deposits, 1,204 of them of
+//!   500, 95 in the last 30 days, among the 2,260 of its size range. The wrapped native token
+//!   has 4,421 deposits in tree 2: 412 of 0.1, 170 in the size range from 1.16 to 2.31, 58 of
+//!   them of 2 and 24 of 1.5, and 4 dust deposits from a few wei to about 1e-10, 20 in all
+//!   trees, which the chart leaves out of its default view, so its position track shows there
+//!   is more to zoom out to. A tree's 30-day count of an amount is a thirteenth of its
+//!   all-time count, rounded up. The wallet's notes, all of the wrapped native token, are spent
+//!   deposits of 0.03, 0.1 and 1.37 in tree 2, which 11, 411 and no other deposits used, 1.47
+//!   received there in a private transfer, and a deposit of 0.5 in tree 5 made after the
+//!   covered block, so the tiles show balances of 1.47 and 0.49875. A deposit amount is the
+//!   amount typed, and its note has the shield fee taken. Every mode opens on the tab's default
+//!   token, the wrapped native token, although the snapshot lists USDC first. `default` shows
+//!   the tab's defaults with wallet data off, at the default minimum of 5. `wallet` turns wallet
+//!   data on in tree 2 and sets the minimum to 30 in place of the default; it marks 0.1 good,
+//!   0.03 caution and 1.37 bad, not the 0.5 deposit in tree 5. `zoomed` is that at a
+//!   minimum of 5, zoomed into 1.16 to 2.25, inside one size range. `exits` turns wallet data on
+//!   in Exits at the default minimum, zoomed into 1.2 to 1.6, where the 1.37 deposit's note of
+//!   1.366575 shades 1.298 to 1.435: the exits of 1.3, 1.35 and 1.4 lie inside it, and those of
+//!   1.25, 1.29 and 1.5 outside. `out-of-date` holds out-of-date statistics, so the tab shows
+//!   only its loading placeholders.
+//!   `syncing` is a wallet in its initial sync, with no forest or notes, so the tiles show no
+//!   fill and the switch is unavailable. `loading` has no snapshot yet while the wallet is in
+//!   its initial sync, so the tab shows only its loading placeholders. `no-repeat` lists no repeated
+//!   amount of either token, so the tab says no amount was used twice and the chart shows only
+//!   size ranges. The controls work as usual after that, and another network gets its own
+//!   stand-in. A swap form doesn't take these modes as active.
 //! - `hardware-derive` shows the Derive from private dialog, from Public's Add account, as a
 //!   hardware wallet's: its authorize state with Show addresses, its preview and the progress
 //!   of an add. Whatever wallet is selected, the dialog treats it as Ledger-derived and asks a
@@ -565,6 +597,7 @@ use crate::root::wallet_activity::{ActivityData, ActivityRowId, ActivityStandIn}
 
 mod activity_stand_in;
 mod amount_hints;
+mod pool_stand_in;
 mod swap_screens;
 mod wallet_screens;
 mod wallet_stand_ins;
@@ -648,6 +681,7 @@ enum Mode {
     Delivery(Delivery),
     SponsoredSigners,
     Hints(Hints),
+    Pool(Pool),
     HardwareDerive,
     #[cfg(feature = "hardware")]
     HardwareUnlockWarning(wallet_ops::hardware::HardwareAppVersion),
@@ -744,6 +778,27 @@ enum Hints {
     OutOfDate,
     /// A fresh snapshot and an exit that spends a deposit directly.
     DirectExit,
+    /// A fresh snapshot in which no amount of either token repeats.
+    NoRepeat,
+}
+
+/// The Pool tab state a `pool:` mode opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pool {
+    /// The tab's defaults, on the wrapped native token, with wallet data off.
+    Default,
+    /// Wallet data on for the wrapped native token in tree 2, at a minimum of 30.
+    Wallet,
+    /// `Wallet` at a minimum of 5, zoomed into one size range.
+    Zoomed,
+    /// Exits with wallet data on, zoomed around the deposit no other deposit is near.
+    Exits,
+    /// Out-of-date statistics.
+    OutOfDate,
+    /// Statistics, while the wallet is in its initial sync of the network.
+    Syncing,
+    /// No snapshot yet, while the wallet is in its initial sync of the network.
+    Loading,
     /// A fresh snapshot in which no amount of either token repeats.
     NoRepeat,
 }

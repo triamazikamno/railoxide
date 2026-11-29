@@ -141,12 +141,7 @@ pub(super) fn destination_availability(
 /// ready, so its quote isn't dropped for each catch-up.
 const fn network_sync(state: Option<&ChainUtxoState>) -> NetworkSync {
     match state {
-        Some(
-            ChainUtxoState::Ready { .. }
-            | ChainUtxoState::Syncing {
-                catching_up: true, ..
-            },
-        ) => NetworkSync::Ready,
+        Some(state) if state.synced_session().is_some() => NetworkSync::Ready,
         Some(ChainUtxoState::Error { .. }) => NetworkSync::Failed,
         Some(state) => NetworkSync::Loading(state.sync_percent()),
         None => NetworkSync::Loading(None),

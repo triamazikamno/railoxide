@@ -74,6 +74,29 @@ pub(super) struct OpenWalletSelector;
 #[action(no_json)]
 pub(super) struct OpenChainSelector;
 
+/// The Pool tab's amounts chart, while it has focus.
+pub(super) const POOL_CHART_KEY_CONTEXT: &str = "PoolChart";
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub(super) struct PoolChartZoomIn;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub(super) struct PoolChartZoomOut;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub(super) struct PoolChartPanLeft;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub(super) struct PoolChartPanRight;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(no_json)]
+pub(super) struct PoolChartReset;
+
 #[cfg(feature = "hardware")]
 pub(super) const TREZOR_PASSPHRASE_MODE_KEY_CONTEXT: &str = "TrezorPassphraseMode";
 
@@ -261,6 +284,19 @@ fn wallet_command_key_bindings(app: &App) -> [KeyBinding; 8] {
     ]
 }
 
+/// `+` is shift-= on many layouts, so `=` zooms in too.
+fn pool_chart_key_bindings() -> [KeyBinding; 6] {
+    let context = Some(POOL_CHART_KEY_CONTEXT);
+    [
+        KeyBinding::new("+", PoolChartZoomIn, context),
+        KeyBinding::new("=", PoolChartZoomIn, context),
+        KeyBinding::new("-", PoolChartZoomOut, context),
+        KeyBinding::new("left", PoolChartPanLeft, context),
+        KeyBinding::new("right", PoolChartPanRight, context),
+        KeyBinding::new("0", PoolChartReset, context),
+    ]
+}
+
 fn logs_key_bindings(app: &App) -> [KeyBinding; 9] {
     [
         KeyBinding::new("up", SelectPreviousLine, Some(LOGS_PANE_KEY_CONTEXT)),
@@ -302,6 +338,7 @@ pub(crate) fn install_wallet_action_bindings(app: &mut App) {
             .into_iter()
             .chain(public_account_key_bindings(app))
             .chain(wallet_command_key_bindings(app))
+            .chain(pool_chart_key_bindings())
             .chain(logs_key_bindings(app)),
     );
     app.on_action(|_: &OpenSettings, cx| {

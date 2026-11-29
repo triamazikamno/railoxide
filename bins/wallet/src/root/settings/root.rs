@@ -37,7 +37,7 @@ impl WalletRoot {
             .is_some_and(|chain_id| self.effective_chain_configs.railgun(chain_id).is_ok())
     }
 
-    /// Why the Private and UTXOs tabs are unavailable on the selected network.
+    /// Why the Private, UTXOs and Pool tabs are unavailable on the selected network.
     pub(in crate::root) const fn railgun_unavailable_reason(&self) -> &'static str {
         match self.selected_network {
             crate::root::SelectedNetwork::Evm(_) => {
@@ -420,6 +420,7 @@ impl WalletRoot {
                 && let Some(chain) = self.effective_chain_configs.enabled_chains().next()
             {
                 self.last_evm_chain = chain.chain_id;
+                self.pool.forget_zoom();
                 if self.selected_network != crate::root::SelectedNetwork::Tron {
                     self.selected_network = crate::root::SelectedNetwork::Evm(chain.chain_id);
                 }

@@ -38,6 +38,9 @@ impl WalletRoot {
             self.mark_wallet_activity_seen(cx);
             self.wallet_activity.request_list_focus();
         }
+        if tab == WalletTab::Pool {
+            self.pool.wallet_data = false;
+        }
         cx.notify();
     }
 

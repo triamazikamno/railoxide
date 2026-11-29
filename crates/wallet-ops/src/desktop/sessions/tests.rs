@@ -396,6 +396,32 @@ fn active_wallet_scope_rejects_stale_and_same_generation_replacement() {
 }
 
 #[test]
+fn forest_tree_leaf_counts_read_a_synced_forest_and_never_wait_for_a_writer() {
+    let mut forest = MerkleForest::new();
+    forest
+        .insert_updates(
+            [(0, 0), (0, 1), (1, 0)]
+                .into_iter()
+                .map(
+                    |(tree_number, tree_position)| merkletree::tree::MerkleTreeUpdate {
+                        tree_number,
+                        tree_position,
+                        hash: U256::from(tree_position + 1),
+                    },
+                ),
+        )
+        .unwrap();
+    let forest = AsyncRwLock::new(forest);
+
+    assert_eq!(
+        forest_tree_leaf_counts(&forest),
+        BTreeMap::from([(0, 2), (1, 1)])
+    );
+    let _writer = forest.try_write().unwrap();
+    assert!(forest_tree_leaf_counts(&forest).is_empty());
+}
+
+#[test]
 fn head_advance_state_uses_monotonic_observed_head() {
     let mut max_observed_head_block = 100;
     let mut advanced_at = Some(10);

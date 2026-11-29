@@ -68,6 +68,7 @@ mod markdown_sanitize;
 mod network;
 mod participant;
 mod platform_attention;
+mod pool;
 mod private_action;
 mod private_assets;
 mod private_broadcaster;
@@ -498,6 +499,8 @@ pub(crate) struct WalletRoot {
     private_swaps: Option<private_swap::PrivateSwapsPanel>,
     /// The Activity tab's journal data, rows and clear dialog for the selected wallet.
     wallet_activity: wallet_activity::WalletActivityState,
+    /// The Pool tab's controls, zoom and figures for the selected wallet.
+    pool: pool::PoolTab,
     public_balance_cache: PublicBalanceCache,
     /// Tron accounts and balances, and Tron's route.
     tron_public: TronPublicState,
@@ -828,6 +831,7 @@ impl WalletRoot {
             stealth_accounts: None,
             private_swaps: None,
             wallet_activity: widgets.wallet_activity,
+            pool: pool::new_tab(window, cx),
             public_balance_cache: PublicBalanceCache::default(),
             tron_public,
             public_transaction_tracker,

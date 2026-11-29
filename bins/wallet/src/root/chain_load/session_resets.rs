@@ -21,6 +21,7 @@ impl WalletRoot {
         self.blocked_shield_rescue_lookup_generation =
             self.blocked_shield_rescue_lookup_generation.wrapping_add(1);
         self.pending_ppoi_validation_toast = None;
+        self.pool.forget_wallet_data();
         // The next wallet opens on the same tab, unless its chain can't show it.
         if self.active_wallet_tab.needs_railgun() && !self.selected_chain_has_railgun() {
             self.active_wallet_tab = self.default_wallet_tab();

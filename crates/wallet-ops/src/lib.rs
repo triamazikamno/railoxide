@@ -30,6 +30,7 @@ use local_db::{
 use merkletree::tree::MerkleForest;
 pub use poi::SensitiveUrl;
 use poi::poi::{PoiRpcClient, default_active_poi_list_keys};
+pub use railgun_wallet::WalletUtxo;
 use railgun_wallet::artifacts::ArtifactSource;
 use railgun_wallet::prover::build_prover_cache_with_progress;
 pub use railgun_wallet::prover::{
@@ -54,7 +55,7 @@ use railgun_wallet::tx::{
 };
 use railgun_wallet::{
     Note, PoiStatus, ProverService, TransactionBuilder, Utxo, UtxoCommitmentKind, UtxoPoiMetadata,
-    UtxoSource, WalletUtxo, WasmModuleCacheKey,
+    UtxoSource, WasmModuleCacheKey,
 };
 use rand::seq::IndexedRandom;
 use reqwest::Url;
@@ -134,12 +135,18 @@ pub use activity::{
     SwapRowRecipient, entry_status, has_unread_received, is_in_flight, owned_hashes, received_rows,
     resolve_counterparty, swap_rows,
 };
+#[cfg(debug_assertions)]
+pub use amount_privacy::wallet_note_for_ui_fixture;
 pub use amount_privacy::{
-    CommonAmount, NetworkRoute, OwnDeposit, PlannedUnshieldLines, PoolShare, PrivacyFactor,
-    PrivacyFactorKind, PrivacyLevel, ResolvedPlannedInput, ResolvedPlannedUnshield, SendHintInput,
-    ShieldHintInput, ShieldHints, ShieldLines, StatisticsNotice, TreeDeposits, UnshieldHintInput,
-    UnshieldHints, UnshieldLines, UnshieldSender, evaluate_send_hints, evaluate_shield_hints,
-    evaluate_unshield_hints, own_shield_deposits, recipient_deposited, resolve_planned_unshields,
+    CommonAmount, NetworkRoute, OwnDeposit, POOL_DEFAULT_MIN_COUNT, POOL_MIN_COUNT_FLOOR,
+    PlannedUnshieldLines, PoolBlock, PoolCloseDeposit, PoolLine, PoolMark, PoolMode, PoolNotice,
+    PoolOwnAmount, PoolShade, PoolShare, PoolSizeRange, PoolSummary, PoolToken, PoolTokenView,
+    PoolTreeTile, PoolView, PoolViewInput, PrivacyFactor, PrivacyFactorKind, PrivacyLevel,
+    ResolvedPlannedInput, ResolvedPlannedUnshield, SendHintInput, ShieldHintInput, ShieldHints,
+    ShieldLines, StatisticsNotice, TreeDeposits, UnshieldHintInput, UnshieldHints, UnshieldLines,
+    UnshieldSender, evaluate_pool_view, evaluate_send_hints, evaluate_shield_hints,
+    evaluate_unshield_hints, own_shield_deposits, pool_deposit_edge_amount,
+    pool_deposit_transactions, recipient_deposited, resolve_planned_unshields, shield_note_value,
 };
 pub use amounts::{
     is_wrapped_native_token, parse_railgun_recipient, parse_send_amount, parse_unshield_amount,

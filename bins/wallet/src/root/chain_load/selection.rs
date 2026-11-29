@@ -144,6 +144,7 @@ impl WalletRoot {
         window.close_all_dialogs(cx);
         self.selected_network = SelectedNetwork::Evm(chain_id);
         self.last_evm_chain = chain_id;
+        self.pool.forget_zoom();
         self.activate_chain_background(chain_id);
         if let Some(warmup) = &self.rpc_identity_warmup {
             warmup.prioritize_chain(chain_id);
@@ -197,6 +198,7 @@ impl WalletRoot {
         }
         window.close_all_dialogs(cx);
         self.selected_network = SelectedNetwork::Tron;
+        self.pool.forget_zoom();
         self.activate_tron();
         self.reset_public_asset_focus();
         self.reconcile_public_account_selection();

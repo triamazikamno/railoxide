@@ -43,11 +43,11 @@ mod common_amounts;
 mod presentation;
 
 use common_amounts::{CommonAmountsTrigger, render_common_amounts};
-pub(in crate::root) use presentation::AmountPrivacyPresentation;
 use presentation::{
     AMOUNT_CROWD_KEY, PrivacyFactorLine, TREES_INFO_LABEL, TREES_INFO_TEXT, TREES_INFO_TITLE,
     send_presentation, shield_presentation, unshield_presentation,
 };
+pub(in crate::root) use presentation::{AmountPrivacyPresentation, level_name, notice_text};
 
 /// Called with an amount to type, before the shield fee, when a choosable common amount is picked.
 pub(in crate::root) type UseAmount = Rc<dyn Fn(U256, &mut Window, &mut App)>;
@@ -230,7 +230,7 @@ fn render_privacy_factor(
         .child(
             first_line_box()
                 .mr_1()
-                .child(Icon::new(icon).small().text_color(color)),
+                .child(icon.small().text_color(color)),
         )
         .child(
             // Not growing, so the info button follows the text.
@@ -253,12 +253,13 @@ fn render_privacy_factor(
 }
 
 /// The level's icon and its theme colour.
-fn level_style(level: PrivacyLevel, cx: &App) -> (IconName, Hsla) {
+pub(in crate::root) fn level_style(level: PrivacyLevel, cx: &App) -> (Icon, Hsla) {
     let theme = cx.theme();
     match level {
-        PrivacyLevel::Bad => (IconName::CircleX, theme.danger),
-        PrivacyLevel::Caution => (IconName::TriangleAlert, theme.warning),
-        PrivacyLevel::Good => (IconName::CircleCheck, theme.success),
+        // Not a circled ×, which reads as a remove button.
+        PrivacyLevel::Bad => (Icon::new(RailgunActionIcon::OctagonAlert), theme.danger),
+        PrivacyLevel::Caution => (Icon::new(IconName::TriangleAlert), theme.warning),
+        PrivacyLevel::Good => (Icon::new(IconName::CircleCheck), theme.success),
     }
 }
 
@@ -516,7 +517,7 @@ impl WalletRoot {
     }
 
     /// The chain's amount statistics, read from its session's memory.
-    fn amount_statistics(&self, chain_id: u64) -> AmountStatisticsStatus {
+    pub(in crate::root) fn amount_statistics(&self, chain_id: u64) -> AmountStatisticsStatus {
         #[cfg(debug_assertions)]
         if let Some(status) = super::private_swap::ui_fixture_amount_statistics(
             chain_id,

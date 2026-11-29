@@ -10,6 +10,8 @@
 - `fingerprint.svg`: Lucide `fingerprint`, unchanged from [Lucide 0.468.0](https://github.com/lucide-icons/lucide/blob/0.468.0/icons/fingerprint.svg), ISC License.
 - `hat-glasses.svg`: Lucide `hat-glasses`, ISC License, https://lucide.dev/icons/hat-glasses
 - `chart-no-axes-column.svg`: Lucide `chart-no-axes-column`, unchanged from Lucide 1.43.0 as vendored by `gpui-kit-assets` 0.9.0, ISC License, https://lucide.dev/icons/chart-no-axes-column
+- `chart-column.svg`: Lucide `chart-column`, unchanged from Lucide 1.43.0 as vendored by `gpui-kit-assets` 0.9.0, ISC License, https://lucide.dev/icons/chart-column
+- `octagon-alert.svg`: Lucide `octagon-alert`, unchanged from Lucide 1.43.0 as vendored by `gpui-kit-assets` 0.9.0, ISC License, https://lucide.dev/icons/octagon-alert
 - `list-sort-descending.svg`: Lucide `list-sort-descending`, ISC License, https://lucide.dev/icons/list-sort-descending
 - `wrench.svg`: Lucide `wrench`, ISC License, https://lucide.dev/icons/wrench
 - `refresh-cw-off.svg`: Lucide `refresh-cw-off`, unchanged from Lucide 1.43.0 as vendored by `gpui-kit-assets` 0.7.3, ISC License, https://lucide.dev/icons/refresh-cw-off
@@ -33,6 +35,7 @@
 - `ledger-logo-short-white.svg`: Ledger official short white logo from Ledger site header, https://shop.ledger.com/ledger-logo-short-white.svg. Press kit: https://www.ledger.com/press. Used only to identify Ledger hardware wallet support; do not recolor, rotate, deform, or add shadows.
 - `browser-extensions.svg`: Brave Leo `browser-extensions`, MPL-2.0, https://github.com/brave/leo/blob/39ccad32354b98a3ccbec43760b1c2b320dbe0d3/icons/browser-extensions.svg. License: https://github.com/brave/leo/blob/39ccad32354b98a3ccbec43760b1c2b320dbe0d3/LICENSE.md, vendored as [brave-leo-LICENSE.md](brave-leo-LICENSE.md).
 - `shield.svg`: Lucide `shield`, ISC License, https://lucide.dev/icons/shield
+- `shield-minus.svg`: Lucide `shield-minus`, unchanged from Lucide 1.43.0 as vendored by `gpui-kit-assets` 0.9.0, ISC License, https://lucide.dev/icons/shield-minus
 - `arrow-big-right-dash.svg`: Lucide `arrow-big-right-dash`, ISC License, https://lucide.dev/icons/arrow-big-right-dash. Existing RailOxide stroke-color adaptation.
 - `book-user.svg`: Lucide `book-user`, ISC License, https://lucide.dev/icons/book-user
 - `qr-code.svg`: Lucide `qr-code`, ISC License, https://lucide.dev/icons/qr-code

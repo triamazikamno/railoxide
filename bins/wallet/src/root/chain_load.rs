@@ -286,6 +286,20 @@ impl ChainUtxoState {
         }
     }
 
+    /// The session once the wallet has synced the chain: ready, or taking in newer blocks after
+    /// it was.
+    pub(super) const fn synced_session(&self) -> Option<&Arc<wallet_ops::WalletSession>> {
+        match self {
+            Self::Ready { session, .. }
+            | Self::Syncing {
+                session,
+                catching_up: true,
+                ..
+            } => Some(session),
+            Self::Idle | Self::Loading { .. } | Self::Syncing { .. } | Self::Error { .. } => None,
+        }
+    }
+
     pub(super) const fn sync_tip(&self) -> Option<WalletSyncTip> {
         match self {
             Self::Syncing { sync_tip, .. } | Self::Ready { sync_tip, .. } => Some(*sync_tip),

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use alloy::primitives::{Address, U256};
 use railgun_wallet::tx::{PlannedUnshield, SelectedInputIdentity};
 use railgun_wallet::{Utxo, UtxoCommitmentKind, WalletUtxo};
-use sync_service::{AmountStatisticsStatus, TokenAmountStatistics, amount_value_bucket};
+use sync_service::{
+    AmountStatisticsSnapshot, AmountStatisticsStatus, TokenAmountStatistics, amount_value_bucket,
+};
 
 use crate::vault::{
     ActivityAttemptOutcome, ActivityEntry, ActivityKind, ActivityNetwork, ActivityOwner,
@@ -16,6 +18,12 @@ use crate::vault::{
 use crate::{FEE_BASIS_POINTS_DENOMINATOR, railgun_protocol_fee_amount};
 use common_amounts::{common_amounts_around, common_exit_amounts, shield_candidates};
 use own_deposits::close_to_own_deposit;
+pub use pool::{
+    POOL_DEFAULT_MIN_COUNT, POOL_MIN_COUNT_FLOOR, PoolBlock, PoolCloseDeposit, PoolLine, PoolMark,
+    PoolMode, PoolNotice, PoolOwnAmount, PoolShade, PoolSizeRange, PoolSummary, PoolToken,
+    PoolTokenView, PoolTreeTile, PoolView, PoolViewInput, evaluate_pool_view,
+    pool_deposit_edge_amount, pool_deposit_transactions,
+};
 
 /// A crowd factor is good from this count up.
 const CROWD_GOOD_MIN: u64 = 30;
@@ -409,6 +417,45 @@ pub fn own_shield_deposits(notes: &[WalletUtxo], token: Address) -> Vec<OwnDepos
         .collect()
 }
 
+/// An unspent note of `value` of `token` in `tree`, received in `block_number` from a shield or,
+/// without `shield`, a private transaction. It exists only for the desktop's debug UI fixture,
+/// whose Pool tab shows stand-in notes that no wallet holds. Its transaction hash is made up from
+/// the note's tree, value and block, so stand-in notes have distinct ones.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn wallet_note_for_ui_fixture(
+    token: Address,
+    tree: u32,
+    value: U256,
+    block_number: u64,
+    shield: bool,
+) -> WalletUtxo {
+    let note = railgun_wallet::Note {
+        token_hash: U256::from_be_slice(token.as_slice()),
+        value,
+        random: [0; 16],
+        npk: U256::ZERO,
+    };
+    let source = railgun_wallet::UtxoSource {
+        tx_hash: alloy::primitives::keccak256(
+            [
+                &tree.to_be_bytes()[..],
+                &value.to_be_bytes::<32>(),
+                &block_number.to_be_bytes(),
+            ]
+            .concat(),
+        ),
+        block_number,
+        block_timestamp: 0,
+    };
+    let kind = if shield {
+        UtxoCommitmentKind::Shield
+    } else {
+        UtxoCommitmentKind::Transact
+    };
+    WalletUtxo::new(Utxo::new(note, tree, 0, source, kind))
+}
+
 /// Whether `recipient` is the address of one of `accounts` that owns a Shield entry on
 /// `chain_id` whose shielding transaction was included and succeeded. Reads stored activity
 /// only.
@@ -448,8 +495,15 @@ fn token_statistics(
     status: &AmountStatisticsStatus,
     token: Address,
 ) -> Result<Option<&TokenAmountStatistics>, StatisticsNotice> {
+    available_snapshot(status).map(|snapshot| snapshot.token(token))
+}
+
+/// `Err` when statistics are unavailable for the chain.
+fn available_snapshot(
+    status: &AmountStatisticsStatus,
+) -> Result<&AmountStatisticsSnapshot, StatisticsNotice> {
     match status {
-        AmountStatisticsStatus::Available(snapshot) => Ok(snapshot.token(token)),
+        AmountStatisticsStatus::Available(snapshot) => Ok(snapshot.as_ref()),
         AmountStatisticsStatus::NotConfigured => Err(StatisticsNotice::NotConfigured),
         AmountStatisticsStatus::NotYetAvailable => Err(StatisticsNotice::NotYetAvailable),
         AmountStatisticsStatus::OutOfDate => Err(StatisticsNotice::OutOfDate),
@@ -754,7 +808,9 @@ fn saturating_sum(counts: impl Iterator<Item = u64>) -> u64 {
     counts.fold(0, u64::saturating_add)
 }
 
-fn shield_note_value(amount: U256, fee_bps: U256) -> U256 {
+/// The value of the note that shielding `amount` creates, after the shield fee.
+#[must_use]
+pub fn shield_note_value(amount: U256, fee_bps: U256) -> U256 {
     amount.saturating_sub(railgun_protocol_fee_amount(amount, fee_bps))
 }
 
@@ -769,6 +825,18 @@ fn amount_for_note_value(value: U256, fee_bps: U256, balance: U256) -> Option<U2
     (!amount.is_zero() && shield_note_value(amount, fee_bps) == value).then_some(amount)
 }
 
+/// The smallest amount to type that shields to a note of at least `value`: the low end,
+/// `(value - 1) * D / (D - fee) + 1`, of the range `amount_for_note_value` takes the top of.
+fn smallest_amount_for_note_value(value: U256, fee_bps: U256) -> Option<U256> {
+    let kept = FEE_BASIS_POINTS_DENOMINATOR
+        .checked_sub(fee_bps)
+        .filter(|kept| !kept.is_zero())?;
+    let Some(below) = value.checked_sub(U256::ONE) else {
+        return Some(U256::ZERO);
+    };
+    (below.checked_mul(FEE_BASIS_POINTS_DENOMINATOR)? / kept).checked_add(U256::ONE)
+}
+
 fn share_ppm(part: U256, whole: U256) -> u64 {
     part.checked_mul(U256::from(PARTS_PER_MILLION))
         .map_or(u64::MAX, |scaled| (scaled / whole).saturating_to())
@@ -776,6 +844,7 @@ fn share_ppm(part: U256, whole: U256) -> u64 {
 
 mod common_amounts;
 mod own_deposits;
+mod pool;
 
 #[cfg(test)]
 mod tests;

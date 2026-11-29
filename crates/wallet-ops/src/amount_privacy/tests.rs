@@ -16,13 +16,13 @@ use crate::vault::{
     ActivityAttempt, ActivityMatch, PublicAccountScope, PublicAccountSource, PublicAccountStatus,
 };
 
-const USDC: Address = address!("0x1111111111111111111111111111111111111111");
-const WETH: Address = address!("0x2222222222222222222222222222222222222222");
+pub(super) const USDC: Address = address!("0x1111111111111111111111111111111111111111");
+pub(super) const WETH: Address = address!("0x2222222222222222222222222222222222222222");
 const RECIPIENT: Address = address!("0x3333333333333333333333333333333333333333");
-const NOW: u64 = 1_800_000_000;
+pub(super) const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 24 * 60 * 60;
 
-fn stats(token: Address) -> TokenAmountStatistics {
+pub(super) fn stats(token: Address) -> TokenAmountStatistics {
     TokenAmountStatistics {
         token,
         pool_balance: U256::ZERO,
@@ -74,7 +74,7 @@ fn exits(value: u64, last_30d: u64) -> RepeatedUnshieldAmount {
     }
 }
 
-fn buckets(tree: u32, counts: &[(u16, u64)]) -> TreeShieldValueBuckets {
+pub(super) fn buckets(tree: u32, counts: &[(u16, u64)]) -> TreeShieldValueBuckets {
     TreeShieldValueBuckets {
         tree,
         buckets: counts

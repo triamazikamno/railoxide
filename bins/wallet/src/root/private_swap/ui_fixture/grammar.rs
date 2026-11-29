@@ -43,6 +43,7 @@ fn parse_family(family: &str, state: &str) -> Option<Mode> {
         "sponsored-progress" => sponsored_progress_state(state).map(Mode::SponsoredProgress),
         "delivery" => delivery_state(state).map(Mode::Delivery),
         "hints" => hints_state(state).map(Mode::Hints),
+        "pool" => pool_state(state).map(Mode::Pool),
         "rotation" => rotation_waku_failed(state).map(|waku_failed| Mode::Rotation { waku_failed }),
         "speed-up" => speed_up_state(state).map(Mode::SpeedUp),
         "split" => split_stage(state).map(Mode::Split),
@@ -131,6 +132,20 @@ fn hints_state(state: &str) -> Option<Hints> {
         "out-of-date" => Hints::OutOfDate,
         "direct-exit" => Hints::DirectExit,
         "no-repeat" => Hints::NoRepeat,
+        _ => return None,
+    })
+}
+
+fn pool_state(state: &str) -> Option<Pool> {
+    Some(match state {
+        "default" => Pool::Default,
+        "wallet" => Pool::Wallet,
+        "zoomed" => Pool::Zoomed,
+        "exits" => Pool::Exits,
+        "out-of-date" => Pool::OutOfDate,
+        "syncing" => Pool::Syncing,
+        "loading" => Pool::Loading,
+        "no-repeat" => Pool::NoRepeat,
         _ => return None,
     })
 }

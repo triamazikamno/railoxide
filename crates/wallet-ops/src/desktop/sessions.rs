@@ -242,6 +242,12 @@ impl WalletSession {
             })
     }
 
+    /// The wallet's held notes, spent or not; `None` while a reset is pending. Makes no request.
+    #[must_use]
+    pub fn held_notes(&self) -> Option<Arc<[crate::WalletUtxo]>> {
+        self.handle.utxos_snapshot()
+    }
+
     /// The highest commitment tree in the chain's Merkle forest, the one new deposits enter
     /// once the forest is synced. `None` while the chain isn't running or its forest is being
     /// written. Makes no request.
@@ -257,6 +263,25 @@ impl WalletSession {
             .last_key_value()
             .map(|(tree, _)| *tree)
     }
+
+    /// Each commitment tree's leaf count in the chain's Merkle forest, by tree number. Empty
+    /// while the chain isn't running or its forest is being written. Makes no request.
+    #[must_use]
+    pub fn merkle_forest_tree_leaf_counts(&self) -> BTreeMap<u32, u64> {
+        // `chain_handle` only reads a std mutex, so it is ready when first polled.
+        futures_util::FutureExt::now_or_never(self.sync_manager.chain_handle(&self.chain_key))
+            .flatten()
+            .map_or_else(BTreeMap::new, |chain| {
+                forest_tree_leaf_counts(&chain.forest)
+            })
+    }
+}
+
+/// `forest`'s leaf counts by tree, without waiting: none while it is being written.
+fn forest_tree_leaf_counts(forest: &AsyncRwLock<MerkleForest>) -> BTreeMap<u32, u64> {
+    forest
+        .try_read()
+        .map_or_else(|_| BTreeMap::new(), |forest| forest.tree_leaf_counts())
 }
 
 /// Settings decide first, so a chain without a statistics source never asks the sync manager.

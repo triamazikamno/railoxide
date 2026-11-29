@@ -54,6 +54,7 @@ impl Render for WalletRoot {
         // Debug UI fixture: a `walletconnect-request` mode stages its canned dapp request.
         #[cfg(debug_assertions)]
         self.stage_ui_fixture_walletconnect_request();
+        self.prepare_pool_tab(window, cx);
         self.open_next_walletconnect_request_dialog_if_idle(window, cx);
         let sidebar_is_narrow = window.viewport_size().width < SIDEBAR_AUTO_COLLAPSE_WIDTH;
         if !sidebar_is_narrow {

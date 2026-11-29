@@ -1,5 +1,5 @@
 use gpui::{
-    Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
@@ -29,6 +29,29 @@ pub(super) enum Activity {
 }
 
 impl WalletRoot {
+    /// The sidebar's Wallets item. Coming from another activity enters the visible tab, which
+    /// turns Pool's wallet data off.
+    pub(super) fn open_wallets_activity(&mut self, cx: &mut Context<'_, Self>) {
+        if self.active_activity != Activity::Wallet && self.active_wallet_tab == WalletTab::Pool {
+            self.pool.wallet_data = false;
+        }
+        self.clear_settings_transient_status(cx);
+        self.invalidate_governance_context();
+        self.active_activity = Activity::Wallet;
+        if self.active_wallet_tab == WalletTab::Public {
+            self.focus_public_account_search_on_render = true;
+        }
+        if self.active_wallet_tab == WalletTab::Activity {
+            self.mark_wallet_activity_seen(cx);
+        }
+        self.focus_utxo_table_on_render = should_focus_utxo_table(
+            self.active_activity,
+            self.active_wallet_tab,
+            self.chain_states.get(&self.last_evm_chain),
+        );
+        cx.notify();
+    }
+
     pub(super) fn render_sidebar(
         &self,
         root: Entity<Self>,
@@ -75,23 +98,7 @@ impl WalletRoot {
                                 })
                             })
                             .on_click(move |_event, _window, cx| {
-                                wallet_root.update(cx, |root, cx| {
-                                    root.clear_settings_transient_status(cx);
-                                    root.invalidate_governance_context();
-                                    root.active_activity = Activity::Wallet;
-                                    if root.active_wallet_tab == WalletTab::Public {
-                                        root.focus_public_account_search_on_render = true;
-                                    }
-                                    if root.active_wallet_tab == WalletTab::Activity {
-                                        root.mark_wallet_activity_seen(cx);
-                                    }
-                                    root.focus_utxo_table_on_render = should_focus_utxo_table(
-                                        root.active_activity,
-                                        root.active_wallet_tab,
-                                        root.chain_states.get(&root.last_evm_chain),
-                                    );
-                                    cx.notify();
-                                });
+                                wallet_root.update(cx, Self::open_wallets_activity);
                             }),
                     )
                     .child(
