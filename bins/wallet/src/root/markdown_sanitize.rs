@@ -3,7 +3,10 @@
 //! exceed the caller's output limit.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use gpui::{ElementId, ImageCacheError, ImageSource, SharedString, SharedUri};
+use gpui_component::text::TextView;
 use markdown::{ParseOptions, mdast::Node, to_mdast};
 
 pub(super) const MAX_MARKDOWN_DEPTH: usize = 128;
@@ -497,6 +500,24 @@ fn sanitize_pass(source: &str, nodes: &[Node], max_len: usize) -> Result<String,
         None if budget.exceeded => Err(SanitizeFailure::TooLarge),
         None => Err(SanitizeFailure::Unsupported),
     }
+}
+
+/// A selectable view of inert Markdown `source`, such as `sanitize_render_source` output. The
+/// sanitizer turns images and links into text, so any the renderer still finds got past it
+/// through a parser difference: images fail to load without being decoded, and links do not
+/// open the browser outside Tor.
+pub(super) fn sanitized_markdown_view(
+    id: impl Into<ElementId>,
+    source: impl Into<SharedString>,
+) -> TextView {
+    TextView::markdown(id, source)
+        .selectable(true)
+        .image_source(|_: &SharedUri| {
+            ImageSource::Custom(Arc::new(|_, _| {
+                Some(Err(ImageCacheError::Asset("image blocked".into())))
+            }))
+        })
+        .on_link_click(|_, _, _, _| {})
 }
 
 /// Sanitizes `source` into inert Markdown of at most `max_len` bytes.

@@ -16,7 +16,6 @@ use gpui_component::{
     collapsible::Collapsible,
     dialog::DialogFooter,
     spinner::Spinner,
-    text::TextView,
 };
 use ui::clipboard::clipboard_with_toast;
 use ui::controls::{
@@ -30,7 +29,7 @@ use wallet_ops::release_check::{
     GithubRelease, InstalledMarker, ReleaseCheckError, ReleaseTimeline, check_releases,
 };
 
-use super::markdown_sanitize::{max_backtick_run, sanitize_render_source};
+use super::markdown_sanitize::{max_backtick_run, sanitize_render_source, sanitized_markdown_view};
 use super::{WalletRoot, dialog_max_height, rgb_with_alpha, secondary_dialog_content_width};
 
 const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -592,13 +591,10 @@ fn render_release_notes(tag: &str, body: Option<&str>) -> AnyElement {
         let fence = "`".repeat(max_backtick_run(body).saturating_add(1).max(3));
         format!("{fence}\n{body}\n{fence}")
     });
-    TextView::markdown(
+    sanitized_markdown_view(
         SharedString::from(format!("wallet-update-check-notes-{tag}")),
         source,
     )
-    .selectable(true)
-    // A link that survives sanitizing must not open the browser outside Tor.
-    .on_link_click(|_, _, _, _| {})
     .into_any_element()
 }
 

@@ -55,6 +55,7 @@ use super::governance_action::{
 };
 use super::markdown_sanitize::{
     MarkdownParseError, SanitizeFailure, max_backtick_run, parse_markdown, sanitize_render_source,
+    sanitized_markdown_view,
 };
 use super::spend_authorization::spend_authorization_recipient_display;
 use super::tokens::{

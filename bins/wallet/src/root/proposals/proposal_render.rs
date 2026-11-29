@@ -261,13 +261,10 @@ pub(super) fn render_proposal_blocks(
     for (index, block) in blocks.iter().enumerate() {
         let block_path = format!("{path}-{index}");
         let element = match block {
-            ProposalBlock::Markdown(source) => TextView::markdown(
+            ProposalBlock::Markdown(source) => sanitized_markdown_view(
                 SharedString::from(format!("{description_id}-text-{block_path}")),
                 source.clone(),
             )
-            .selectable(true)
-            // A link that survives sanitizing must not open the browser outside Tor.
-            .on_link_click(|_, _, _, _| {})
             .into_any_element(),
             ProposalBlock::Table(table) => {
                 let scroll = table_scroll_handles
@@ -278,15 +275,13 @@ pub(super) fn render_proposal_blocks(
                     "{description_id}-table-{}-{}",
                     identity.contract_address, table.ordinal
                 );
-                let text = TextView::markdown(
+                let text = sanitized_markdown_view(
                     SharedString::from(format!("{table_id}-text")),
                     table.render_source.clone(),
                 )
                 .w(px(f32::from(table.render_width_px)))
                 .min_w_full()
-                .flex_none()
-                .selectable(true)
-                .on_link_click(|_, _, _, _| {});
+                .flex_none();
                 let mut table_scroller = div()
                     .id(SharedString::from(format!("{table_id}-scroll")))
                     .w_full()
