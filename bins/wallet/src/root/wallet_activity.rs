@@ -1243,6 +1243,8 @@ impl ListDelegate for ActivityListDelegate {
 }
 
 fn local_day(time: u64) -> NaiveDate {
+    // A chain source can store any u64; SystemTime and chrono panic far past year 9999.
+    let time = time.min(253_402_300_799); // 9999-12-31T23:59:59Z
     chrono::DateTime::<chrono::Local>::from(UNIX_EPOCH + Duration::from_secs(time)).date_naive()
 }
 

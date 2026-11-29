@@ -245,6 +245,33 @@ fn activity_tab_shows_unread_received_funds_until_opened(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn activity_lists_a_note_whose_stored_block_time_is_out_of_range(cx: &mut TestAppContext) {
+    // A chain source stored this value with the note; grouping rows by day once panicked on it.
+    let note = UtxoOutput {
+        source_block_timestamp: u64::MAX,
+        ..received_note()
+    };
+    let received = ActivityRowId::Received(note.source_tx_hash.parse().unwrap());
+    let stand_in = ActivityStandIn {
+        data: ActivityData::default(),
+        utxos: vec![note],
+        running: BTreeSet::default(),
+        selected: None,
+        chain_id: 1,
+    };
+    let path = temp_wallet_db_root("activity-out-of-range-time");
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = activity_root(&path, &runtime, stand_in, cx);
+    root.update(cx, |root, cx| {
+        root.select_wallet_tab(WalletTab::Activity, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(row_ids(&root, cx), vec![received]);
+    close(root, cx, &path);
+}
+
+#[gpui::test]
 fn activity_pane_shows_the_selected_row_while_the_search_keeps_it(cx: &mut TestAppContext) {
     let chain = ActivityNetwork::Evm(1);
     let send = entry(chain, ActivityKind::PrivateSend, 1_700_000_005);
