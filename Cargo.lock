@@ -16402,6 +16402,7 @@ dependencies = [
  "hidapi-rusb",
  "hkdf 0.13.0",
  "hmac 0.13.0",
+ "http",
  "httparse",
  "libc",
  "liblzma-sys",

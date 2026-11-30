@@ -47,11 +47,15 @@ impl NetworkSettings {
         match (self.mode, self.proxy_url.as_deref()) {
             // Shown under the proxy field in setup and Settings, so worded for users.
             (NetworkModeSetting::Proxy, Some(proxy)) => match Url::parse(proxy) {
-                Ok(url) if SUPPORTED_PROXY_SCHEMES.contains(&url.scheme()) => {}
-                Ok(_) => errors.push(
+                Ok(url) if !SUPPORTED_PROXY_SCHEMES.contains(&url.scheme()) => errors.push(
                     "Proxy addresses must start with socks5h://, socks5://, http:// or https://."
                         .to_string(),
                 ),
+                Ok(url) if !crate::http::proxy_url_is_usable(&url) => errors.push(
+                    "This proxy address can't be used. Enter an IP address or a plain ASCII host name, with international names in punycode (xn--…)."
+                        .to_string(),
+                ),
+                Ok(_) => {}
                 Err(_) => errors.push(
                     "This isn't a valid proxy address. Example: socks5h://127.0.0.1:9050"
                         .to_string(),

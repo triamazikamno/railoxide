@@ -22,6 +22,26 @@ fn validation_rejects_ambiguous_proxy_and_disabled_chains() {
 }
 
 #[test]
+fn proxy_urls_reqwest_would_silently_drop_are_rejected() {
+    let mut settings = WalletSettings::default();
+    settings.network.mode = crate::settings::NetworkModeSetting::Proxy;
+    for proxy in ["socks5h://bücher.example:1080", "http://a{b}:8080"] {
+        settings.network.proxy_url = Some(proxy.to_string());
+        let err = settings.validate().expect_err(proxy);
+        assert!(
+            err.messages
+                .iter()
+                .any(|message| message.contains("can't be used")),
+            "{proxy}: {:?}",
+            err.messages
+        );
+    }
+
+    settings.network.proxy_url = Some("socks5h://xn--bcher-kva.example:1080".to_string());
+    settings.validate().expect("punycode host is valid");
+}
+
+#[test]
 fn auto_lock_settings_default_disabled_and_bounds_are_validated() {
     let mut settings = WalletSettings::default();
     assert_eq!(

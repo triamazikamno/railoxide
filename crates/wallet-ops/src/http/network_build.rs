@@ -367,6 +367,9 @@ pub(super) fn wallet_reqwest_client_builder(
     let mut builder = reqwest::Client::builder().referer(false);
     if let Some(proxy_url) = proxy_url {
         let display_proxy_url = redact_url_for_display(proxy_url);
+        if !proxy_url_is_usable(proxy_url) {
+            return Err(eyre!("proxy URL {display_proxy_url} can't be used"));
+        }
         let proxy = reqwest::Proxy::all(proxy_url.as_str())
             .wrap_err_with(|| format!("invalid proxy URL {display_proxy_url}"))?;
         builder = builder.proxy(proxy);
@@ -379,6 +382,12 @@ pub(super) fn wallet_reqwest_client_builder(
             .tls_backend_preconfigured(tls_config_without_resumption(&[b"h2", b"http/1.1"])?);
     }
     Ok(builder)
+}
+
+/// reqwest silently drops a proxy whose URL `http::Uri` can't parse, such as a non-ASCII SOCKS
+/// host, and then connects directly.
+pub(crate) fn proxy_url_is_usable(proxy_url: &Url) -> bool {
+    proxy_url.as_str().parse::<http::Uri>().is_ok()
 }
 
 /// Bundled Mozilla roots plus the OS store for user-installed CAs, read offline: OS verifiers on

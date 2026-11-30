@@ -45,6 +45,7 @@ futures-util = { workspace = true, features = ["sink"] }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 hidapi-rusb = { workspace = true, optional = true }
+http = "1"
 libc = "0.2"
 libp2p = { workspace = true }
 prost = "0.14"

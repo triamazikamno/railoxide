@@ -419,6 +419,15 @@ async fn proxy_network_health_is_ready() {
     assert_eq!(health.label(), "Proxy mode");
 }
 
+#[tokio::test]
+async fn proxy_url_reqwest_would_silently_drop_fails_closed() {
+    let proxy = Url::parse("socks5h://bücher.example:1080").expect("URL parses");
+    let Err(error) = build_http_client(Some(&proxy)) else {
+        panic!("a proxy reqwest drops must not build a client");
+    };
+    assert!(format!("{error:#}").contains("can't be used"), "{error:#}");
+}
+
 #[test]
 fn proxy_url_display_redacts_credentials_query_and_fragment() {
     let redacted = redact_url_for_display(&sensitive_proxy_url());
