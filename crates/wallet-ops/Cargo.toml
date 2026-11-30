@@ -56,7 +56,7 @@ rmp-serde = { workspace = true }
 rusb = { version = "0.9", optional = true }
 # No defaults: they add `prefer-post-quantum`, which would change every client's ClientHello.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-platform-verifier = "0.7"
+rustls-native-certs = "0.8"
 semver = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -70,6 +70,7 @@ tower = { workspace = true }
 trezor-client = { workspace = true, optional = true }
 tracing = { workspace = true }
 url = { workspace = true }
+webpki-roots = "1"
 x25519-dalek = { workspace = true }
 # Decodes Zcash receivers. No release uses bech32 0.12, so this adds bech32 0.11.
 zcash_address = { version = "0.14.0", default-features = false }

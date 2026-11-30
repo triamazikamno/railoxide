@@ -351,9 +351,10 @@ fn handle_fees_message_emits_one_revision_for_all_token_rows() {
 }
 
 #[test]
-fn handle_fees_message_accepts_announcement_at_count_limits() {
+fn handle_fees_message_accepts_announcement_at_size_limits() {
     let wall = SystemTime::now();
-    let payload = signed_fees_payload(256, 16, "at-limit", wall + Duration::from_mins(5));
+    let fees_id = "f".repeat(MAX_FEE_ANNOUNCEMENT_STRING_BYTES);
+    let payload = signed_fees_payload(256, 16, &fees_id, wall + Duration::from_mins(5));
     let shared = shared();
     let (tx, rx) = event_channel(16);
 
@@ -365,13 +366,18 @@ fn handle_fees_message_accepts_announcement_at_count_limits() {
 }
 
 #[test]
-fn handle_fees_message_rejects_announcement_over_count_limits() {
+fn handle_fees_message_rejects_announcement_over_size_limits() {
     let wall = SystemTime::now();
-    for (token_count, poi_list_key_count) in [(257, 16), (256, 17)] {
+    let long_fees_id = "f".repeat(MAX_FEE_ANNOUNCEMENT_STRING_BYTES + 1);
+    for (token_count, poi_list_key_count, fees_id) in [
+        (257, 16, "over-limit"),
+        (256, 17, "over-limit"),
+        (1, 0, long_fees_id.as_str()),
+    ] {
         let payload = signed_fees_payload(
             token_count,
             poi_list_key_count,
-            "over-limit",
+            fees_id,
             wall + Duration::from_mins(5),
         );
         let shared = shared();

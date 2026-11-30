@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use std::sync::LazyLock;
 
 /// Compatibility constructor for non-wallet call sites. Wallet binaries should
 /// use [`build_wallet_network_context`] so the default is built-in Tor.
@@ -380,20 +381,38 @@ pub(super) fn wallet_reqwest_client_builder(
     Ok(builder)
 }
 
-/// Reqwest's default rustls setup with session resumption off, so a server cannot link
-/// connections that arrive over different Tor circuits or proxy exits.
+/// Bundled Mozilla roots plus the OS store for user-installed CAs, read offline: OS verifiers on
+/// Windows and macOS fetch revocation data and intermediates outside Tor or the proxy, and Windows
+/// fills its root store on demand. Cached because per-operation Tor clients rebuild the TLS config.
+static ROUTED_TLS_ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new(|| {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let native = rustls_native_certs::load_native_certs();
+    let (_, ignored) = roots.add_parsable_certificates(native.certs);
+    if !native.errors.is_empty() || ignored > 0 {
+        tracing::warn!(target: LOG_TARGET,
+            errors = native.errors.len(),
+            ignored,
+            "some OS TLS roots could not be loaded; using the rest and the bundled roots"
+        );
+    }
+    Arc::new(roots)
+});
+
+/// TLS for routed connections: reqwest's default provider and protocol versions, certificates
+/// checked offline against `ROUTED_TLS_ROOTS`, and session resumption off so a server cannot
+/// link connections that arrive over different Tor circuits or proxy exits.
 pub(crate) fn tls_config_without_resumption(alpn: &[&[u8]]) -> Result<rustls::ClientConfig> {
-    // Mirrors the `TlsBackend::Rustls` branch of reqwest 0.13's `ClientBuilder::build`.
+    // Provider and protocol versions mirror the `TlsBackend::Rustls` branch of reqwest 0.13's
+    // `ClientBuilder::build`.
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
-    let verifier = rustls_platform_verifier::Verifier::new(Arc::clone(&provider))
-        .wrap_err("load platform TLS verifier")?;
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(rustls::ALL_VERSIONS)
         .wrap_err("configure TLS protocol versions")?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_root_certificates(Arc::clone(&ROUTED_TLS_ROOTS))
         .with_no_client_auth();
     config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
     config.resumption = rustls::client::Resumption::disabled();

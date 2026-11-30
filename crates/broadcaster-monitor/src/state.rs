@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -12,10 +12,14 @@ pub const DEFAULT_EVENT_CAPACITY: usize = 1_024;
 const MAX_FEE_ANNOUNCEMENT_REFRESH_INTERVAL: Duration = Duration::from_mins(1);
 const MAX_FEE_ANNOUNCEMENT_TTL: Duration = Duration::from_mins(30);
 const FEE_PUBLISHER_EVICTION_GRACE: Duration = Duration::from_mins(10);
+/// Bounds per-message work under stale floods; expired rows already linger for the grace.
+const FEE_EVICTION_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_FEE_PUBLISHERS_PER_CHAIN: usize = 128;
+/// Distinct tokens one publisher may hold on one chain, visible and pending together.
+const MAX_FEE_TOKENS_PER_PUBLISHER: usize = 256;
 
 /// Identifier for a single fee row, keyed by chain, broadcaster, and token.
-#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub struct FeeRowKey {
     pub chain_id: u64,
     pub railgun_address: Arc<str>,
@@ -38,22 +42,23 @@ impl FeePublisherKey {
 }
 
 #[derive(Debug, Clone)]
-struct PendingFeeAnnouncement {
-    signed_expiration: SystemTime,
-    rows: Vec<FeeRow>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ActiveVerifiedFeeGeneration {
-    signed_expiration: SystemTime,
-    refresh_at: Instant,
-}
-
-#[derive(Debug, Clone)]
 struct FeePublisherState {
-    active: ActiveVerifiedFeeGeneration,
-    pending: Option<PendingFeeAnnouncement>,
-    signed_expiration_high_water: SystemTime,
+    refresh_at: Instant,
+    /// Signed expiration of the announcement that set `refresh_at`.
+    refresh_expiration: SystemTime,
+    /// Greatest expiration this publisher has made visible. The row carrying it is evicted last,
+    /// so the publisher has visible rows while this is within the eviction grace.
+    newest_visible_expiration: SystemTime,
+    /// Newest admitted row per token, waiting for the refresh throttle.
+    pending: HashMap<Address, FeeRow>,
+}
+
+impl FeePublisherState {
+    /// The monotonic clock stops while the machine is suspended, so the throttle also ends once
+    /// the announcement that set it has expired.
+    fn throttle_elapsed(&self, wall_now: SystemTime, monotonic_now: Instant) -> bool {
+        monotonic_now >= self.refresh_at || wall_now >= self.refresh_expiration
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -137,12 +142,15 @@ pub struct PeerRow {
 
 /// Mutable broadcaster monitor state read by the UI and mutated by background events.
 pub struct MonitorState {
-    fees: HashMap<FeeRowKey, FeeRow>,
+    /// Ordered so a publisher's rows on a chain form one range.
+    fees: BTreeMap<FeeRowKey, FeeRow>,
     fee_publishers: HashMap<FeePublisherKey, FeePublisherState>,
     peer_summary: PeerSummary,
     peer_rows: Vec<PeerRow>,
     rev: AtomicU64,
     fee_subscription_started: Option<Instant>,
+    /// Earliest time the next fee-row eviction scan may run.
+    next_fee_eviction: Option<Instant>,
 }
 
 impl MonitorState {
@@ -162,12 +170,13 @@ impl MonitorState {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            fees: HashMap::new(),
+            fees: BTreeMap::new(),
             fee_publishers: HashMap::new(),
             peer_summary: PeerSummary::default(),
             peer_rows: Vec::new(),
             rev: AtomicU64::new(0),
             fee_subscription_started: None,
+            next_fee_eviction: None,
         }
     }
 
@@ -222,7 +231,7 @@ impl MonitorState {
         monotonic_now: Instant,
         rows: Vec<FeeRow>,
     ) -> FeeAnnouncementAdmission {
-        let evicted_revision = self.evict_expired_fee_publishers(wall_now);
+        let evicted_revision = self.evict_expired_fee_rows(wall_now, monotonic_now);
         let mut admission = self.admit_unevicted_fee_announcement(
             chain_id,
             railgun_address,
@@ -238,25 +247,31 @@ impl MonitorState {
         admission
     }
 
-    fn evict_expired_fee_publishers(&mut self, wall_now: SystemTime) -> Option<u64> {
-        let evicted: HashSet<_> = self
-            .fee_publishers
-            .extract_if(|_key, publisher| {
-                wall_now
-                    .duration_since(publisher.signed_expiration_high_water)
-                    .is_ok_and(|elapsed| elapsed > FEE_PUBLISHER_EVICTION_GRACE)
-            })
-            .map(|(key, _publisher)| key)
-            .collect();
-        if evicted.is_empty() {
+    fn evict_expired_fee_rows(
+        &mut self,
+        wall_now: SystemTime,
+        monotonic_now: Instant,
+    ) -> Option<u64> {
+        if self
+            .next_fee_eviction
+            .is_some_and(|next_eviction| monotonic_now < next_eviction)
+        {
             return None;
         }
+        self.next_fee_eviction = Some(monotonic_now + FEE_EVICTION_INTERVAL);
+        let past_grace = |expiration: SystemTime| {
+            wall_now
+                .duration_since(expiration)
+                .is_ok_and(|elapsed| elapsed > FEE_PUBLISHER_EVICTION_GRACE)
+        };
         let rows_before = self.fees.len();
-        self.fees.retain(|key, _row| {
-            !evicted.contains(&FeePublisherKey::new(
-                key.chain_id,
-                key.railgun_address.clone(),
-            ))
+        self.fees
+            .retain(|_key, row| !past_grace(row.fee_expiration));
+        self.fee_publishers.retain(|_key, publisher| {
+            publisher
+                .pending
+                .retain(|_token, row| row.fee_expiration > wall_now);
+            !publisher.pending.is_empty() || !past_grace(publisher.newest_visible_expiration)
         });
         (self.fees.len() != rows_before).then(|| self.bump_rev())
     }
@@ -268,11 +283,17 @@ impl MonitorState {
         signed_expiration: SystemTime,
         wall_now: SystemTime,
         monotonic_now: Instant,
-        rows: Vec<FeeRow>,
+        mut rows: Vec<FeeRow>,
     ) -> FeeAnnouncementAdmission {
         const REJECTED: FeeAnnouncementAdmission =
             FeeAnnouncementAdmission::Rejected { revision: None };
-        if !Self::candidate_rows_are_consistent(chain_id, railgun_address, signed_expiration, &rows)
+        if rows.is_empty()
+            || !Self::candidate_rows_are_consistent(
+                chain_id,
+                railgun_address,
+                signed_expiration,
+                &rows,
+            )
         {
             return REJECTED;
         }
@@ -286,64 +307,189 @@ impl MonitorState {
         else {
             return REJECTED;
         };
-        let candidate = PendingFeeAnnouncement {
-            signed_expiration,
-            rows,
-        };
 
         if let Some(publisher) = self.fee_publishers.get_mut(&publisher_key) {
-            if signed_expiration <= publisher.signed_expiration_high_water {
+            Self::retain_admissible_fee_rows(
+                &self.fees,
+                &publisher_key,
+                publisher,
+                signed_expiration,
+                &mut rows,
+            );
+            if rows.is_empty() {
                 return REJECTED;
             }
-            debug_assert!(signed_expiration > publisher.active.signed_expiration);
-            publisher.signed_expiration_high_water = signed_expiration;
-            if wall_now < publisher.active.signed_expiration
-                && monotonic_now < publisher.active.refresh_at
-            {
-                let deadline = publisher.active.refresh_at;
-                publisher.pending = Some(candidate);
+            if !publisher.throttle_elapsed(wall_now, monotonic_now) {
+                // An offer may expire before the current deadline, so it can only move earlier.
+                publisher.refresh_at = publisher.refresh_at.min(refresh_at);
+                publisher
+                    .pending
+                    .extend(rows.into_iter().map(|row| (row.token_address, row)));
                 return FeeAnnouncementAdmission::Pending {
-                    deadline,
+                    deadline: publisher.refresh_at,
                     revision: None,
                 };
             }
-
-            publisher.active = ActiveVerifiedFeeGeneration {
-                signed_expiration: candidate.signed_expiration,
-                refresh_at,
-            };
-            publisher.pending = None;
+        } else if self.insert_fee_publisher(&publisher_key, signed_expiration, refresh_at) {
+            rows.truncate(MAX_FEE_TOKENS_PER_PUBLISHER);
         } else {
-            let chain_publishers = self
-                .fee_publishers
-                .keys()
-                .filter(|key| key.chain_id == chain_id)
-                .count();
-            if chain_publishers >= MAX_FEE_PUBLISHERS_PER_CHAIN {
-                return REJECTED;
-            }
-            self.fee_publishers.insert(
-                publisher_key,
-                FeePublisherState {
-                    active: ActiveVerifiedFeeGeneration {
-                        signed_expiration: candidate.signed_expiration,
-                        refresh_at,
-                    },
-                    pending: None,
-                    signed_expiration_high_water: candidate.signed_expiration,
-                },
-            );
+            return REJECTED;
         }
 
-        self.apply_fee_announcement(chain_id, railgun_address, candidate.rows)
+        let (visible_rows, changed) =
+            self.flush_fee_rows(&publisher_key, rows, wall_now, monotonic_now);
+        FeeAnnouncementAdmission::Applied {
+            revision: changed.then(|| self.bump_rev()),
+            visible_rows,
+        }
+    }
+
+    /// Tracks a new publisher unless its chain is full. The first verified announcement takes the
+    /// publisher over from direct upserts.
+    fn insert_fee_publisher(
+        &mut self,
+        publisher_key: &FeePublisherKey,
+        signed_expiration: SystemTime,
+        refresh_at: Instant,
+    ) -> bool {
+        let chain_publishers = self
+            .fee_publishers
+            .keys()
+            .filter(|key| key.chain_id == publisher_key.chain_id)
+            .count();
+        if chain_publishers >= MAX_FEE_PUBLISHERS_PER_CHAIN {
+            return false;
+        }
+        self.fees.retain(|key, _row| {
+            key.chain_id != publisher_key.chain_id
+                || key.railgun_address != publisher_key.railgun_address
+        });
+        self.fee_publishers.insert(
+            publisher_key.clone(),
+            FeePublisherState {
+                refresh_at,
+                refresh_expiration: signed_expiration,
+                newest_visible_expiration: signed_expiration,
+                pending: HashMap::new(),
+            },
+        );
+        true
+    }
+
+    /// Keeps the rows newer than everything the publisher holds for their token, and rows for
+    /// unseen tokens only while the publisher holds fewer than its token limit.
+    fn retain_admissible_fee_rows(
+        fees: &BTreeMap<FeeRowKey, FeeRow>,
+        publisher_key: &FeePublisherKey,
+        publisher: &FeePublisherState,
+        signed_expiration: SystemTime,
+        rows: &mut Vec<FeeRow>,
+    ) {
+        let row_key = |token_address| FeeRowKey {
+            chain_id: publisher_key.chain_id,
+            railgun_address: publisher_key.railgun_address.clone(),
+            token_address,
+        };
+        let mut held_tokens = None;
+        rows.retain(|row| {
+            let visible = fees
+                .get(&row_key(row.token_address))
+                .map(|visible| visible.fee_expiration);
+            let pending = publisher
+                .pending
+                .get(&row.token_address)
+                .map(|pending| pending.fee_expiration);
+            if let Some(held_expiration) = visible.max(pending) {
+                return signed_expiration > held_expiration;
+            }
+            let held = held_tokens.get_or_insert_with(|| {
+                let visible_tokens = fees
+                    .range(row_key(Address::ZERO)..=row_key(Address::repeat_byte(0xff)))
+                    .count();
+                let pending_only_tokens = publisher
+                    .pending
+                    .keys()
+                    .filter(|token| !fees.contains_key(&row_key(**token)))
+                    .count();
+                visible_tokens + pending_only_tokens
+            });
+            if *held >= MAX_FEE_TOKENS_PER_PUBLISHER {
+                return false;
+            }
+            *held += 1;
+            true
+        });
+    }
+
+    /// Makes `incoming` and the publisher's unexpired pending rows visible over older rows for
+    /// their tokens, and restarts the refresh throttle. Returns how many `incoming` rows became
+    /// visible and whether the visible map changed.
+    fn flush_fee_rows(
+        &mut self,
+        publisher_key: &FeePublisherKey,
+        incoming: Vec<FeeRow>,
+        wall_now: SystemTime,
+        monotonic_now: Instant,
+    ) -> (usize, bool) {
+        let Some(publisher) = self.fee_publishers.get_mut(publisher_key) else {
+            return (0, false);
+        };
+        let pending: Vec<FeeRow> = publisher
+            .pending
+            .drain()
+            .map(|(_token, row)| row)
+            .filter(|row| row.fee_expiration > wall_now)
+            .collect();
+        let Some(newest_expiration) = incoming
+            .iter()
+            .chain(&pending)
+            .map(|row| row.fee_expiration)
+            .max()
+        else {
+            return (0, false);
+        };
+        // Past the TTL limit only after a wall clock step back; the interval cap applies.
+        publisher.refresh_at =
+            Self::fee_refresh_deadline(newest_expiration, wall_now, monotonic_now)
+                .unwrap_or(monotonic_now + MAX_FEE_ANNOUNCEMENT_REFRESH_INTERVAL);
+        publisher.refresh_expiration = newest_expiration;
+        publisher.newest_visible_expiration =
+            publisher.newest_visible_expiration.max(newest_expiration);
+
+        let mut visible_rows = 0;
+        for row in incoming {
+            visible_rows += usize::from(Self::insert_newer_fee_row(&mut self.fees, row));
+        }
+        let mut changed = visible_rows > 0;
+        for row in pending {
+            changed |= Self::insert_newer_fee_row(&mut self.fees, row);
+        }
+        (visible_rows, changed)
+    }
+
+    /// Inserts `row` unless the visible row for its token expires no earlier.
+    fn insert_newer_fee_row(fees: &mut BTreeMap<FeeRowKey, FeeRow>, row: FeeRow) -> bool {
+        let key = FeeRowKey {
+            chain_id: row.chain_id,
+            railgun_address: row.railgun_address.clone(),
+            token_address: row.token_address,
+        };
+        if fees
+            .get(&key)
+            .is_some_and(|visible| visible.fee_expiration >= row.fee_expiration)
+        {
+            return false;
+        }
+        fees.insert(key, row);
+        true
     }
 
     #[must_use]
     pub fn next_pending_fee_announcement_deadline(&self) -> Option<Instant> {
         self.fee_publishers
             .values()
-            .filter(|publisher| publisher.pending.is_some())
-            .map(|publisher| publisher.active.refresh_at)
+            .filter(|publisher| !publisher.pending.is_empty())
+            .map(|publisher| publisher.refresh_at)
             .min()
     }
 
@@ -356,50 +502,18 @@ impl MonitorState {
             .fee_publishers
             .iter()
             .filter(|(_key, publisher)| {
-                publisher.pending.is_some() && publisher.active.refresh_at <= monotonic_now
+                !publisher.pending.is_empty() && publisher.throttle_elapsed(wall_now, monotonic_now)
             })
             .map(|(key, _publisher)| key.clone())
             .collect();
-        let mut revisions = Vec::new();
-
-        for publisher_key in due_publishers {
-            let candidate = {
-                let Some(publisher) = self.fee_publishers.get_mut(&publisher_key) else {
-                    continue;
-                };
-                let Some(candidate) = publisher.pending.take() else {
-                    continue;
-                };
-                if candidate.signed_expiration <= wall_now {
-                    continue;
-                }
-                let Some(refresh_at) = Self::fee_refresh_deadline(
-                    candidate.signed_expiration,
-                    wall_now,
-                    monotonic_now,
-                ) else {
-                    continue;
-                };
-                debug_assert!(candidate.signed_expiration > publisher.active.signed_expiration);
-                publisher.active = ActiveVerifiedFeeGeneration {
-                    signed_expiration: candidate.signed_expiration,
-                    refresh_at,
-                };
-                candidate
-            };
-            if let FeeAnnouncementAdmission::Applied {
-                revision: Some(revision),
-                ..
-            } = self.apply_fee_announcement(
-                publisher_key.chain_id,
-                &publisher_key.railgun_address,
-                candidate.rows,
-            ) {
-                revisions.push(revision);
-            }
-        }
-
-        revisions
+        due_publishers
+            .into_iter()
+            .filter_map(|publisher_key| {
+                let (_visible_rows, changed) =
+                    self.flush_fee_rows(&publisher_key, Vec::new(), wall_now, monotonic_now);
+                changed.then(|| self.bump_rev())
+            })
+            .collect()
     }
 
     fn candidate_rows_are_consistent(
@@ -415,53 +529,6 @@ impl MonitorState {
                 && row.fee_expiration == signed_expiration
                 && tokens.insert(row.token_address)
         })
-    }
-
-    fn apply_fee_announcement(
-        &mut self,
-        chain_id: u64,
-        railgun_address: &Arc<str>,
-        rows: Vec<FeeRow>,
-    ) -> FeeAnnouncementAdmission {
-        let visible_rows = rows.len();
-        let existing_rows = self
-            .fees
-            .iter()
-            .filter(|(key, _row)| {
-                key.chain_id == chain_id && &key.railgun_address == railgun_address
-            })
-            .count();
-        let unchanged = existing_rows == visible_rows
-            && rows.iter().all(|row| {
-                let key = FeeRowKey {
-                    chain_id,
-                    railgun_address: railgun_address.clone(),
-                    token_address: row.token_address,
-                };
-                self.fees.get(&key) == Some(row)
-            });
-        if unchanged {
-            return FeeAnnouncementAdmission::Applied {
-                revision: None,
-                visible_rows,
-            };
-        }
-
-        self.fees.retain(|key, _row| {
-            key.chain_id != chain_id || &key.railgun_address != railgun_address
-        });
-        for row in rows {
-            let key = FeeRowKey {
-                chain_id: row.chain_id,
-                railgun_address: row.railgun_address.clone(),
-                token_address: row.token_address,
-            };
-            self.fees.insert(key, row);
-        }
-        FeeAnnouncementAdmission::Applied {
-            revision: Some(self.bump_rev()),
-            visible_rows,
-        }
     }
 
     pub fn set_peers(&mut self, summary: PeerSummary, rows: Vec<PeerRow>) -> Option<u64> {

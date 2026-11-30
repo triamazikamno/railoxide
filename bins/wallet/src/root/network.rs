@@ -735,16 +735,17 @@ impl WalletRoot {
         self.network_status.tor_exit_ip_query = TorExitIpQueryState::Querying;
         cx.notify();
 
-        let Some(proxy_url) = self.http.proxy_url.clone() else {
+        if self.http.proxy_url.is_none() {
             self.network_status.tor_exit_ip_query = TorExitIpQueryState::Error(Arc::from(
                 "Exit IP query requires the built-in Tor SOCKS bridge",
             ));
             cx.notify();
             return;
-        };
+        }
+        let client = self.http.client.clone();
         let query = self
             .runtime
-            .spawn(async move { query_exit_ip_through_tor(proxy_url).await });
+            .spawn(async move { query_exit_ip_through_tor(client).await });
         cx.spawn(async move |this, cx| {
             let state = match query.await {
                 Ok(Ok(ip)) => TorExitIpQueryState::Success(ip),
@@ -806,14 +807,7 @@ async fn wallet_root_shutdown_requested(shutdown: &mut watch::Receiver<bool>) ->
     shutdown.changed().await.is_err() || *shutdown.borrow()
 }
 
-pub(super) async fn query_exit_ip_through_tor(proxy_url: reqwest::Url) -> eyre::Result<IpAddr> {
-    let proxy = reqwest::Proxy::all(proxy_url.as_str())
-        .wrap_err_with(|| format!("invalid Tor proxy URL {proxy_url}"))?;
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .pool_max_idle_per_host(0)
-        .build()
-        .wrap_err("build one-shot Tor exit IP query client")?;
+pub(super) async fn query_exit_ip_through_tor(client: reqwest::Client) -> eyre::Result<IpAddr> {
     let response = client
         .get(TOR_EXIT_IP_QUERY_URL)
         .timeout(TOR_EXIT_IP_QUERY_TIMEOUT)

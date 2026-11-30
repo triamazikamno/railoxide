@@ -493,7 +493,7 @@ async fn wallet_client_follows_cross_origin_redirect_without_referer() {
 }
 
 #[tokio::test]
-async fn proxied_tls_config_never_resumes_and_keeps_platform_verification() {
+async fn proxied_tls_config_never_resumes_and_rejects_untrusted_certificates() {
     use rustls::HandshakeKind;
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
@@ -566,7 +566,7 @@ async fn proxied_tls_config_never_resumes_and_keeps_platform_verification() {
     let unmodified = Arc::new(tls_config_without_resumption(&[b"http/1.1"]).unwrap());
     let error = connect(&unmodified, addr)
         .await
-        .expect_err("platform verifier rejects the test certificate");
+        .expect_err("routed verifier rejects the test certificate");
     assert!(
         matches!(
             error

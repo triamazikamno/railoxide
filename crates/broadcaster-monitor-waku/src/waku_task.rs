@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use eyre::{Result, WrapErr};
-use public_broadcaster_protocol::Payload as FeePayload;
+use public_broadcaster_protocol::{Body as FeeBody, Payload as FeePayload};
 use tokio::sync::{mpsc, watch};
 use waku::PeerSnapshot;
 use waku::proto::WakuMessage;
@@ -269,6 +269,8 @@ async fn run_fees_loop(
 
 const MAX_FEE_ANNOUNCEMENT_TOKENS: usize = 256;
 const MAX_FEE_ANNOUNCEMENT_POI_LIST_KEYS: usize = 16;
+/// Merged fee rows keep each announcement's strings, so they are bounded too.
+const MAX_FEE_ANNOUNCEMENT_STRING_BYTES: usize = 128;
 
 /// Decode one fees `WakuMessage` payload and emit one row per token fee.
 /// Returns the number of rows produced (for testability).
@@ -315,18 +317,7 @@ fn handle_fees_message_at(
         tracing::debug!(chain_id, "rejected fees payload with invalid signature");
         return 0;
     }
-
-    let token_count = body.fees.len();
-    let poi_list_key_count = body.required_poi_list_keys.len();
-    if token_count > MAX_FEE_ANNOUNCEMENT_TOKENS
-        || poi_list_key_count > MAX_FEE_ANNOUNCEMENT_POI_LIST_KEYS
-    {
-        tracing::warn!(
-            chain_id,
-            token_count,
-            poi_list_key_count,
-            "rejected fees payload over count limits"
-        );
+    if fee_body_exceeds_limits(chain_id, &body) {
         return 0;
     }
 
@@ -381,6 +372,32 @@ fn handle_fees_message_at(
         publish_revision(events, rev);
     }
     outcome.visible_rows()
+}
+
+/// Logs and reports a verified announcement over the count or string length limits.
+fn fee_body_exceeds_limits(chain_id: u64, body: &FeeBody) -> bool {
+    let token_count = body.fees.len();
+    let poi_list_key_count = body.required_poi_list_keys.len();
+    if token_count > MAX_FEE_ANNOUNCEMENT_TOKENS
+        || poi_list_key_count > MAX_FEE_ANNOUNCEMENT_POI_LIST_KEYS
+    {
+        tracing::warn!(
+            chain_id,
+            token_count,
+            poi_list_key_count,
+            "rejected fees payload over count limits"
+        );
+        return true;
+    }
+    let string_over_limit = [body.fees_id.as_str(), body.version.as_str()]
+        .into_iter()
+        .chain(body.identifier.as_deref())
+        .chain(body.required_poi_list_keys.iter().map(String::as_str))
+        .any(|value| value.len() > MAX_FEE_ANNOUNCEMENT_STRING_BYTES);
+    if string_over_limit {
+        tracing::warn!(chain_id, "rejected fees payload with an over-long string");
+    }
+    string_over_limit
 }
 
 /// Extract the chain id from a `/railgun/v2/0-{chain_id}-fees/json` topic.

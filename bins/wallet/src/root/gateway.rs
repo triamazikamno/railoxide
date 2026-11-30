@@ -675,14 +675,15 @@ impl WalletRoot {
             return;
         };
         if request.operation() == GatewayNetworkOperation::QueryExitIp {
-            let proxy = self.http.proxy_url.clone();
+            let http = &self.http;
+            let client = http.proxy_url.is_some().then(|| http.client.clone());
             let query = self.runtime.spawn(async move {
-                let Some(proxy) = proxy else {
+                let Some(client) = client else {
                     return GatewayNetworkOutcome::Failed {
                         error: GatewayNetworkError::Unavailable,
                     };
                 };
-                match query_exit_ip_through_tor(proxy).await {
+                match query_exit_ip_through_tor(client).await {
                     Ok(ip) => GatewayNetworkOutcome::ExitIp { ip },
                     Err(_) => GatewayNetworkOutcome::Failed {
                         error: GatewayNetworkError::ExitIpFailed,
