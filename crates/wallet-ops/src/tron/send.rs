@@ -379,18 +379,10 @@ pub async fn submit_tron_send<R: TronSendReads + TronBlockReads + ?Sized>(
         None,
     ));
     // No answer ends the send: inclusion stays unknown until solidified blocks decide it.
-    let endpoint_reason = match reads.broadcast(&signed).await {
-        Ok(TronBroadcast { accepted: true, .. }) => None,
-        Ok(TronBroadcast { code, .. }) => Some(format!(
-            "the endpoint refused the transaction ({})",
-            code.as_deref().unwrap_or("no code")
-        )),
-        Err(error) => Some(format!("the endpoint didn't answer the broadcast: {error}")),
-    };
     progress(send_progress(
         PublicActionProgressStatus::Pending,
         Some(txid.clone()),
-        endpoint_reason,
+        broadcast_reason(reads.broadcast(&signed).await),
     ));
 
     let handoff = TronSendHandoff {
@@ -423,6 +415,21 @@ pub async fn submit_tron_send<R: TronSendReads + TronBlockReads + ?Sized>(
     };
     progress(send_progress(status, Some(txid), message));
     Ok(TronSendSubmission::Decided { handoff, outcome })
+}
+
+/// Why the endpoint didn't take the broadcast, if it didn't.
+fn broadcast_reason(answer: Result<TronBroadcast, RpcBrokerError>) -> Option<String> {
+    match answer {
+        Ok(TronBroadcast { accepted: true, .. }) => None,
+        // The code is endpoint text shown in an alert; Tron's own codes are short.
+        Ok(TronBroadcast { code, .. }) => Some(format!(
+            "the endpoint refused the transaction ({})",
+            code.as_deref()
+                .filter(|code| code.len() <= 64)
+                .unwrap_or("no code")
+        )),
+        Err(error) => Some(format!("the endpoint didn't answer the broadcast: {error}")),
+    }
 }
 
 fn tron_send_activity(activity: TronSendActivity, transfer: &TronTransfer) -> ActivitySubmission {
