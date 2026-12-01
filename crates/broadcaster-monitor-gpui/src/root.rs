@@ -215,10 +215,10 @@ impl BroadcasterMonitorPane {
                     root.fees_table.update(cx, |s, cx| {
                         if let Some(fees) = fees {
                             s.delegate_mut().set_rows(fees);
+                            s.delegate_mut().sync_filter_selects(window, cx);
                         } else {
                             s.delegate_mut().refresh_anchor_values();
                         }
-                        s.delegate_mut().sync_filter_selects(window, cx);
                         cx.notify();
                     });
                     if let Some(peers) = peers {

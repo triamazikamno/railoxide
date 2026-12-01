@@ -136,6 +136,47 @@ fn token_filter_items_compare_value_and_chain_display_scope() {
 }
 
 #[test]
+fn token_filter_options_dedupe_scope_and_order_by_label() {
+    let weth = address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2");
+    let usdt = address!("0xdAC17F958D2ee523a2206206994597C13D831ec7");
+    let usdc = address!("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+    let unknown = address!("0x0000000000000000000000000000000000000001");
+    let rows = [
+        row(1, "0zkaaa", weth, None),
+        row(1, "0zkbbb", weth, None),
+        row(137, "0zkaaa", unknown, None),
+        row(137, "0zkbbb", unknown, None),
+    ];
+    let defaults = [(1u64, usdt), (137, unknown)];
+
+    // The default fee token (USDT) and the selected USDC appear in no row.
+    // Label order (USDC, USDT, WETH) differs from address order.
+    assert_eq!(
+        token_filter_options(
+            &rows,
+            FeesFilter::One(1),
+            FeesFilter::One((1, usdc)),
+            &defaults
+        ),
+        vec![(1, usdc), (1, usdt), (1, weth)]
+    );
+    // A selected token on another chain stays out.
+    assert_eq!(
+        token_filter_options(
+            &rows,
+            FeesFilter::One(1),
+            FeesFilter::One((137, usdc)),
+            &defaults
+        ),
+        vec![(1, usdt), (1, weth)]
+    );
+    assert_eq!(
+        token_filter_options(&rows, FeesFilter::All, FeesFilter::All, &defaults),
+        vec![(1, weth), (137, unknown)]
+    );
+}
+
+#[test]
 fn cascade_reset_drops_token_filter_when_chain_changes() {
     let t = address!("0x0000000000000000000000000000000000000001");
     let token_on_chain_1 = FeesFilter::One((1u64, t));

@@ -92,7 +92,10 @@ impl FeesDelegate {
     }
 
     pub(crate) fn refresh_anchor_values(&mut self) {
-        self.rebuild_visible();
+        // Bonus cells read anchors when drawn; only the bonus sort orders rows by them.
+        if !matches!(self.bonus_sort, ColumnSort::Default) {
+            self.rebuild_visible();
+        }
     }
 
     pub(crate) fn set_preference_hooks(&mut self, hooks: Option<BroadcasterPreferenceHooks>) {
@@ -131,44 +134,13 @@ impl FeesDelegate {
         self.rows = Arc::from(rows);
     }
 
-    /// Unique token options across `all_rows`, scoped by the current chain
-    /// filter. Sorted by (`chain_id`, symbol-or-address) for stable menu order.
     fn token_options(&self) -> Vec<(u64, Address)> {
-        let mut seen: Vec<(u64, Address)> = Vec::new();
-        for row in self.all_rows.iter() {
-            if !matches_chain(row, self.chain_filter) {
-                continue;
-            }
-            let key = (row.chain_id, row.token_address);
-            if !seen.contains(&key) {
-                seen.push(key);
-            }
-        }
-        if let FeesFilter::One(chain_id) = self.chain_filter
-            && let Some(token) = self.default_fee_token(chain_id)
-        {
-            let key = (chain_id, token);
-            if !seen.contains(&key) {
-                seen.push(key);
-            }
-        }
-        if let FeesFilter::One(key) = self.token_filter
-            && matches_chain_id(key.0, self.chain_filter)
-            && !seen.contains(&key)
-        {
-            seen.push(key);
-        }
-        seen.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| token_label(a.0, &a.1).cmp(&token_label(b.0, &b.1)))
-        });
-        seen
-    }
-
-    fn default_fee_token(&self, chain_id: u64) -> Option<Address> {
-        self.default_fee_tokens
-            .iter()
-            .find_map(|(default_chain_id, token)| (*default_chain_id == chain_id).then_some(*token))
+        token_filter_options(
+            &self.all_rows,
+            self.chain_filter,
+            self.token_filter,
+            &self.default_fee_tokens,
+        )
     }
 
     fn default_token_filter(&self, filter: FeesFilter<u64>) -> FeesFilter<(u64, Address)> {

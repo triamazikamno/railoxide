@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use std::collections::BTreeSet;
 
 pub(super) const fn matches_chain(row: &FeeRow, filter: FeesFilter<u64>) -> bool {
     matches_chain_id(row.chain_id, filter)
@@ -25,6 +26,33 @@ pub(super) fn default_token_filter_for_chain(
             (*default_chain_id == chain_id).then_some(FeesFilter::One((chain_id, *token)))
         })
         .unwrap_or(FeesFilter::All)
+}
+
+/// Unique token options across `rows`, scoped by the chain filter, plus the
+/// chain's default fee token and the selected token even when no row carries
+/// them. Sorted by (`chain_id`, symbol-or-address) for stable menu order.
+pub(super) fn token_filter_options(
+    rows: &[FeeRow],
+    chain_filter: FeesFilter<u64>,
+    token_filter: FeesFilter<(u64, Address)>,
+    default_fee_tokens: &[(u64, Address)],
+) -> Vec<(u64, Address)> {
+    let mut keys: BTreeSet<(u64, Address)> = rows
+        .iter()
+        .filter(|row| matches_chain(row, chain_filter))
+        .map(|row| (row.chain_id, row.token_address))
+        .collect();
+    if let FeesFilter::One(key) = default_token_filter_for_chain(chain_filter, default_fee_tokens) {
+        keys.insert(key);
+    }
+    if let FeesFilter::One(key) = token_filter
+        && matches_chain_id(key.0, chain_filter)
+    {
+        keys.insert(key);
+    }
+    let mut options: Vec<_> = keys.into_iter().collect();
+    options.sort_by_cached_key(|&(chain_id, address)| (chain_id, token_label(chain_id, &address)));
+    options
 }
 
 pub(super) fn matches_token(row: &FeeRow, filter: FeesFilter<(u64, Address)>) -> bool {
