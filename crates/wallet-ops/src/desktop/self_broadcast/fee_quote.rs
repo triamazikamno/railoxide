@@ -59,11 +59,17 @@ impl SelfBroadcastFeeSample {
             .and_then(|index| fee_history.base_fee_per_gas.get(index))
             .copied();
         let next_base_fee_per_gas = fee_history.base_fee_per_gas.last().copied();
+        // At most the requested rows and percentiles, so one source cannot outvote the others
+        // in the pooled lower quartile by returning extra values.
         let priority_fee_rewards = fee_history
             .reward
             .unwrap_or_default()
             .into_iter()
-            .flatten()
+            .take(SELF_BROADCAST_FEE_HISTORY_BLOCKS as usize)
+            .flat_map(|row| {
+                row.into_iter()
+                    .take(SELF_BROADCAST_FEE_HISTORY_REWARD_PERCENTILES.len())
+            })
             .collect();
         Self {
             rpc_gas_price,

@@ -476,6 +476,27 @@ fn fee_history_sample_uses_current_and_next_block_base_fees() {
     assert_eq!(sample.next_base_fee_per_gas, Some(90));
 }
 
+#[test]
+fn oversized_fee_history_cannot_outvote_an_honest_source() {
+    let sample = |rows: usize, percentiles: usize, tip: u128| {
+        SelfBroadcastFeeSample::from_parts(
+            None,
+            None,
+            Some(FeeHistory {
+                base_fee_per_gas: vec![100; 6],
+                reward: Some(vec![vec![tip; percentiles]; rows]),
+                ..FeeHistory::default()
+            }),
+        )
+    };
+    let honest = sample(5, 3, 2_000_000_000);
+    let flooding = sample(100, 100, 1_000_000_000_000);
+
+    let quote = self_broadcast_quote_from_fee_samples(&[honest, flooding]).expect("quote");
+
+    assert_eq!(quote.suggested_max_priority_fee_per_gas, 2_000_000_000);
+}
+
 fn sponsored_input(tree: u32, position: u64, value: u64) -> Utxo {
     Utxo::new(
         Note::new_unshield(Address::ZERO, Address::from([0x44; 20]), U256::from(value)),
