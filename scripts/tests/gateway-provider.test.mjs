@@ -21,7 +21,7 @@ function bridgeHarness() {
   const navigation = { onCommitted: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event(),
     async getFrame(query) { await frameHook?.(); return frames.get(query.documentId); } };
   const bridge = createPageBridge({ chrome: { runtime: { id: 'extension' }, webNavigation: navigation }, crypto: webcrypto,
-    send: (session, value) => sent.push({ session, ...value }), session: () => owner,
+    send: (session, value) => sent.push({ session, ...value }), sendRoom: () => Infinity, session: () => owner,
     preferences: () => ({ takeover: false, metamask: false }) });
   const urlOrigin = url => { try { return new URL(url).origin; } catch { return 'null'; } };
   function port(url = 'https://example.test/path?query#fragment', frameId = frames.size, id = webcrypto.randomUUID(),

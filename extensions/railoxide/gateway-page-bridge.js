@@ -31,6 +31,16 @@ const knownCode = (code, codes, fallback) => codes.includes(code) ? code : fallb
 // Approval and account requests outlast a provider state change.
 const survivesInvalidation = method => approval.has(method) || method === 'eth_accounts';
 const validRequest = message => !!message && typeof message.id === 'string' && message.id.length <= 128;
+// The desktop takes at most 1 MiB of approval params. Reads it admits serialize smaller, except an
+// eth_call whose state override lists thousands of accounts, which is refused here.
+const MAX_PARAMS_LENGTH = 1024 * 1024;
+// The largest forwarded request: up to three UTF-8 bytes per UTF-16 unit of params, plus envelope and
+// record overhead. Requiring this much room for every request also keeps at least 1 MiB free for sends
+// the bridge doesn't gate, such as document registration and heartbeats.
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+const paramsFit = params => {
+  try { return JSON.stringify(params).length <= MAX_PARAMS_LENGTH; } catch { return false; }
+};
 // Native registration errors have no request owner.
 const isRegistrationFailure = message => message.request_id === '' && message.document_generation === 0 &&
   Object.hasOwn(message, 'error');
@@ -83,7 +93,7 @@ function survivesNavigation(doc, event, committed) {
     event.documentLifecycle === 'active';
 }
 
-export function createPageBridge({ chrome, crypto, send, session, preferences }) {
+export function createPageBridge({ chrome, crypto, send, sendRoom, session, preferences }) {
   const documents = new Map();
   let totalPending = 0;
   let attesting = 0;
@@ -150,18 +160,32 @@ export function createPageBridge({ chrome, crypto, send, session, preferences })
     }
   }
   // The error code that refuses a page request now, or null to forward it.
-  function refusal(doc, method, expected) {
+  function refusal(doc, method, params, expected) {
     if (typeof method !== 'string' || !supported(method)) return 4200;
     if (doc.registrationFailure !== null) return doc.registrationFailure;
     if (!expected || doc.owner !== expected) return 4900;
-    // Includes requests awaiting browser attestation. Desktop admission remains authoritative.
-    if (doc.pending.size >= 128 || totalPending >= 1024 || attesting >= 1280) return -32005;
+    if (atCapacity(doc) || !paramsFit(params)) return -32005;
     return null;
+  }
+  // Includes requests awaiting browser attestation. Desktop admission remains authoritative.
+  const atCapacity = doc => doc.pending.size >= 128 || totalPending >= 1024 || attesting >= 1280;
+  async function forward(doc, expected, requestId, pending, params) {
+    if (!await attest(doc, expected) || doc.owner !== expected || doc.pending.get(requestId) !== pending) return;
+    // A send that overflows the socket buffer ends the session for every tab, so refuse only this request.
+    if (sendRoom(expected) < MAX_REQUEST_BYTES) {
+      doc.pending.delete(requestId);
+      totalPending -= 1;
+      post(doc, { type: 'response', id: pending.id, error: failure(-32005) });
+      return;
+    }
+    send(expected, { type: 'provider_request', version: 1, document: doc.id, request_id: requestId,
+      method: pending.method, params });
   }
   function request(port, doc, message) {
     if (documents.get(port) !== doc || !validRequest(message)) return;
     const expected = session();
-    const code = refusal(doc, message.method, expected);
+    const params = message.params === undefined ? [] : message.params;
+    const code = refusal(doc, message.method, params, expected);
     if (code !== null) {
       post(doc, { type: 'response', id: message.id, error: failure(code) });
       return;
@@ -170,11 +194,7 @@ export function createPageBridge({ chrome, crypto, send, session, preferences })
     const pending = { id: message.id, method: message.method };
     doc.pending.set(requestId, pending);
     totalPending += 1;
-    void (async () => {
-      if (!await attest(doc, expected) || doc.owner !== expected || doc.pending.get(requestId) !== pending) return;
-      send(expected, { type: 'provider_request', version: 1, document: doc.id, request_id: requestId,
-        method: message.method, params: message.params === undefined ? [] : message.params });
-    })().catch(() => close(doc));
+    void forward(doc, expected, requestId, pending, params).catch(() => close(doc));
   }
   function connect(port) {
     const sender = port.sender;

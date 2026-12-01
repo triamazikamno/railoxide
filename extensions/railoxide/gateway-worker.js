@@ -39,6 +39,7 @@ async function applyView(value) {
   await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: value === 'sidepanel' });
 }
 const pageBridge = createPageBridge({ chrome, crypto, send: command,
+  sendRoom: session => MAX_BUFFERED_BYTES - session.socket.bufferedAmount,
   session: () => owner?.candidate?.established && current(owner.candidate) ? owner.candidate : null,
   preferences: () => preferencesReady.then(() => providerPreferences),
 });

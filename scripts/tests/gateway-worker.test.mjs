@@ -374,7 +374,7 @@ test('credential persistence failures terminate pairing', async () => {
   assert.equal(h.sockets[0].sent.length, 1);
 });
 
-test('fragmented 128 KiB calldata fits the bounded socket buffer and capacity failure retires the session', async () => {
+test('fragmented 128 KiB calldata fits the bounded socket buffer; page requests that cannot fit are refused alone', async () => {
   const h = await worker({ gatewayCredential: credential() });
   const socket = h.sockets[0]; socket.open(); socket.message(2); await flush();
   // Model protocol fragments and a socket that cannot drain within the send task.
@@ -394,12 +394,22 @@ test('fragmented 128 KiB calldata fits the bounded socket buffer and capacity fa
   assert.ok(socket.bufferedAmount > 262144);
   assert.equal(socket.readyState, 1);
   assert.equal(provider.port.closed, undefined);
+  const sentBeforeRefusals = socket.sent.length;
+  provider.request({ id: 'oversized', method: 'eth_chainId', params: ['x'.repeat(1024 * 1024)] }); await flush();
   socket.bufferedAmount = 34 * 1024 * 1024 - 65000;
-  const sentBeforeFailure = socket.sent.length;
   provider.request({ id: 'full', method: 'eth_call', params: [{ data }] }); await flush();
+  for (const id of ['oversized', 'full']) {
+    assert.ok(provider.port.messages.some(message => message.id === id && message.error?.code === -32005));
+  }
+  assert.equal(socket.sent.length, sentBeforeRefusals);
+  assert.equal(socket.readyState, 1);
+  assert.equal(provider.port.closed, undefined);
+  // Any other send that overflows still retires the session, since sealing advanced the record counters.
+  socket.bufferedAmount = 34 * 1024 * 1024;
+  await h.advance(20000);
   assert.equal(socket.readyState, 3);
   assert.equal(h.clients[0].freed, true);
-  assert.equal(socket.sent.length, sentBeforeFailure + 1, 'only the first fragment fits; teardown sends no further records');
+  assert.equal(socket.sent.length, sentBeforeRefusals);
   assert.ok(provider.port.messages.some(message => message.id === 'large' && message.error?.code === 4900));
 });
 
