@@ -531,6 +531,10 @@
 //!   Approve shows "The debug UI fixture's request can't be approved." and does nothing else,
 //!   and Reject fails for lack of a route and sends nothing. A swap form doesn't take this mode
 //!   as active.
+//! - `walletconnect-typed-data` is `walletconnect-request` with an `eth_signTypedData_v4`
+//!   Permit2 `PermitSingle` in place of the transaction: the wallet doesn't recognize it, so
+//!   the dialog shows its unknown-effect warning and Permit2 as the verifying contract. It has
+//!   no fee.
 //!
 //! In every mode the jobs of a swap are scripted or held back: nothing is claimed, proved,
 //! signed, paid or sent, and no record is written. The synthesized records live in memory
@@ -694,6 +698,7 @@ enum Mode {
     Logs,
     FirstStartOldNotice,
     WalletConnectRequest,
+    WalletConnectTypedData,
 }
 
 /// The canned result an `update-check:` mode shows.

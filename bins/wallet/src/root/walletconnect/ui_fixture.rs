@@ -26,8 +26,10 @@ sol! {
 
 const KEY: &str = "fixture:walletconnect-request";
 const TRANSPORT: &str = "fixture";
-/// Uniswap's Permit2, which the canned request lets spend WETH without limit.
-const SPENDER: Address = address!("0x000000000022D473030F116dDEE9F6B43aC78BA3");
+/// Uniswap's Permit2, which the canned transaction lets spend WETH without limit.
+const PERMIT2: Address = address!("0x000000000022D473030F116dDEE9F6B43aC78BA3");
+/// Uniswap's Universal Router, the spender of the canned typed data.
+const ROUTER: Address = address!("0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af");
 
 /// The canned request's fee: a base fee of 1 gwei and a tip of 0.1 gwei.
 pub(super) const FEE_QUOTE: PublicActionGasFeeQuote = PublicActionGasFeeQuote {
@@ -48,11 +50,11 @@ impl WalletRoot {
     /// unlocked wallet renders, so the request dialog opens on it.
     pub(in crate::root) fn stage_ui_fixture_walletconnect_request(&mut self) {
         static STAGED: AtomicBool = AtomicBool::new(false);
-        if !crate::root::private_swap::ui_fixture_walletconnect_request()
-            || STAGED.swap(true, Ordering::Relaxed)
-        {
+        let Some(method) = crate::root::private_swap::ui_fixture_walletconnect_request()
+            .filter(|_| !STAGED.swap(true, Ordering::Relaxed))
+        else {
             return;
-        }
+        };
         let Some(request) = self
             .public_accounts
             .iter()
@@ -61,7 +63,7 @@ impl WalletRoot {
                     && account.status == PublicAccountStatus::Active
                     && account.is_available_on_chain(1)
             })
-            .and_then(fixture_request)
+            .and_then(|account| fixture_request(account, method))
         else {
             tracing::warn!(
                 "the debug UI fixture couldn't stage its dapp request, which needs an active \
@@ -75,20 +77,28 @@ impl WalletRoot {
     }
 }
 
-/// An unlimited approval of Ethereum's WETH to `SPENDER` from `account`.
-fn fixture_request(account: &PublicAccountMetadata) -> Option<WalletConnectRequestUi> {
+/// For `eth_sendTransaction`, an unlimited approval of Ethereum's WETH to `PERMIT2` from
+/// `account`; for `eth_signTypedData_v4`, a Permit2 `PermitSingle` of WETH to `ROUTER`.
+fn fixture_request(
+    account: &PublicAccountMetadata,
+    method: &str,
+) -> Option<WalletConnectRequestUi> {
     let weth = known_tokens_for_chain(1)
         .find(|token| token.symbol == "WETH")?
         .token;
-    let data = Bytes::from(
-        FixtureErc20::approveCall {
-            spender: SPENDER,
-            amount: U256::MAX,
-        }
-        .abi_encode(),
-    );
-    let params = json!([{ "from": account.address, "to": weth, "data": data }]);
-    let parsed = parse_walletconnect_session_request(1, "eth_sendTransaction", &params).ok()?;
+    let params = if method == "eth_signTypedData_v4" {
+        json!([account.address, permit_single(weth)])
+    } else {
+        let data = Bytes::from(
+            FixtureErc20::approveCall {
+                spender: PERMIT2,
+                amount: U256::MAX,
+            }
+            .abi_encode(),
+        );
+        json!([{ "from": account.address, "to": weth, "data": data }])
+    };
+    let parsed = parse_walletconnect_session_request(1, method, &params).ok()?;
     let item = parsed.desktop_approval(
         1,
         TRANSPORT,
@@ -123,5 +133,41 @@ fn fixture_request(account: &PublicAccountMetadata) -> Option<WalletConnectReque
         request_control: None,
         rpc_reads: None,
         operation: None,
+    })
+}
+
+/// A Permit2 `PermitSingle` letting `ROUTER` spend up to the maximum `token`.
+fn permit_single(token: Address) -> serde_json::Value {
+    json!({
+        "types": {
+            "EIP712Domain": [
+                { "name": "name", "type": "string" },
+                { "name": "chainId", "type": "uint256" },
+                { "name": "verifyingContract", "type": "address" },
+            ],
+            "PermitSingle": [
+                { "name": "details", "type": "PermitDetails" },
+                { "name": "spender", "type": "address" },
+                { "name": "sigDeadline", "type": "uint256" },
+            ],
+            "PermitDetails": [
+                { "name": "token", "type": "address" },
+                { "name": "amount", "type": "uint160" },
+                { "name": "expiration", "type": "uint48" },
+                { "name": "nonce", "type": "uint48" },
+            ],
+        },
+        "primaryType": "PermitSingle",
+        "domain": { "name": "Permit2", "chainId": 1, "verifyingContract": PERMIT2 },
+        "message": {
+            "details": {
+                "token": token,
+                "amount": "1461501637330902918203684832716283019655932542975",
+                "expiration": "1798761600",
+                "nonce": "0",
+            },
+            "spender": ROUTER,
+            "sigDeadline": "1798761600",
+        },
     })
 }

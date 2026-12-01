@@ -698,6 +698,17 @@ fn typed_data_domain_fallback_is_neutral() {
     let missing = typed_data_summary(&json!({"domain": {}, "primaryType": "Message"}));
     assert_eq!(missing.domain_name, None);
     assert_eq!(missing.primary_type, "Message");
+    let spoofed_name = format!("\u{202e}Evil\u{0007}\nToken  {}", "x".repeat(100));
+    let spoofed =
+        typed_data_summary(&json!({"domain": {"name": spoofed_name}, "primaryType": "Permit"}));
+    assert_eq!(
+        spoofed.domain_name,
+        Some(format!("Evil Token {}", "x".repeat(69)))
+    );
+    let invisible = typed_data_summary(
+        &json!({"domain": {"name": "\u{202e} \u{2066}\t"}, "primaryType": "Permit"}),
+    );
+    assert_eq!(invisible.domain_name, None);
 }
 
 fn permit_typed_data(token: Address, owner: Address, spender: Address, value: &Value) -> Value {
@@ -770,21 +781,26 @@ fn canonical_eip2612_permit_projects_as_a_typed_approval() {
     ));
     assert!(matches!(
         intent.parties.as_slice(),
-        [WalletConnectParty {
-            role: WalletConnectPartyRole::Spender,
-            address,
-            ..
-        }] if *address == spender
+        [
+            WalletConnectParty {
+                role: WalletConnectPartyRole::Spender,
+                address: spender_address,
+                ..
+            },
+            WalletConnectParty {
+                role: WalletConnectPartyRole::Contract,
+                address: contract_address,
+                ..
+            },
+        ] if *spender_address == spender && *contract_address == token
     ));
     assert!(intent.authorization.contains("1 USDC"));
     assert!(!intent.authorization.contains("Spender can withdraw up to"));
     let summary =
         super::super::requests::walletconnect_request_authorization_summary(&request, &intent);
-    assert!(
-        summary
-            .rows_for_test()
-            .contains(&("Typed data".to_owned(), "USD Coin / Permit".to_owned()))
-    );
+    let rows = summary.rows_for_test();
+    assert!(rows.contains(&("Typed data".to_owned(), "USD Coin / Permit".to_owned())));
+    assert!(rows.contains(&("Contract".to_owned(), token.to_checksum(None))));
 }
 
 #[test]
@@ -886,13 +902,27 @@ fn noncanonical_or_foreign_permit_keeps_generic_typed_data_behavior() {
     ));
     assert!(matches!(
         intent.parties.as_slice(),
-        [WalletConnectParty {
-            role: WalletConnectPartyRole::Signer,
-            address,
-            ..
-        }] if *address == account
+        [
+            WalletConnectParty {
+                role: WalletConnectPartyRole::Signer,
+                address: signer_address,
+                ..
+            },
+            WalletConnectParty {
+                role: WalletConnectPartyRole::Contract,
+                address: contract_address,
+                ..
+            },
+        ] if *signer_address == account && *contract_address == token
     ));
-    assert_eq!(intent.risks, [] as [WalletConnectRisk; 0]);
+    assert_eq!(intent.risks, [WalletConnectRisk::UnrecognizedTypedData]);
+    let summary =
+        super::super::requests::walletconnect_request_authorization_summary(&request, &intent);
+    assert!(
+        summary
+            .warnings_for_test()
+            .contains(&WalletConnectRisk::UnrecognizedTypedData.authorization_label())
+    );
 }
 
 #[test]

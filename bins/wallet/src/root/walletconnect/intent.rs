@@ -241,6 +241,7 @@ pub(super) enum WalletConnectRisk {
     ForeignTransferSource { source: Address },
     AttachedNativeValue(WalletConnectNativeAmount),
     UndecodedContractCall { selector: Option<[u8; 4]> },
+    UnrecognizedTypedData,
     WouldRevert { reason: String },
 }
 
@@ -366,6 +367,9 @@ impl WalletConnectRisk {
                 selector_label(*selector)
                     .map_or_else(String::new, |selector| format!(" ({selector})"))
             ),
+            Self::UnrecognizedTypedData => {
+                "Unknown typed-data effect; it can authorize token transfers".to_owned()
+            }
             Self::WouldRevert { reason } => format!("Simulation would revert: {reason}"),
         }
     }
@@ -441,36 +445,13 @@ pub(super) fn build_walletconnect_intent<'a>(
         }
         WalletConnectParsedRequest::EthSignTypedData { typed_data, .. }
         | WalletConnectParsedRequest::EthSignTypedDataV4 { typed_data, .. } => {
-            let summary = typed_data_summary(typed_data);
-            hero_summary = WalletConnectHeroSummary::TypedData(summary);
-            if let Some(permit) = parse_token_permit(typed_data, selected_account) {
-                action = WalletConnectIntentAction::Approve;
-                let (resolved_amount, resolved_icon) =
-                    resolve_token_amount(context, Some(permit.token), permit.value, true);
-                amount = resolved_amount;
-                icon = resolved_icon;
-                parties.push(party_for(
-                    WalletConnectPartyRole::Spender,
-                    permit.spender,
-                    selected_account,
-                    context.public_accounts,
-                    context.public_address_book,
-                ));
-                if permit.value == U256::MAX {
-                    risks.push(WalletConnectRisk::UnlimitedAllowance {
-                        spender: permit.spender,
-                    });
-                }
-            } else {
-                action = WalletConnectIntentAction::TypedDataSign;
-                parties.push(party_for(
-                    WalletConnectPartyRole::Signer,
-                    selected_account,
-                    selected_account,
-                    context.public_accounts,
-                    context.public_address_book,
-                ));
-            }
+            let resolved = resolve_typed_data(context, typed_data, selected_account);
+            action = resolved.action;
+            amount = resolved.amount;
+            icon = resolved.icon;
+            parties = resolved.parties;
+            risks = resolved.risks;
+            hero_summary = resolved.hero_summary;
         }
         WalletConnectParsedRequest::EthSendTransaction { transaction: tx } => {
             let decoded = request.item.decoded_transaction.as_ref();
@@ -562,12 +543,12 @@ fn walletconnect_peer_provenance(name: &str, url: &str) -> WalletConnectPeerProv
         .unwrap_or_else(|| "Unknown peer site".to_owned());
     WalletConnectPeerProvenance {
         site,
-        dapp_name: sanitize_walletconnect_dapp_name(name),
+        dapp_name: sanitize_walletconnect_display_name(name),
     }
 }
 
-fn sanitize_walletconnect_dapp_name(value: &str) -> Option<String> {
-    const MAX_DAPP_NAME_CHARS: usize = 80;
+fn sanitize_walletconnect_display_name(value: &str) -> Option<String> {
+    const MAX_DISPLAY_NAME_CHARS: usize = 80;
     let mut sanitized = String::new();
     let mut pending_space = false;
     for character in value.chars() {
@@ -590,7 +571,7 @@ fn sanitize_walletconnect_dapp_name(value: &str) -> Option<String> {
     }
     let sanitized = sanitized
         .chars()
-        .take(MAX_DAPP_NAME_CHARS)
+        .take(MAX_DISPLAY_NAME_CHARS)
         .collect::<String>();
     (!sanitized.is_empty()).then_some(sanitized)
 }
@@ -708,7 +689,65 @@ fn walletconnect_approval_effect(
     }
 }
 
-struct ResolvedTransaction {
+fn resolve_typed_data(
+    context: WalletConnectIntentContext<'_>,
+    typed_data: &Value,
+    selected_account: Address,
+) -> ResolvedIntent {
+    let party = |role, address| {
+        party_for(
+            role,
+            address,
+            selected_account,
+            context.public_accounts,
+            context.public_address_book,
+        )
+    };
+    let mut resolved = ResolvedIntent {
+        action: WalletConnectIntentAction::TypedDataSign,
+        hero_summary: WalletConnectHeroSummary::TypedData(typed_data_summary(typed_data)),
+        amount: WalletConnectAmount::None,
+        icon: None,
+        attached_native: None,
+        parties: Vec::new(),
+        risks: Vec::new(),
+    };
+    let parsed = serde_json::from_value::<TypedData>(typed_data.clone()).ok();
+    if let Some(permit) = parsed
+        .as_ref()
+        .and_then(|typed_data| parse_token_permit(typed_data, selected_account))
+    {
+        resolved.action = WalletConnectIntentAction::Approve;
+        (resolved.amount, resolved.icon) =
+            resolve_token_amount(context, Some(permit.token), permit.value, true);
+        resolved
+            .parties
+            .push(party(WalletConnectPartyRole::Spender, permit.spender));
+        if permit.value == U256::MAX {
+            resolved.risks.push(WalletConnectRisk::UnlimitedAllowance {
+                spender: permit.spender,
+            });
+        }
+    } else {
+        resolved
+            .parties
+            .push(party(WalletConnectPartyRole::Signer, selected_account));
+        resolved
+            .risks
+            .push(WalletConnectRisk::UnrecognizedTypedData);
+    }
+    if let Some(verifying_contract) = parsed
+        .as_ref()
+        .and_then(|typed_data| typed_data.domain.verifying_contract)
+    {
+        resolved
+            .parties
+            .push(party(WalletConnectPartyRole::Contract, verifying_contract));
+    }
+    resolved
+}
+
+struct ResolvedIntent {
     action: WalletConnectIntentAction,
     hero_summary: WalletConnectHeroSummary,
     amount: WalletConnectAmount,
@@ -723,7 +762,7 @@ fn resolve_transaction(
     context: WalletConnectIntentContext<'_>,
     tx: &WalletConnectEvmTransaction,
     decoded: Option<&WalletConnectDecodedTransaction>,
-) -> ResolvedTransaction {
+) -> ResolvedIntent {
     let target = decoded.map_or(tx.to, |decoded| decoded.target);
     let native_value = decoded.map_or_else(
         || tx.value.unwrap_or(U256::ZERO),
@@ -733,7 +772,7 @@ fn resolve_transaction(
         .and_then(|decoded| decoded.kind.selector())
         .or_else(|| walletconnect_transaction_selector(tx));
     let attached_native = (!native_value.is_zero()).then(|| native_amount(context, native_value));
-    let mut resolved = ResolvedTransaction {
+    let mut resolved = ResolvedIntent {
         action: WalletConnectIntentAction::ContractCall,
         hero_summary: WalletConnectHeroSummary::UndecodedCall { selector },
         amount: WalletConnectAmount::None,
@@ -996,7 +1035,7 @@ fn add_attached_native_risk(
 }
 
 fn add_undecoded_call(
-    resolved: &mut ResolvedTransaction,
+    resolved: &mut ResolvedIntent,
     context: WalletConnectIntentContext<'_>,
     caller: Address,
     target: Option<Address>,
@@ -1239,7 +1278,7 @@ fn typed_data_summary(value: &Value) -> WalletConnectTypedDataSummary {
         .and_then(Value::as_object)
         .and_then(|domain| domain.get("name"))
         .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+        .and_then(sanitize_walletconnect_display_name);
     let primary_type = value
         .get("primaryType")
         .and_then(Value::as_str)
@@ -1255,10 +1294,9 @@ fn typed_data_summary(value: &Value) -> WalletConnectTypedDataSummary {
 /// Reads an EIP-2612 or DAI-style permit from the values Alloy signs, so JSON the signer ignores
 /// cannot hide it.
 fn parse_token_permit(
-    value: &Value,
+    typed_data: &TypedData,
     selected_account: Address,
 ) -> Option<WalletConnectTokenPermit> {
-    let typed_data: TypedData = serde_json::from_value(value.clone()).ok()?;
     let encode_type = typed_data.encode_type().ok()?;
     let token = typed_data.domain.verifying_contract?;
     let message = typed_data.coerce().ok()?;

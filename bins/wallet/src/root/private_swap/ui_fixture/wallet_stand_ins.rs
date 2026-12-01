@@ -300,9 +300,14 @@ pub(in crate::root) fn hardware_unlock_warning() -> Option<crate::root::vault::H
     }
 }
 
-/// Whether the `walletconnect-request` mode stages its canned dapp request.
-pub(in crate::root) fn walletconnect_request() -> bool {
-    matches!(mode(), Some(Mode::WalletConnectRequest))
+/// The method of the canned dapp request a `walletconnect-request` or
+/// `walletconnect-typed-data` mode stages. `None` in every other mode.
+pub(in crate::root) fn walletconnect_request() -> Option<&'static str> {
+    match mode()? {
+        Mode::WalletConnectRequest => Some("eth_sendTransaction"),
+        Mode::WalletConnectTypedData => Some("eth_signTypedData_v4"),
+        _ => None,
+    }
 }
 
 /// The result an `update-check:` mode shows in place of a check, which sends nothing. The

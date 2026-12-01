@@ -36,6 +36,11 @@ pub(super) fn render_walletconnect_intent_risk(
                 format!(" (selector 0x{})", alloy::hex::encode(selector))
             })
         ),
+        WalletConnectRisk::UnrecognizedTypedData => {
+            "The wallet can't tell what signing this typed data authorizes. Typed-data signatures \
+             can authorize token transfers; inspect the raw request before signing."
+                .to_owned()
+        }
         WalletConnectRisk::WouldRevert { reason } => format!("Would revert: {reason}"),
     };
     let id = SharedString::from(format!(
@@ -47,7 +52,8 @@ pub(super) fn render_walletconnect_intent_risk(
         }
         WalletConnectRisk::ForeignTransferSource { .. }
         | WalletConnectRisk::AttachedNativeValue(..)
-        | WalletConnectRisk::UndecodedContractCall { .. } => Alert::warning(id, message).small(),
+        | WalletConnectRisk::UndecodedContractCall { .. }
+        | WalletConnectRisk::UnrecognizedTypedData => Alert::warning(id, message).small(),
     }
 }
 
