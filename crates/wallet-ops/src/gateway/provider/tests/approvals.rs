@@ -95,7 +95,7 @@ async fn locked_connect_and_sign_share_capacity_and_original_expiry() {
 }
 
 #[tokio::test]
-async fn locked_approvals_bound_params_size_and_total_across_origins() {
+async fn locked_approvals_and_connects_bound_params_size_and_total_across_origins() {
     let (path, mut provider, view) = fixture();
     provider.update_wallet(GatewayWalletState::default(), 2);
     for index in 0..=MAX_APPROVALS {
@@ -135,6 +135,69 @@ async fn locked_approvals_bound_params_size_and_total_across_origins() {
     }
     let overflow = sign(&mut provider, MAX_APPROVALS, "0x1234".into());
     assert_eq!(result(&overflow)["error"]["code"], -32005);
+    let connect = |provider: &mut DappProvider, index: usize| {
+        provider
+            .request(
+                1,
+                format!("doc-{index}"),
+                "connect".into(),
+                "eth_requestAccounts",
+                json!([]),
+                now,
+            )
+            .unwrap();
+        messages(provider)
+    };
+    for index in 0..MAX_APPROVALS {
+        let admitted = connect(&mut provider, index);
+        assert!(
+            admitted
+                .iter()
+                .all(|(_, m)| m["type"] != "provider_response")
+        );
+    }
+    let overflow = connect(&mut provider, MAX_APPROVALS);
+    assert_eq!(result(&overflow)["error"]["code"], -32005);
+    drop(provider);
+    drop(view);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn popup_connect_reports_a_full_connect_queue() {
+    let (path, mut provider, view) = fixture();
+    let (other, popup) = (PeerId::from_bytes([1; 16]), PeerId::from_bytes([2; 16]));
+    for index in 0..MAX_APPROVALS {
+        let document = format!("doc-{index}");
+        let url = format!("https://site-{index}.invalid/");
+        provider.register(1, other, document.clone(), &url).unwrap();
+        request(
+            &mut provider,
+            1,
+            &document,
+            "connect",
+            "eth_requestAccounts",
+            Instant::now(),
+        );
+    }
+    provider
+        .register(2, popup, "tab".to_owned(), "https://tab.invalid/")
+        .unwrap();
+    provider.public_command(
+        2,
+        popup,
+        1,
+        GatewayPublicCommand::ConnectTab {
+            document: "tab".to_owned(),
+        },
+    );
+    let ui = serde_json::to_value(provider.ui(2)).unwrap();
+    assert_eq!(
+        ui["ui_error"],
+        "Too many requests are pending. Try again in a few minutes."
+    );
+    assert_eq!(ui["pending_connects"], json!([]));
+    assert_eq!(provider.pending.len(), MAX_APPROVALS);
     drop(provider);
     drop(view);
     std::fs::remove_dir_all(path).unwrap();

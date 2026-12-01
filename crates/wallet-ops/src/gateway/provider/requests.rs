@@ -112,18 +112,7 @@ impl DappProvider {
             self.reload_permissions();
         }
         if method == "eth_requestAccounts" && self.resolve(&origin).is_err() {
-            if self
-                .pending
-                .iter()
-                .filter(|pending| pending.origin == origin)
-                .count()
-                + self
-                    .approvals
-                    .iter()
-                    .filter(|pending| pending.origin == origin)
-                    .count()
-                >= MAX_APPROVALS
-            {
+            if self.connect_slots_full(&origin) {
                 self.respond(session, &document, &request_id, Err(-32005));
                 return Ok(());
             }

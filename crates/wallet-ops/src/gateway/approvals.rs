@@ -132,9 +132,7 @@ impl DappProvider {
         }
         // Locked admission cannot check grants and chain additions need none, so origins are
         // free to mint; the global count and size cap bound retained params.
-        if self.pending.iter().filter(|p| p.origin == origin).count()
-            + self.approvals.iter().filter(|p| p.origin == origin).count()
-            >= MAX_APPROVALS
+        if self.origin_slots(&origin) >= MAX_APPROVALS
             || self.approvals.len() >= MAX_APPROVALS
             || serde_json::to_vec(&params).is_ok_and(|bytes| bytes.len() > MAX_APPROVAL_PARAMS_LEN)
         {
@@ -161,6 +159,20 @@ impl DappProvider {
         });
         self.refresh_approvals(now);
         Ok(())
+    }
+    /// Connect prompts and approvals an origin holds, which share its `MAX_APPROVALS` slots.
+    fn origin_slots(&self, origin: &RpcOrigin) -> usize {
+        self.pending.iter().filter(|p| &p.origin == origin).count()
+            + self
+                .approvals
+                .iter()
+                .filter(|p| &p.origin == origin)
+                .count()
+    }
+    /// The global cap bounds UI snapshots, since each connect prompt carries the account and
+    /// chain lists.
+    pub(super) fn connect_slots_full(&self, origin: &RpcOrigin) -> bool {
+        self.origin_slots(origin) >= MAX_APPROVALS || self.pending.len() >= MAX_APPROVALS
     }
     fn waiting_approval_is_current(&self, pending: &PendingApproval) -> Result<(), i32> {
         let current = self.authority.borrow();

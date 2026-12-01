@@ -1,5 +1,8 @@
 //! Privileged frontend operations reuse the provider's permission and document owners.
-use super::{DappProvider, GatewayError, Instant, PeerId};
+use super::{
+    DappProvider, GatewayError, GatewayProviderOutcome, GatewayServerMessage, Instant, PeerId,
+    Value,
+};
 use crate::gateway::{GatewayPrivateCommand, GatewayPublicCommand};
 
 impl DappProvider {
@@ -85,19 +88,7 @@ impl DappProvider {
                     .get(&(session, document.clone()))
                     .is_some_and(|doc| doc.origin.paired_peer_id() == Some(peer_id.as_str()))
                 {
-                    let mut id = [0; 16];
-                    if getrandom::fill(&mut id).is_ok() {
-                        self.request(
-                            session,
-                            document.clone(),
-                            format!("ui-{}", alloy::hex::encode(id)),
-                            "eth_requestAccounts",
-                            serde_json::json!([]),
-                            Instant::now(),
-                        )
-                    } else {
-                        Err(GatewayError::Unavailable)
-                    }
+                    self.connect_tab(session, document)
                 } else {
                     Err(GatewayError::Unavailable)
                 }
@@ -112,6 +103,47 @@ impl DappProvider {
         self.push_pending_ui();
         self.push_ui(session);
         None
+    }
+
+    /// Connects the popup's tab. The request has no page to receive its response, so a failure
+    /// `request` queued for it becomes the popup's error.
+    fn connect_tab(&mut self, session: u64, document: &str) -> Result<(), GatewayError> {
+        let mut id = [0; 16];
+        getrandom::fill(&mut id).map_err(|_| GatewayError::Unavailable)?;
+        let request_id = format!("ui-{}", alloy::hex::encode(id));
+        self.request(
+            session,
+            document.to_owned(),
+            request_id.clone(),
+            "eth_requestAccounts",
+            serde_json::json!([]),
+            Instant::now(),
+        )?;
+        let Some(code) =
+            self.outbox
+                .iter()
+                .rev()
+                .find_map(|(owner, delivery)| match &delivery.message {
+                    GatewayServerMessage::ProviderResponse {
+                        request_id: queued,
+                        outcome: GatewayProviderOutcome::Failure { error },
+                        ..
+                    } if *owner == session && *queued == request_id => {
+                        Some(error.expose_value().get("code").and_then(Value::as_i64))
+                    }
+                    _ => None,
+                })
+        else {
+            return Ok(());
+        };
+        if code != Some(-32005) {
+            return Err(GatewayError::Unavailable);
+        }
+        self.ui_errors.insert(
+            session,
+            "Too many requests are pending. Try again in a few minutes.".to_owned(),
+        );
+        Ok(())
     }
 
     fn edit_peer_permission(
