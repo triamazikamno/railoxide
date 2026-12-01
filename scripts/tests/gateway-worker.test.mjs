@@ -125,7 +125,8 @@ async function worker(initial = {}) {
     provider() {
       let request;
       const port = { name: 'gateway-provider-v1',
-        sender: { id: 'test', tab: { id: 1 }, frameId: 0, documentId: 'browser-document', url: 'https://dapp.test/' },
+        sender: { id: 'test', tab: { id: 1 }, frameId: 0, documentId: 'browser-document', url: 'https://dapp.test/',
+          origin: 'https://dapp.test' },
         messages: [], postMessage(value) { this.messages.push(value); }, onDisconnect: event(),
         onMessage: { addListener(value) { request = value; } }, disconnect() { this.closed = true; } };
       listener(port);

@@ -23,8 +23,10 @@ function bridgeHarness() {
   const bridge = createPageBridge({ chrome: { runtime: { id: 'extension' }, webNavigation: navigation }, crypto: webcrypto,
     send: (session, value) => sent.push({ session, ...value }), session: () => owner,
     preferences: () => ({ takeover: false, metamask: false }) });
-  function port(url = 'https://example.test/path?query#fragment', frameId = frames.size, id = webcrypto.randomUUID()) {
-    const sender = { id: 'extension', tab: { id: 1 }, frameId, documentId: id, url };
+  const urlOrigin = url => { try { return new URL(url).origin; } catch { return 'null'; } };
+  function port(url = 'https://example.test/path?query#fragment', frameId = frames.size, id = webcrypto.randomUUID(),
+    origin = urlOrigin(url)) {
+    const sender = { id: 'extension', tab: { id: 1 }, frameId, documentId: id, url, origin };
     frames.set(id, { documentId: id, documentLifecycle: 'active', url });
     const result = { name: 'gateway-provider-v1', sender, messages: [], onMessage: event(), onDisconnect: event(),
       postMessage(value) { this.messages.push(structuredClone(value)); },
@@ -161,6 +163,8 @@ test('fresh ports attest current origins and preserve provider promises across h
 test('browser attestation rejects opaque and non-web origins before registration', async () => {
   const h = bridgeHarness();
   const rejected = ['data:text/html,hello', 'about:blank', 'file:///tmp/page.html', 'ftp://example.test/page', 'blob:null/id', 'not a URL'].map(url => h.port(url));
+  // A sandboxed document keeps the site's URL but has an opaque origin.
+  rejected.push(h.port('https://example.test/sandboxed', undefined, undefined, 'null'));
   await flush();
   assert.ok(rejected.every(port => port.closed));
   assert.deepEqual(h.sent, []);

@@ -37,10 +37,17 @@ const isRegistrationFailure = message => message.request_id === '' && message.do
 const generationMoved = (doc, message) => doc.documentGeneration >= 0 &&
   (message.document_generation !== doc.documentGeneration || message.generation !== doc.generation);
 
+// A web URL's document must have that URL's origin: a sandboxed document at a site's URL has an
+// opaque one. Non-web documents, such as about:blank with its parent's origin, are left to attestation.
+function senderOriginMatches(sender) {
+  const urlOrigin = webOrigin(sender.url);
+  return urlOrigin === null || sender.origin === urlOrigin;
+}
+
 // The port was opened by this extension's content script in a live document of a tab.
 function trustedSender(sender, extensionId) {
   return sender?.id === extensionId && nonNegativeInteger(sender.tab?.id) && nonNegativeInteger(sender.frameId) &&
-    nonEmptyString(sender.documentId) && nonEmptyString(sender.url);
+    nonEmptyString(sender.documentId) && nonEmptyString(sender.url) && senderOriginMatches(sender);
 }
 
 // A provider state no older than the document's, with nothing exposed while locked.
