@@ -56,6 +56,9 @@ pub(in crate::root) enum DeliveryFormKind {
 
 pub(in crate::root) struct PrivateActionFormState {
     pub(in crate::root) focus: gpui::FocusHandle,
+    /// The locked-notes line's Review button. It outlives the button, so focus left on it
+    /// after the line hides can be moved back to the form.
+    pub(in crate::root) review_locked_notes_focus: gpui::FocusHandle,
     pub(in crate::root) kind: DeliveryFormKind,
     pub(in crate::root) key: UnshieldAssetKey,
 }

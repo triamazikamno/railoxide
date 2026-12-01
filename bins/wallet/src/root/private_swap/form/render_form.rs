@@ -1,4 +1,5 @@
 use super::*;
+use crate::root::locked_notes::REVIEW_LOCKED_NOTES_TOOLTIP;
 
 impl PrivateSwapsView {
     /// The form and its footer: the credit, Cancel, and the form's primary action.
@@ -289,7 +290,7 @@ impl PrivateSwapsView {
                                         .xsmall()
                                         .compact()
                                         .line_height(relative(theme::APP_TEXT_LINE_HEIGHT))
-                                        .tooltip("Show the locked notes and what holds them")
+                                        .tooltip(REVIEW_LOCKED_NOTES_TOOLTIP)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_locked_notes(window, cx);
                                         })),

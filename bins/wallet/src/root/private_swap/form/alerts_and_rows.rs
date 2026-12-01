@@ -130,62 +130,47 @@ pub(super) fn alert_frame(
     status: Option<&'static str>,
     cx: &App,
 ) -> gpui::Div {
-    let danger = cx.theme().danger;
-    div()
-        .debug_selector(move || selector.into())
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(danger.mix_oklab(gpui::transparent_white(), 0.3))
-        .bg(danger.mix_oklab(gpui::transparent_white(), 0.04))
-        .child(
-            div().min_w_0().child(
-                Alert::error(selector, message)
-                    .small()
-                    .p_0()
-                    .border_0()
-                    .bg(gpui::transparent_black()),
-            ),
-        )
-        .children(status.map(|url| {
-            div()
-                .debug_selector(move || format!("{selector}-status"))
-                // Lines up with the message: the small Alert's icon is its text size, then 6px.
-                .pl(rems(0.875))
-                .ml(px(6.))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(app_muted_text("NEAR Intents incident status:").text_xs())
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            app_muted_text(url.trim_start_matches("https://"))
-                                .text_xs()
-                                .min_w_0()
-                                .truncate(),
+    ui::controls::alert_frame(
+        selector,
+        gpui_component::alert::AlertVariant::Error,
+        message,
+        None,
+        cx,
+    )
+    .debug_selector(move || selector.into())
+    .children(status.map(|url| {
+        div()
+            .debug_selector(move || format!("{selector}-status"))
+            // Lines up with the message: the small Alert's icon is its text size, then 6px.
+            .pl(rems(0.875))
+            .ml(px(6.))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(app_muted_text("NEAR Intents incident status:").text_xs())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        app_muted_text(url.trim_start_matches("https://"))
+                            .text_xs()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        clipboard_with_toast(
+                            SharedString::from(format!("{selector}-status-copy")),
+                            url,
                         )
-                        .child(
-                            clipboard_with_toast(
-                                SharedString::from(format!("{selector}-status-copy")),
-                                url,
-                            )
-                            .tooltip("Copy status page address"),
-                        ),
-                )
-        }))
-        .children(details.map(|details| alert_details(selector, details)))
-        .children(action.map(|action| div().flex().child(action)))
+                        .tooltip("Copy status page address"),
+                    ),
+            )
+    }))
+    .children(details.map(|details| alert_details(selector, details)))
+    .children(action.map(|action| div().flex().child(action)))
 }
 
 /// The "Details" toggle of the alert at `selector` and, while open, the text with its copy

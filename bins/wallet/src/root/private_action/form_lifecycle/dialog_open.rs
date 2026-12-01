@@ -19,6 +19,7 @@ impl WalletRoot {
             let refresh_root = root.clone();
             root.update(cx, |root, cx| {
                 root.sync_private_action_asset_select_for_dialog(kind, key, window, cx);
+                root.focus_form_after_locked_notes_line_hides(kind, key, window, cx);
             });
             let content = content_root.read(cx);
             let (asset_label, icon_path) =
@@ -93,6 +94,29 @@ impl WalletRoot {
                         .child(child),
                 )
         });
+    }
+
+    /// Move focus left on the `kind` form's Review button to the form once its locked-notes line
+    /// stops rendering, so the dialog's keys reach the form again. Any other focus stays.
+    fn focus_form_after_locked_notes_line_hides(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(form) = self
+            .private_action_form
+            .as_ref()
+            .filter(|form| form.kind == kind && form.key == key)
+        else {
+            return;
+        };
+        if form.review_locked_notes_focus.is_focused(window)
+            && !self.spend_form_shows_locked_notes(kind, key)
+        {
+            form.focus.focus(window, cx);
+        }
     }
 
     pub(in crate::root) fn private_action_dialog_asset(

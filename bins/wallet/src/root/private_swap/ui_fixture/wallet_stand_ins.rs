@@ -21,30 +21,37 @@ fn stand_in_asset(chain_id: u64, wrapped_native: Address) -> crate::root::Unshie
 }
 
 /// The stand-in asset of a `max:` mode: 12.345678901234567891 of `chain_id`'s wrapped native
-/// token `wrapped_native`, with its icon, in notes whose largest spend is 7.123456789012345678.
-/// Send, Unshield and the swap's Sell panel offer it. `None` in every other mode.
+/// token `wrapped_native`, with its icon, in notes whose largest spend is 7.123456789012345678,
+/// or 123456789012 in `max:locked-long`. Send, Unshield and the swap's Sell panel offer it.
+/// `None` in every other mode.
 pub(in crate::root::private_swap) fn max_asset(
     chain_id: u64,
     wrapped_native: Address,
 ) -> Option<crate::root::UnshieldAsset> {
     let total = U256::from(12_345_678_901_234_567_891_u64);
+    let max_batched = if matches!(mode(), Some(Mode::Max(Max::LockedLong))) {
+        U256::from(123_456_789_012_u64) * U256::from(10).pow(U256::from(18))
+    } else {
+        U256::from(7_123_456_789_012_345_678_u64)
+    };
     matches!(mode(), Some(Mode::Max(_))).then(|| crate::root::UnshieldAsset {
         total,
         poi_verified_total: total,
-        max_batched: U256::from(7_123_456_789_012_345_678_u64),
+        max_batched,
         icon_path: token_icon_asset_path(chain_id, &wrapped_native).map(WalletIconSource::embedded),
         ..stand_in_asset(chain_id, wrapped_native)
     })
 }
 
-/// What a `max:locked` mode reports locked of `token`, 0.5 when it is the stand-in Sell asset
-/// `wrapped_native`. `None` in every other mode.
-pub(in crate::root::private_swap) fn locked_sell_value(
+/// What a `max:locked` or `max:locked-long` mode reports locked of `token`, 0.5 when it is the
+/// stand-in asset `wrapped_native`. `None` in every other mode.
+pub(in crate::root) fn locked_sell_value(
     token: Address,
     wrapped_native: Option<Address>,
 ) -> Option<U256> {
-    (matches!(mode(), Some(Mode::Max(Max::Locked))) && wrapped_native == Some(token))
-        .then_some(U256::from(500_000_000_000_000_000_u64))
+    (matches!(mode(), Some(Mode::Max(Max::Locked | Max::LockedLong)))
+        && wrapped_native == Some(token))
+    .then_some(U256::from(500_000_000_000_000_000_u64))
 }
 
 /// The stand-in asset of the `unshield`, a `max:`, a `delivery:` or a `hints:` mode, a `max:`

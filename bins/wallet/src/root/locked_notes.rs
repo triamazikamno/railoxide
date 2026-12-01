@@ -6,11 +6,13 @@
 //! account at the confirmed block, only when the user asks.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{Disableable as _, Sizable as _, button::ButtonVariants as _};
 use railgun_ui::short_address;
@@ -26,18 +28,26 @@ use super::private_swap::local_time_label;
 use super::ui_helpers::now_unix;
 use super::utxo::{local_pending_spent_card, local_pending_spent_summary};
 use super::{
-    PRIVATE_BROADCASTER_PROGRESS_DIALOG_WIDTH, WalletRoot, dialog_max_height,
-    format_token_amount_for_display, rgb_with_alpha, secondary_dialog_content_width,
+    DeliveryFormKind, DeliveryMode, PRIVATE_BROADCASTER_PROGRESS_DIALOG_WIDTH, UnshieldAssetKey,
+    WalletRoot, dialog_max_height, format_token_amount_for_display, rgb_with_alpha,
+    secondary_dialog_content_width,
 };
 
 const RELEASE_WARNING: &str = "Releasing lets the wallet spend these notes again. The signed transaction can still be submitted; whichever transaction spends these notes first succeeds and the other fails. If the old one lands, you pay its approved fee.";
 const ORDER_RELEASE_WARNING: &str = "The swap order can still fill until it expires.";
+/// The tooltip of a form's Review action that opens the locked notes dialog.
+pub(in crate::root) const REVIEW_LOCKED_NOTES_TOOLTIP: &str =
+    "Show the locked notes and what holds them";
+
+/// What runs after the locked notes dialog closes.
+type LockedNotesClose = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Open the locked notes dialog above any open dialog, such as the swap form.
 pub(super) fn open_locked_notes_dialog(
     root: WeakEntity<WalletRoot>,
     session: Arc<WalletSession>,
     runtime: tokio::runtime::Handle,
+    on_close: Option<LockedNotesClose>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -45,7 +55,7 @@ pub(super) fn open_locked_notes_dialog(
     window.open_wallet_dialog(cx, move |dialog, window, _| {
         let width =
             (window.viewport_size().width * 0.92).min(PRIVATE_BROADCASTER_PROGRESS_DIALOG_WIDTH);
-        dialog
+        let dialog = dialog
             .w(width)
             .max_h(dialog_max_height(window))
             .on_ok(|_, _, _| false)
@@ -54,7 +64,11 @@ pub(super) fn open_locked_notes_dialog(
                 div()
                     .w(secondary_dialog_content_width(width))
                     .child(view.clone()),
-            )
+            );
+        match on_close.clone() {
+            Some(on_close) => dialog.on_close(move |_, window, cx| on_close(window, cx)),
+            None => dialog,
+        }
     });
 }
 
@@ -66,7 +80,12 @@ impl WalletRoot {
         Some(head.saturating_sub(depth))
     }
 
-    pub(super) fn open_locked_notes(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_locked_notes(
+        &self,
+        on_close: Option<LockedNotesClose>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(session) = self.selected_chain_session() else {
             return;
         };
@@ -74,9 +93,84 @@ impl WalletRoot {
             cx.entity().downgrade(),
             session,
             self.runtime.clone(),
+            on_close,
             window,
             cx,
         );
+    }
+
+    /// Open the locked notes dialog from the `kind` form of `key`. When it closes and the form
+    /// no longer shows its locked-notes line, focus moves to the form's amount input.
+    pub(in crate::root) fn open_locked_notes_from_form(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let root = cx.entity().downgrade();
+        // A wallet dialog closes without an exit transition, so gpui-component restores focus
+        // before it calls this, and this focus is the one that stays.
+        let on_close: LockedNotesClose = Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = root.update(cx, |root, cx| {
+                if root.spend_form_shows_locked_notes(kind, key) {
+                    return;
+                }
+                let amount = match kind {
+                    DeliveryFormKind::Send => {
+                        root.send_forms.get(&key).map(|form| &form.amount_input)
+                    }
+                    DeliveryFormKind::Unshield => {
+                        root.unshield_forms.get(&key).map(|form| &form.amount_input)
+                    }
+                };
+                if let Some(amount) = amount {
+                    amount.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            });
+        });
+        self.open_locked_notes(Some(on_close), window, cx);
+    }
+
+    /// Re-check the broadcaster and sponsorship estimates of every Send and Unshield form on
+    /// `chain_id` that isn't generating, after the locks there changed, and re-select an External
+    /// wallet Unshield form's notes for its privacy hints. Amounts stay as entered.
+    pub(in crate::root) fn revalidate_open_spend_form_estimates(
+        &mut self,
+        chain_id: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let forms = self
+            .send_forms
+            .iter()
+            .map(|(key, form)| {
+                (
+                    DeliveryFormKind::Send,
+                    *key,
+                    form.generating,
+                    form.delivery_mode,
+                )
+            })
+            .chain(self.unshield_forms.iter().map(|(key, form)| {
+                (
+                    DeliveryFormKind::Unshield,
+                    *key,
+                    form.generating,
+                    form.delivery_mode,
+                )
+            }))
+            .filter(|(_, key, generating, _)| key.chain_id == chain_id && !generating)
+            .collect::<Vec<_>>();
+        for (kind, key, _, delivery_mode) in forms {
+            if delivery_mode == DeliveryMode::PublicBroadcaster {
+                self.revalidate_public_broadcaster_cost_estimate(kind, key, cx);
+            }
+            self.revalidate_sponsored_funding_estimate(kind, key, cx);
+            // Self-broadcast forms re-select through the sponsorship refresh.
+            if kind == DeliveryFormKind::Unshield && delivery_mode == DeliveryMode::ManualCalldata {
+                self.refresh_unshield_self_broadcast_plan(key, cx);
+            }
+        }
     }
 
     /// The UTXOs tab's summary of notes that stealth-account operations reserve.
@@ -108,7 +202,7 @@ impl WalletRoot {
                         .outline()
                         .small()
                         .on_click(move |_, window, cx| {
-                            root.update(cx, |root, cx| root.open_locked_notes(window, cx));
+                            root.update(cx, |root, cx| root.open_locked_notes(None, window, cx));
                         }),
                 ),
         )
@@ -117,7 +211,7 @@ impl WalletRoot {
 
 /// The dialog's content. It reads the wallet session only, so it can be created while the
 /// root is being updated; the root is read only while rendering or handling input.
-struct LockedNotesView {
+pub(in crate::root) struct LockedNotesView {
     root: WeakEntity<WalletRoot>,
     session: Arc<WalletSession>,
     runtime: tokio::runtime::Handle,
@@ -234,32 +328,45 @@ impl LockedNotesView {
                 .check_input_lock(operation, confirmed, &client)
                 .await
         });
+        let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let result = check.await;
-            let _ = this.update(cx, |this, cx| {
-                this.checking.remove(&operation);
-                match result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => {
-                        this.errors.insert(operation, format!("{error:#}"));
-                    }
-                    Err(_) => {
-                        this.errors
-                            .insert(operation, "The check stopped unexpectedly.".into());
-                    }
-                }
-                this.refresh();
-                cx.notify();
-                this.sync_root(cx);
-            });
+            cx.update(|cx| Self::finish_check(&this, &root, operation, result, cx));
         })
         .detach();
         cx.notify();
     }
 
+    /// Show a finished check in `view`, if it is still open, and resync `root` either way, so
+    /// a check that finishes after the dialog closed still reaches the open forms.
+    pub(in crate::root) fn finish_check(
+        view: &WeakEntity<Self>,
+        root: &WeakEntity<WalletRoot>,
+        operation: ExecutorOperationId,
+        result: Result<eyre::Result<Option<ExecutorInputLock>>, tokio::task::JoinError>,
+        cx: &mut App,
+    ) {
+        let _ = view.update(cx, |this, cx| {
+            this.checking.remove(&operation);
+            match result {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    this.errors.insert(operation, format!("{error:#}"));
+                }
+                Err(_) => {
+                    this.errors
+                        .insert(operation, "The check stopped unexpectedly.".into());
+                }
+            }
+            this.refresh();
+            cx.notify();
+        });
+        Self::sync_root(root, cx);
+    }
+
     /// Refresh the root's locked-note summary after a check or release changed locks.
-    fn sync_root(&self, cx: &mut App) {
-        let _ = self.root.update(cx, |root, cx| {
+    fn sync_root(root: &WeakEntity<WalletRoot>, cx: &mut App) {
+        let _ = root.update(cx, |root, cx| {
             root.sync_utxo_table(cx);
             cx.notify();
         });
@@ -283,7 +390,7 @@ impl LockedNotesView {
         }
         self.refresh();
         cx.notify();
-        self.sync_root(cx);
+        Self::sync_root(&self.root, cx);
     }
 
     fn clear_local_pending(&mut self, cx: &mut Context<'_, Self>) {
@@ -389,6 +496,7 @@ impl LockedNotesView {
                                         SharedString::from(format!("locked-notes-release-{id}")),
                                         "Release…",
                                     )
+                                    .debug_selector(|| "locked-notes-release".into())
                                     .outline()
                                     .small()
                                     .danger()
@@ -443,6 +551,7 @@ impl LockedNotesView {
                                 SharedString::from(format!("locked-notes-confirm-release-{id}")),
                                 "Release",
                             )
+                            .debug_selector(|| "locked-notes-confirm-release".into())
                             .small()
                             .danger()
                             .on_click(cx.listener(

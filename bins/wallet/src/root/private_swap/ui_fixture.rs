@@ -299,9 +299,11 @@
 //!   stand-in 12.345678901234567891 of the network's wrapped native token, with its icon, whose
 //!   Max is 7.123456789012345678, when the wallet holds nothing it can spend. Swap is offered
 //!   too, and the private swap form's Sell panel offers the same stand-in when the wallet holds
-//!   nothing it can swap. `max:locked` also shows 0.5 of it locked there. The network's private
-//!   session must be started. Nothing about the assets is real, so estimates, quotes and
-//!   submission fail or do nothing.
+//!   nothing it can swap. `max:locked` also shows 0.5 of it locked there, and Send and Unshield
+//!   show their locked-notes line. `max:locked-long` is `max:locked` with a Max of
+//!   123,456,789,012 whole tokens, so the amount field's label row holds a long Max. The
+//!   network's private session must be started. Nothing about the assets is real, so
+//!   estimates, quotes and submission fail or do nothing.
 //! - `rotation:in-progress` and `rotation:waku-failed` change what New Tor session does, in
 //!   the native popover and from the extension. `in-progress` holds the rotation pending, so
 //!   the shared control shows it in progress for as long as the wallet runs. `waku-failed`
@@ -625,12 +627,12 @@ pub(in crate::root) use amount_hints::{
 };
 #[cfg(feature = "hardware")]
 pub(in crate::root) use wallet_stand_ins::hardware_unlock_warning;
+pub(super) use wallet_stand_ins::max_asset;
 pub(in crate::root) use wallet_stand_ins::{
-    fill_logs, hardware_derive, holds_delivery, holds_send_review, send_asset, setup_swap_token,
-    shows_utxos, sponsored_signer_accounts, sponsored_signers, tor_rotation, tron, unshield_asset,
-    update_check, utxo_finality_context, utxo_rows, walletconnect_request,
+    fill_logs, hardware_derive, holds_delivery, holds_send_review, locked_sell_value, send_asset,
+    setup_swap_token, shows_utxos, sponsored_signer_accounts, sponsored_signers, tor_rotation,
+    tron, unshield_asset, update_check, utxo_finality_context, utxo_rows, walletconnect_request,
 };
-pub(super) use wallet_stand_ins::{locked_sell_value, max_asset};
 
 /// Keeps the tracing target of the moved methods at this module's path.
 const LOG_TARGET: &str = module_path!();
@@ -808,6 +810,8 @@ enum Pool {
 enum Max {
     Fragmented,
     Locked,
+    /// Locked, with a Max too long for the amount field's label row.
+    LockedLong,
 }
 
 /// What a `cancelled:` mode holds of stealth account #5 once the fresh source preparation that

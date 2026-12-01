@@ -1,13 +1,14 @@
 use std::rc::Rc;
 
-use gpui::rgb;
+use gpui::{prelude::FluentBuilder as _, rgb};
+use gpui_component::alert::AlertVariant;
 use ui::theme;
 
 use super::generation::{
     broadcaster_estimate_allows_submission, broadcaster_input_pin_conflict_awaits_choice,
 };
 use super::{
-    Address, Alert, App, BroadcasterChoice, Button, ButtonVariants, DeliveryFormKind, DeliveryMode,
+    Address, App, BroadcasterChoice, Button, ButtonVariants, DeliveryFormKind, DeliveryMode,
     Disableable, Eip1559GasFeeEditorState, Entity, FeeHandlingMode, FullWidthSelectItems,
     InputState, InteractiveElement, ParentElement, Pixels, PublicBroadcasterCostEstimate,
     PublicBroadcasterFeeTokenOption, RecipientOption, SPONSORED_SIGNER_HIDDEN_NOTE, ScrollHandle,
@@ -15,13 +16,13 @@ use super::{
     SendResult, SharedString, Sizable, SponsoredFundingEstimateState, SponsoredIncentive, Styled,
     TransactionGenerationStage, U256, UnshieldAsset, UnshieldAssetKey, UnshieldFormState,
     UnshieldResult, WalletRoot, Window, app_button, app_muted_text, app_strong_text,
-    delivery_element_id, div, effective_self_broadcast_funding_mode,
-    fee_policy_eligible_public_broadcasters, format_form_error_for_asset,
-    is_effective_wrapped_native_token, labeled_field, private_action_amount_input,
-    private_action_metric_display_amount, private_broadcaster_closed_active_progress,
-    public_broadcaster_cost_status, public_broadcaster_fee_token_warning,
-    public_broadcaster_submit_disabled_for_fee_token_options, px, render_delivery_selector,
-    render_fee_mode_toggle, render_private_action_amount_field,
+    deducted_same_token_custom_fee, delivery_element_id, div,
+    effective_self_broadcast_funding_mode, fee_policy_eligible_public_broadcasters,
+    format_desktop_form_error, is_effective_wrapped_native_token, labeled_field,
+    private_action_amount_input, private_action_metric_display_amount,
+    private_broadcaster_closed_active_progress, public_broadcaster_cost_status,
+    public_broadcaster_fee_token_warning, public_broadcaster_submit_disabled_for_fee_token_options,
+    px, render_delivery_selector, render_fee_mode_toggle, render_private_action_amount_field,
     render_private_broadcaster_status_notice, render_private_self_broadcast_status_notice,
     render_private_submission_active_status_notice, render_public_broadcaster_cost_estimate,
     render_public_broadcaster_cost_status, render_public_broadcaster_settings,
@@ -36,6 +37,7 @@ use super::{
     unshield_form_submitted,
 };
 use crate::root::amount_privacy::{UseAmount, render_amount_privacy_hints};
+use crate::root::locked_notes::REVIEW_LOCKED_NOTES_TOOLTIP;
 use crate::root::private_broadcaster::self_broadcast_receipt_tone;
 use crate::root::public_broadcaster_cost::CostEstimateStatus;
 
@@ -168,7 +170,7 @@ impl WalletRoot {
 
         let (card, submit_disabled) = self.render_send_inputs(&view, form, card, cx);
         let card = self.render_submit_section(&view, card, submit_disabled);
-        let mut card = self.render_delivery_status(&view, card);
+        let mut card = self.render_delivery_status(&view, card, cx);
 
         if let Some(result) = form.result.as_ref() {
             card = card.child(match result {
@@ -231,7 +233,7 @@ impl WalletRoot {
 
         let (card, submit_disabled) = self.render_unshield_inputs(&view, form, card, cx);
         let card = self.render_submit_section(&view, card, submit_disabled);
-        let mut card = self.render_delivery_status(&view, card);
+        let mut card = self.render_delivery_status(&view, card, cx);
 
         if let Some(result) = form.result.as_ref() {
             card = card.child(match result {
@@ -296,7 +298,8 @@ impl WalletRoot {
     }
 
     /// Delivery controls, then Unshield's fee-mode toggle, recipient, output and amount row,
-    /// privacy hints, gas top-up and executor reason. Also returns whether submit is disabled.
+    /// locked-notes line, privacy hints, gas top-up and executor reason. Also returns whether
+    /// submit is disabled.
     fn render_unshield_inputs(
         &self,
         view: &DeliveryFormView<'_>,
@@ -358,6 +361,81 @@ impl WalletRoot {
             ))
             .children(executor_reason);
         (card, submit_disabled)
+    }
+
+    /// Whether the `kind` form of `key` shows its locked-notes line: the last lock read is for
+    /// its chain and holds notes of a token the form spends.
+    pub(in crate::root) fn spend_form_shows_locked_notes(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+    ) -> bool {
+        let Some((chain_id, locked)) = &self.locked_note_amounts else {
+            return false;
+        };
+        let locked_token = |token: Address| locked.contains_key(&token);
+        *chain_id == key.chain_id
+            && match kind {
+                DeliveryFormKind::Send => self.send_forms.get(&key).is_some_and(|form| {
+                    spend_tokens(
+                        form.asset.token,
+                        form.delivery_mode,
+                        form.selected_fee_token,
+                        form.sponsored_funding_estimate.as_ref(),
+                    )
+                    .any(locked_token)
+                }),
+                DeliveryFormKind::Unshield => self.unshield_forms.get(&key).is_some_and(|form| {
+                    let top_up = form
+                        .native_top_up
+                        .as_ref()
+                        .filter(|_| form.native_top_up_enabled)
+                        .map(|plan| plan.wrapped_native_token);
+                    spend_tokens(
+                        form.asset.token,
+                        form.delivery_mode,
+                        form.selected_fee_token,
+                        form.sponsored_funding_estimate.as_ref(),
+                    )
+                    .chain(top_up)
+                    .any(locked_token)
+                }),
+            }
+    }
+
+    /// A "Some notes are locked." warning shaped like the form error, with Review inside it,
+    /// which opens the locked notes dialog.
+    fn render_locked_notes_line(&self, view: &DeliveryFormView<'_>, cx: &App) -> Option<gpui::Div> {
+        if !self.spend_form_shows_locked_notes(view.kind, view.key) {
+            return None;
+        }
+        let selector = view.selector("send-review-locked-notes", "unshield-review-locked-notes");
+        let root = view.root.clone();
+        let (kind, key) = (view.kind, view.key);
+        let review_focus = self
+            .private_action_form
+            .as_ref()
+            .filter(|form| form.kind == kind && form.key == key)
+            .map(|form| &form.review_locked_notes_focus);
+        let review = app_button(view.element_id("review-locked-notes"), "Review")
+            .outline()
+            .small()
+            .flex_none()
+            .when_some(review_focus, Button::track_focus)
+            .tooltip(REVIEW_LOCKED_NOTES_TOOLTIP)
+            .debug_selector(move || selector.into())
+            .on_click(move |_, window, cx| {
+                root.update(cx, |root, cx| {
+                    root.open_locked_notes_from_form(kind, key, window, cx);
+                });
+            });
+        Some(action_alert(
+            view.element_id("locked-notes"),
+            AlertVariant::Warning,
+            "Some notes are locked.",
+            Some(review),
+            cx,
+        ))
     }
 
     /// The Unshield form's privacy hints, `None` without a form for its key, whose common exit
@@ -599,11 +677,12 @@ impl WalletRoot {
         card
     }
 
-    /// Cost preview or status, submission progress and the form error.
+    /// Cost preview or status, submission progress, the form error and the locked-notes warning.
     fn render_delivery_status(
         &self,
         view: &DeliveryFormView<'_>,
         mut card: gpui::Div,
+        cx: &App,
     ) -> gpui::Div {
         if should_render_public_broadcaster_cost_preview(
             view.delivery_mode,
@@ -637,10 +716,10 @@ impl WalletRoot {
         }
 
         if let Some(error) = view.error {
-            card = card.child(self.render_form_error(view, error));
+            card = card.child(self.render_form_error(view, error, cx));
         }
 
-        card
+        card.children(self.render_locked_notes_line(view, cx))
     }
 
     fn render_cost_preview(&self, view: &DeliveryFormView<'_>) -> Option<gpui::Div> {
@@ -669,27 +748,44 @@ impl WalletRoot {
         }
     }
 
-    fn render_form_error(&self, view: &DeliveryFormView<'_>, error: &str) -> gpui::Div {
-        let alert = Alert::error(
+    fn render_form_error(&self, view: &DeliveryFormView<'_>, error: &str, cx: &App) -> gpui::Div {
+        action_alert(
             view.element_id("form-error"),
-            format_form_error_for_asset(
+            AlertVariant::Error,
+            format_desktop_form_error(
                 error,
                 view.asset,
                 view.selected_fee_token,
+                deducted_same_token_custom_fee(
+                    view.asset.token,
+                    view.selected_fee_token,
+                    view.fee_mode,
+                    view.custom_fee_amount,
+                ),
                 Some(&self.effective_token_registry),
             ),
+            view.estimate_retry_visible()
+                .then(|| view.estimate_retry_button()),
+            cx,
         )
-        .small();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().min_w(px(0.0)).child(alert))
-            .children(
-                view.estimate_retry_visible()
-                    .then(|| view.estimate_retry_button()),
-            )
     }
+}
+
+/// A small `variant` alert with its `action` inside, at the message's right.
+fn action_alert(
+    id: SharedString,
+    variant: AlertVariant,
+    message: impl Into<SharedString>,
+    action: Option<Button>,
+    cx: &App,
+) -> gpui::Div {
+    ui::controls::alert_frame(
+        id,
+        variant,
+        message,
+        action.map(gpui::IntoElement::into_any_element),
+        cx,
+    )
 }
 
 impl DeliveryFormView<'_> {
@@ -856,6 +952,30 @@ impl DeliveryFormView<'_> {
                 });
             })
     }
+}
+
+/// The tokens a Send or Unshield form spends, besides Unshield's gas top-up: its own, the
+/// broadcaster fee token in broadcaster delivery, and wrapped native when a self-broadcast's
+/// sponsorship lacks it.
+fn spend_tokens(
+    token: Address,
+    delivery_mode: DeliveryMode,
+    fee_token: Address,
+    sponsorship: Option<&SponsoredFundingEstimateState>,
+) -> impl Iterator<Item = Address> {
+    let fee_token = (delivery_mode == DeliveryMode::PublicBroadcaster).then_some(fee_token);
+    let wrapped_native = match sponsorship {
+        Some(
+            SponsoredFundingEstimateState::InsufficientWrappedNative { token: wrapped, .. }
+            | SponsoredFundingEstimateState::InsufficientWrappedNativeForQuote {
+                token: wrapped, ..
+            },
+        ) if delivery_mode == DeliveryMode::SelfBroadcast => *wrapped,
+        _ => None,
+    };
+    [Some(token), fee_token, wrapped_native]
+        .into_iter()
+        .flatten()
 }
 
 fn render_sponsored_self_broadcast_result(

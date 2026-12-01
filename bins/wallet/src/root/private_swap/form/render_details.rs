@@ -456,6 +456,7 @@ impl PrivateSwapsView {
             self.root.clone(),
             Arc::clone(session),
             self.runtime.clone(),
+            None,
             window,
             cx,
         );

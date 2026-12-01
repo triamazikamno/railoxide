@@ -38,6 +38,7 @@ mod chain_loading;
 mod gateway_private_view;
 mod helpers;
 mod key_export;
+mod locked_notes;
 mod logs;
 mod pool;
 mod private_assets;

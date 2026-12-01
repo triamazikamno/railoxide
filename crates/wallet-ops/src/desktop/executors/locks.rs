@@ -146,6 +146,39 @@ impl WalletNoteLocks {
     pub fn executor_note_count(&self) -> usize {
         self.executor.iter().map(|lock| lock.notes.count).sum()
     }
+
+    /// Locks holding one note of each `(token, amount)`: one stealth-account operation's for
+    /// `executor`, and local and chain pending spends. Wallet UI tests read each kind.
+    ///
+    /// # Panics
+    ///
+    /// When no operation id can be drawn at random.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn for_tests(
+        executor: &[(Address, U256)],
+        local_pending: &[(Address, U256)],
+        chain_pending: &[(Address, U256)],
+    ) -> Self {
+        let notes = |amounts: &[(Address, U256)]| LockedNotes {
+            count: amounts.len(),
+            amounts: amounts.iter().copied().collect(),
+        };
+        Self {
+            executor: (!executor.is_empty())
+                .then(|| ExecutorInputLock {
+                    operation: ExecutorOperationId::random().expect("random operation id"),
+                    address: None,
+                    kind: ExecutorInputLockKind::Operation,
+                    reason: ExecutorInputLockReason::SignedNotConfirmed,
+                    notes: notes(executor),
+                })
+                .into_iter()
+                .collect(),
+            local_pending: notes(local_pending),
+            chain_pending: notes(chain_pending),
+        }
+    }
 }
 
 impl ExecutorOwner {
@@ -208,9 +241,44 @@ impl ExecutorOwner {
 }
 
 impl WalletSession {
+    /// UI tests hold notes in place of the session's, which doesn't sync: executor locks on
+    /// their Valid notes, the spendable ones as swap planning reads them. `None` without
+    /// test notes.
+    #[cfg(feature = "test-support")]
+    fn note_locks_for_tests(&self) -> Option<Result<WalletNoteLocks>> {
+        let owner = self.executor_owner()?;
+        let notes = owner
+            .swap_notes_for_tests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if notes.is_empty() {
+            return None;
+        }
+        let spendable = notes
+            .into_iter()
+            .filter(|(_, state)| *state == crate::UtxoPpoiState::Valid)
+            .map(|(note, _)| note)
+            .collect::<Vec<_>>();
+        Some(
+            owner
+                .input_locks(&spendable)
+                .map(|executor| WalletNoteLocks {
+                    executor,
+                    ..WalletNoteLocks::default()
+                }),
+        )
+    }
+
     /// Executor, local pending-submission and chain pending-spend locks on this wallet's
     /// POI-valid, unspent notes. This reads local state only.
     pub fn note_locks(&self) -> Result<WalletNoteLocks> {
+        #[cfg(feature = "test-support")]
+        {
+            if let Some(locks) = self.note_locks_for_tests() {
+                return locks;
+            }
+        }
         let snapshot = self
             .handle
             .current_snapshot()

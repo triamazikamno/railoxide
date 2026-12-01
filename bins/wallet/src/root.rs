@@ -536,6 +536,12 @@ pub(crate) struct WalletRoot {
     /// Notes stealth-account operations lock on the selected chain, as of the last UTXO
     /// table sync. Rendering reads this instead of decrypting executor records.
     executor_locked_note_count: usize,
+    /// The chain of the same read and the total value of each token any lock holds there.
+    /// `None` without a session or when the read failed.
+    locked_note_amounts: Option<(
+        u64,
+        BTreeMap<alloy::primitives::Address, alloy::primitives::U256>,
+    )>,
     utxo_table: Entity<TableState<UtxoDelegate>>,
     focus_vault_input_on_render: bool,
     device_auth: DeviceAuthUi,
@@ -865,6 +871,7 @@ impl WalletRoot {
             blocked_shield_rescue_rows: BTreeMap::new(),
             blocked_shield_refunds_in_flight: BTreeSet::new(),
             executor_locked_note_count: 0,
+            locked_note_amounts: None,
             utxo_table,
             focus_vault_input_on_render: vault_startup.focus_input_on_render,
             device_auth: DeviceAuthUi::new(vault_startup.device_auth),

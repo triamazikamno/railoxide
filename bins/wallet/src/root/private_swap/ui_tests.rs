@@ -57,6 +57,8 @@ mod bridge_setup_progress;
 mod costs;
 #[path = "ui_tests/fills.rs"]
 mod fills;
+#[path = "ui_tests/locked_notes.rs"]
+mod locked_notes;
 #[path = "ui_tests/manual_checks.rs"]
 mod manual_checks;
 #[path = "ui_tests/observation_routes.rs"]

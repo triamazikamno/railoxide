@@ -137,6 +137,55 @@ pub(in crate::root) fn format_form_error_for_asset(
     }
 }
 
+/// Desktop forms show one message for a maximum the spend can't use, since the reported value
+/// doesn't say whether notes, the fee or locks caused it. Browser drafts keep
+/// `format_form_error_for_asset`.
+pub(in crate::root) fn format_desktop_form_error(
+    error: &str,
+    asset: &UnshieldAsset,
+    fee_token: Address,
+    deducted_custom_fee: Option<U256>,
+    registry: Option<&EffectiveTokenRegistry>,
+) -> String {
+    if form_error_public_broadcaster_max_entered_amount(error)
+        .is_some_and(|max| unusable_reported_max(max, deducted_custom_fee))
+    {
+        return "Spendable POI-verified notes can't fund this payment and its broadcaster fee right now.".to_owned();
+    }
+    format_form_error_for_asset(error, asset, fee_token, registry)
+}
+
+/// A reported maximum entered amount that leaves nothing for the payment.
+pub(in crate::root) fn unusable_reported_max(max: U256, deducted_custom_fee: Option<U256>) -> bool {
+    max.is_zero() || deducted_custom_fee.is_some_and(|fee| max <= fee)
+}
+
+/// The custom fee taken out of the entered amount, when it is paid in the action token.
+pub(in crate::root) fn deducted_same_token_custom_fee(
+    action_token: Address,
+    fee_token: Address,
+    fee_mode: FeeHandlingMode,
+    custom_fee_amount: Option<U256>,
+) -> Option<U256> {
+    custom_fee_amount
+        .filter(|_| action_token == fee_token && fee_mode == FeeHandlingMode::DeductFromAmount)
+}
+
+/// The reported maximum entered amount a broadcaster form lowers its amount to, unless the
+/// spend can't use it.
+fn adjustable_reported_max(
+    error: Option<&str>,
+    action_token: Address,
+    fee_token: Address,
+    fee_mode: FeeHandlingMode,
+    custom_fee_amount: Option<U256>,
+) -> Option<U256> {
+    let max = form_error_public_broadcaster_max_entered_amount(error?)?;
+    let deducted_fee =
+        deducted_same_token_custom_fee(action_token, fee_token, fee_mode, custom_fee_amount);
+    (!unusable_reported_max(max, deducted_fee)).then_some(max)
+}
+
 struct PublicBroadcasterFeeTokenBalanceError {
     max_spendable: U256,
     required_fee: Option<U256>,
@@ -304,61 +353,47 @@ impl WalletRoot {
     ) {
         let mut reschedule = Vec::new();
 
-        for (key, form) in &mut self.send_forms {
-            if form.delivery_mode != DeliveryMode::PublicBroadcaster || form.generating {
-                continue;
-            }
-            let Some(max_entered_amount) = form
-                .error
-                .as_deref()
-                .and_then(form_error_public_broadcaster_max_entered_amount)
-            else {
-                continue;
+        // Send and Unshield form states name these fields alike.
+        macro_rules! adjust_forms {
+            ($forms:expr, $kind:expr) => {
+                for (key, form) in &mut $forms {
+                    if form.delivery_mode != DeliveryMode::PublicBroadcaster || form.generating {
+                        continue;
+                    }
+                    let Some(max_entered_amount) = adjustable_reported_max(
+                        form.error.as_deref(),
+                        form.asset.token,
+                        form.selected_fee_token,
+                        form.fee_mode,
+                        form.custom_fee_amount,
+                    ) else {
+                        continue;
+                    };
+                    if let Some(adjusted) = amount_adjustment_for_max_change(
+                        &form.amount_input,
+                        &form.asset,
+                        None,
+                        Some(max_entered_amount),
+                        cx,
+                    ) {
+                        form.pending_programmatic_amount_input = Some(adjusted.clone());
+                        set_programmatic_amount_input_value(
+                            &form.amount_input,
+                            adjusted,
+                            window,
+                            cx,
+                        );
+                        form.error = None;
+                        form.estimate_id = 0;
+                        form.cost_estimate_pending = false;
+                        form.estimating_cost = false;
+                        reschedule.push(($kind, *key));
+                    }
+                }
             };
-            if let Some(adjusted) = amount_adjustment_for_max_change(
-                &form.amount_input,
-                &form.asset,
-                None,
-                Some(max_entered_amount),
-                cx,
-            ) {
-                form.pending_programmatic_amount_input = Some(adjusted.clone());
-                set_programmatic_amount_input_value(&form.amount_input, adjusted, window, cx);
-                form.error = None;
-                form.estimate_id = 0;
-                form.cost_estimate_pending = false;
-                form.estimating_cost = false;
-                reschedule.push((DeliveryFormKind::Send, *key));
-            }
         }
-
-        for (key, form) in &mut self.unshield_forms {
-            if form.delivery_mode != DeliveryMode::PublicBroadcaster || form.generating {
-                continue;
-            }
-            let Some(max_entered_amount) = form
-                .error
-                .as_deref()
-                .and_then(form_error_public_broadcaster_max_entered_amount)
-            else {
-                continue;
-            };
-            if let Some(adjusted) = amount_adjustment_for_max_change(
-                &form.amount_input,
-                &form.asset,
-                None,
-                Some(max_entered_amount),
-                cx,
-            ) {
-                form.pending_programmatic_amount_input = Some(adjusted.clone());
-                set_programmatic_amount_input_value(&form.amount_input, adjusted, window, cx);
-                form.error = None;
-                form.estimate_id = 0;
-                form.cost_estimate_pending = false;
-                form.estimating_cost = false;
-                reschedule.push((DeliveryFormKind::Unshield, *key));
-            }
-        }
+        adjust_forms!(self.send_forms, DeliveryFormKind::Send);
+        adjust_forms!(self.unshield_forms, DeliveryFormKind::Unshield);
 
         for (kind, key) in reschedule {
             if kind == DeliveryFormKind::Unshield {

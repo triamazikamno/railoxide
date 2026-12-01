@@ -1,10 +1,12 @@
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+    transparent_black, transparent_white,
 };
 use gpui_component::input::{Input, InputGroup, InputState};
 use gpui_component::{
-    ActiveTheme as _, Disableable, Icon, IconName, IndexPath, Selectable, Sizable,
+    ActiveTheme as _, Colorize as _, Disableable, Icon, IconName, IndexPath, Selectable, Sizable,
+    alert::{Alert, AlertVariant},
     button::{Button, ButtonGroup, ButtonVariants},
     select::{SearchableVec, SelectDelegate, SelectItem},
     shimmer::ShimmerText,
@@ -314,6 +316,64 @@ pub fn app_notice(tone: AppNoticeTone, label: impl Into<SharedString>, cx: &App)
         .border_l_3()
         .border_color(color)
         .pl_3()
+}
+
+/// A small `variant` [`Alert`] as a frame that can hold more than text, such as an action
+/// button. The frame takes the Alert's border, background, radius and padding, and the message
+/// keeps its icon. `aside`, such as a button, sits at the message's right. Callers add their
+/// other children under the message.
+#[must_use]
+pub fn alert_frame(
+    id: impl Into<ElementId>,
+    variant: AlertVariant,
+    message: impl Into<SharedString>,
+    aside: Option<AnyElement>,
+    cx: &App,
+) -> Div {
+    let toned = |color: Hsla| {
+        (
+            color.mix_oklab(transparent_white(), 0.3),
+            color.mix_oklab(transparent_white(), 0.04),
+        )
+    };
+    let (id, message) = (id.into(), message.into());
+    // The variant constructors also set the variant's icon.
+    let ((border, background), alert) = match variant {
+        AlertVariant::Default => (
+            (cx.theme().border, cx.theme().background),
+            Alert::new(id, message),
+        ),
+        AlertVariant::Info => (toned(cx.theme().info), Alert::info(id, message)),
+        AlertVariant::Success => (toned(cx.theme().success), Alert::success(id, message)),
+        AlertVariant::Warning => (toned(cx.theme().warning), Alert::warning(id, message)),
+        AlertVariant::Error => (toned(cx.theme().danger), Alert::error(id, message)),
+    };
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(border)
+        .bg(background)
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(alert.small().p_0().border_0().bg(transparent_black())),
+                )
+                .children(aside),
+        )
 }
 
 /// Loading shimmer with the app's highlight; inherits the parent's text style.

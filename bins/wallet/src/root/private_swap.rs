@@ -76,6 +76,7 @@ pub(super) use ui_fixture::hardware_unlock_warning as ui_fixture_hardware_unlock
 pub(super) use ui_fixture::holds_delivery as ui_fixture_holds_delivery;
 #[cfg(debug_assertions)]
 pub(super) use ui_fixture::holds_send_review as ui_fixture_holds_send_review;
+pub(super) use ui_fixture::locked_sell_value as ui_fixture_locked_sell_value;
 pub(super) use ui_fixture::refund_dialog_state as ui_fixture_refund_dialog_state;
 pub(super) use ui_fixture::send_asset as ui_fixture_send_asset;
 pub(super) use ui_fixture::setup_swap_token as ui_fixture_setup_swap_token;
@@ -176,7 +177,7 @@ mod ui_fixture {
         None
     }
 
-    pub(super) const fn locked_sell_value(
+    pub(in crate::root) const fn locked_sell_value(
         _token: alloy::primitives::Address,
         _wrapped_native: Option<alloy::primitives::Address>,
     ) -> Option<alloy::primitives::U256> {

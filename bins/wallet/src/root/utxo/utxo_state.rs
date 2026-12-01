@@ -47,10 +47,14 @@ impl WalletRoot {
             .get(&self.last_evm_chain)
             .and_then(ChainUtxoState::poi_refresh_session)
             .is_some();
-        self.executor_locked_note_count = self
+        let note_locks = self
             .selected_chain_session()
-            .and_then(|session| session.note_locks().ok())
-            .map_or(0, |locks| locks.executor_note_count());
+            .map(|session| (session.chain_id, session.note_locks()));
+        self.executor_locked_note_count = note_locks
+            .as_ref()
+            .and_then(|(_, locks)| locks.as_ref().ok())
+            .map_or(0, wallet_ops::WalletNoteLocks::executor_note_count);
+        self.record_note_locks(note_locks, cx);
         let finality_context = self.utxo_finality_context();
         self.utxo_table.update(cx, |state, cx| {
             state.delegate_mut().set_rows(
@@ -63,6 +67,46 @@ impl WalletRoot {
         });
         // Activity's received rows and private statuses read the same snapshot.
         self.refresh_wallet_activity(cx);
+    }
+
+    /// Keep each token's locked total from `read`, the selected chain's lock read. A change
+    /// on the same chain, a partial release included, re-checks open spend forms there.
+    pub(in crate::root) fn record_note_locks(
+        &mut self,
+        read: Option<(u64, eyre::Result<wallet_ops::WalletNoteLocks>)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut amounts = read.and_then(|(chain_id, locks)| {
+            locks
+                .ok()
+                .map(|locks| (chain_id, locked_note_totals(&locks)))
+        });
+        if let Some((chain_id, totals)) = amounts.as_mut() {
+            totals.extend(self.ui_fixture_locked_note(*chain_id));
+        }
+        let previous = std::mem::replace(&mut self.locked_note_amounts, amounts);
+        let changed_chain = self
+            .locked_note_amounts
+            .as_ref()
+            .and_then(|(chain_id, current)| {
+                let (_, previous) = previous.filter(|(before, _)| before == chain_id)?;
+                (previous != *current).then_some(*chain_id)
+            });
+        if let Some(chain_id) = changed_chain {
+            self.revalidate_open_spend_form_estimates(chain_id, cx);
+        }
+    }
+
+    /// Debug UI fixture: the part of `chain_id`'s stand-in wrapped native token that
+    /// `max:locked` locks. `None` in every other mode and in release builds.
+    fn ui_fixture_locked_note(&self, chain_id: u64) -> Option<(alloy::primitives::Address, U256)> {
+        let wrapped = self
+            .effective_chain_configs
+            .get(chain_id)?
+            .wrapped_native_token?;
+        let locked =
+            crate::root::private_swap::ui_fixture_locked_sell_value(wrapped, Some(wrapped))?;
+        Some((wrapped, locked))
     }
 
     fn utxo_finality_context(&self) -> UtxoFinalityContext {
@@ -227,4 +271,22 @@ impl WalletRoot {
         );
         Some(row)
     }
+}
+
+/// The total each token's notes hold across every lock in `locks`, without zero totals.
+fn locked_note_totals(
+    locks: &wallet_ops::WalletNoteLocks,
+) -> std::collections::BTreeMap<alloy::primitives::Address, U256> {
+    let mut totals = std::collections::BTreeMap::new();
+    let notes = locks
+        .executor()
+        .iter()
+        .map(wallet_ops::ExecutorInputLock::notes)
+        .chain([locks.local_pending(), locks.chain_pending()]);
+    for (token, amount) in notes.flat_map(wallet_ops::LockedNotes::amounts) {
+        let total: &mut U256 = totals.entry(token).or_default();
+        *total = total.saturating_add(amount);
+    }
+    totals.retain(|_, total| !total.is_zero());
+    totals
 }

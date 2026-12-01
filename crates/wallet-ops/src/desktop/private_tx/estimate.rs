@@ -183,23 +183,13 @@ pub async fn estimate_desktop_unshield_public_broadcaster_cost(
                 )
                 .map(|shape| shape.with_executor(uses_executor));
             }
-            let selection = unshield_selection_info_with_broadcaster_fee_token(
+            let selection = unshield_public_broadcaster_split_selection(
                 &utxos,
                 request.token,
                 request.fee_token,
-                split.receiver_amount,
-                split.fee_amount,
-                false,
-            )
-            .map_err(|error| {
-                public_broadcaster_build_error(
-                    error,
-                    split.fee_amount,
-                    split.fee_mode,
-                    same_token_fee,
-                    RAILGUN_PROTOCOL_FEE_BPS,
-                )
-            })?;
+                split,
+                same_token_fee,
+            )?;
             let shape =
                 unshield_approximate_shape(&selection, selection.max_spendable, request.unwrap)
                     .with_executor(uses_executor);
@@ -228,6 +218,34 @@ pub async fn estimate_desktop_unshield_public_broadcaster_cost(
     estimate.protocol_fee_amount = reported_amounts.protocol_fee_amount;
     estimate.native_top_up = native_top_up;
     Ok(estimate)
+}
+
+/// The Unshield estimate's note selection for one fee split, with a shortfall reported as the
+/// public broadcaster maximum entered amount.
+pub(crate) fn unshield_public_broadcaster_split_selection(
+    utxos: &[Utxo],
+    token: Address,
+    fee_token: Address,
+    split: PublicBroadcasterAmountSplit,
+    same_token_fee: bool,
+) -> Result<railgun_wallet::tx::UnshieldSelectionInfo> {
+    unshield_selection_info_with_broadcaster_fee_token(
+        utxos,
+        token,
+        fee_token,
+        split.receiver_amount,
+        split.fee_amount,
+        false,
+    )
+    .map_err(|error| {
+        public_broadcaster_build_error(
+            error,
+            split.fee_amount,
+            split.fee_mode,
+            same_token_fee,
+            RAILGUN_PROTOCOL_FEE_BPS,
+        )
+    })
 }
 
 /// The estimate includes `gas_limit_buffer`, which self-broadcast adds to the RPC estimate.

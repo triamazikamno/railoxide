@@ -152,6 +152,7 @@ impl WalletRoot {
         let focus_recipient_input = self.unshield_forms[&key].recipient_input.clone();
         self.private_action_form = Some(PrivateActionFormState {
             focus: cx.focus_handle(),
+            review_locked_notes_focus: cx.focus_handle(),
             kind: DeliveryFormKind::Unshield,
             key,
         });

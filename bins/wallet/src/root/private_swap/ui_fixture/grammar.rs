@@ -89,6 +89,7 @@ fn max_state(state: &str) -> Option<Max> {
     Some(match state {
         "fragmented" => Max::Fragmented,
         "locked" => Max::Locked,
+        "locked-long" => Max::LockedLong,
         _ => return None,
     })
 }

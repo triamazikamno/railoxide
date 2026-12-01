@@ -1,9 +1,9 @@
 use super::*;
 use crate::root::private_action::{
-    RecipientSuggestionDirection, filtered_recipient_options,
+    RecipientSuggestionDirection, filtered_recipient_options, format_desktop_form_error,
     hardware_wallet_recipient_source_from_metadata, recipient_option_display_address,
     recipient_query_is_valid, recipient_suggestion_filter_query,
-    recipient_suggestion_index_after_move,
+    recipient_suggestion_index_after_move, set_programmatic_amount_input_value,
 };
 
 #[test]
@@ -95,6 +95,165 @@ fn form_error_formats_broadcaster_max_in_token_units() {
         formatted,
         "Max POI-verified entered amount for public broadcaster: 388.58577 USDC. Try a smaller amount or switch fee mode."
     );
+}
+
+#[test]
+fn desktop_form_error_explains_an_unusable_broadcaster_max() {
+    const UNUSABLE: &str =
+        "Spendable POI-verified notes can't fund this payment and its broadcaster fee right now.";
+    let usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+        .parse::<Address>()
+        .expect("usdc address");
+    let weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+        .parse::<Address>()
+        .expect("weth address");
+    let asset = UnshieldAsset {
+        chain_id: 1,
+        token: usdc,
+        label: "USDC".to_string(),
+        decimals: Some(6),
+        total: U256::ZERO,
+        poi_verified_total: U256::ZERO,
+        max_batched: U256::ZERO,
+        icon_path: None,
+    };
+    let error = |max: u64| {
+        format!(
+            "build public broadcaster unshield proof: public broadcaster max entered amount: {max}"
+        )
+    };
+    let fee = Some(U256::from(10));
+
+    // A zero maximum, a fee-only maximum, and a zero maximum with the fee paid in WETH.
+    for (max, fee_token, deducted_fee) in [(0, usdc, None), (10, usdc, fee), (0, weth, None)] {
+        assert_eq!(
+            format_desktop_form_error(&error(max), &asset, fee_token, deducted_fee, None),
+            UNUSABLE
+        );
+    }
+    assert_eq!(
+        format_desktop_form_error(&error(388_585_770), &asset, usdc, fee, None),
+        "Max POI-verified entered amount for public broadcaster: 388.58577 USDC. Try a smaller amount or switch fee mode."
+    );
+    // Browser drafts keep their wording.
+    assert_eq!(
+        format_form_error_for_asset(&error(0), &asset, usdc, None),
+        "Max POI-verified entered amount for public broadcaster: 0 USDC. Try a smaller amount or switch fee mode."
+    );
+}
+
+/// The render-time adjustment keeps the amount and error for a maximum the spend can't use, and
+/// lowers the amount and starts a new estimate otherwise.
+#[gpui::test]
+fn broadcaster_max_adjustment_skips_an_unusable_max(cx: &mut gpui::TestAppContext) {
+    let path = temp_wallet_db_root("unusable-broadcaster-max");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    let token = Address::repeat_byte(0x31);
+    let asset = UnshieldAsset {
+        chain_id: 1,
+        token,
+        label: "TKN".to_string(),
+        decimals: None,
+        total: U256::from(100),
+        poi_verified_total: U256::from(100),
+        max_batched: U256::from(100),
+        icon_path: None,
+    };
+    let key = UnshieldAssetKey::from_asset(&asset);
+    let candidate = wallet_ops::public_broadcaster_candidates(
+        &[fee_row(1, token, "unusable-max")],
+        1,
+        token,
+        SystemTime::now(),
+        wallet_ops::BroadcasterFeePolicy::default(),
+        None,
+    )
+    .pop()
+    .unwrap();
+    let fee = Some(U256::from(10));
+    // (reported maximum, custom fee, fee token, fee mode, whether the amount is lowered)
+    let cases = [
+        (0, None, token, FeeHandlingMode::DeductFromAmount, false),
+        (10, fee, token, FeeHandlingMode::DeductFromAmount, false),
+        (10, fee, token, FeeHandlingMode::AddToAmount, true),
+        (
+            10,
+            fee,
+            Address::repeat_byte(0x32),
+            FeeHandlingMode::DeductFromAmount,
+            true,
+        ),
+    ];
+
+    for kind in [DeliveryFormKind::Send, DeliveryFormKind::Unshield] {
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                // Each form opens alone, so Send is checked before Unshield replaces it.
+                match kind {
+                    DeliveryFormKind::Send => root.initialize_send_form(asset.clone(), window, cx),
+                    DeliveryFormKind::Unshield => {
+                        root.initialize_unshield_form(asset.clone(), window, cx);
+                    }
+                }
+                for (max, custom_fee, fee_token, fee_mode, lowered) in cases {
+                    let error =
+                        Arc::<str>::from(format!("public broadcaster max entered amount: {max}"));
+                    macro_rules! adjust {
+                        ($forms:ident) => {{
+                            let form = root.$forms.get_mut(&key).expect("open form");
+                            form.delivery_mode = DeliveryMode::PublicBroadcaster;
+                            form.custom_fee_amount = custom_fee;
+                            form.selected_fee_token = fee_token;
+                            form.fee_mode = fee_mode;
+                            form.error = Some(Arc::clone(&error));
+                            form.cost_estimate =
+                                Some(public_broadcaster_cost_estimate(candidate.clone()));
+                            form.pending_programmatic_amount_input = Some("11".to_owned());
+                            set_programmatic_amount_input_value(
+                                &form.amount_input,
+                                "11".to_owned(),
+                                window,
+                                cx,
+                            );
+                            root.apply_public_broadcaster_error_amount_adjustments(window, cx);
+                            let form = &root.$forms[&key];
+                            (
+                                form.amount_input.read(cx).value().to_string(),
+                                form.error.clone(),
+                                form.cost_estimate.is_some(),
+                            )
+                        }};
+                    }
+                    let (amount, form_error, shown_estimate) = match kind {
+                        DeliveryFormKind::Send => adjust!(send_forms),
+                        DeliveryFormKind::Unshield => adjust!(unshield_forms),
+                    };
+                    // Only a newly scheduled estimate drops the shown one, even when it then
+                    // stops early for the blank recipient.
+                    let expected = if lowered {
+                        ("10", None, false)
+                    } else {
+                        ("11", Some(&*error), true)
+                    };
+                    assert_eq!(
+                        (amount.as_str(), form_error.as_deref(), shown_estimate),
+                        expected,
+                        "{kind:?}: maximum {max}, {fee_mode:?}, fee token {fee_token}"
+                    );
+                }
+            });
+        });
+    }
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

@@ -179,6 +179,66 @@ fn custom_broadcaster_fee_drives_note_selection_and_recipient_amounts() {
     }
 }
 
+/// When no single tree can pay a same-token custom fee, the Unshield estimate reports the fee
+/// itself as the maximum in deduct mode and zero in add-on-top mode, though the notes cover both
+/// debits. The wallet forms treat both values as unusable.
+#[test]
+fn unshield_estimate_reports_fee_only_or_zero_max_when_no_tree_pays_the_fee() {
+    let token = address(0x25);
+    let utxos = [utxo(token, 6, 0, 0).utxo, utxo(token, 6, 1, 1).utxo];
+    let broadcaster = eligible_public_broadcasters(
+        &[fee_row(
+            1,
+            token,
+            1_000_000_000_000_000_000,
+            0.9,
+            "fee-only-max",
+        )],
+        1,
+        token,
+        SystemTime::now(),
+    )
+    .remove(0);
+    let fee = uint!(10_U256);
+    for (entered, mode, expected) in [
+        (
+            uint!(11_U256),
+            FeeHandlingMode::DeductFromAmount,
+            "public broadcaster max entered amount: 10",
+        ),
+        (
+            U256::ONE,
+            FeeHandlingMode::AddToAmount,
+            "public broadcaster max entered amount: 0",
+        ),
+    ] {
+        let error = approximate_public_broadcaster_cost(
+            broadcaster.clone(),
+            crate::GAS_LIMIT_BUFFER,
+            token,
+            token,
+            entered,
+            mode,
+            RAILGUN_PROTOCOL_FEE_BPS,
+            100,
+            fee,
+            Some(fee),
+            |split| {
+                let selection = crate::unshield_public_broadcaster_split_selection(
+                    &utxos, token, token, split, true,
+                )?;
+                Ok(unshield_approximate_shape(
+                    &selection,
+                    selection.max_spendable,
+                    false,
+                ))
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "{mode:?}: {error}");
+    }
+}
+
 #[test]
 fn fee_handling_mode_deducts_or_adds_fee() {
     let entered = uint!(100_U256);
