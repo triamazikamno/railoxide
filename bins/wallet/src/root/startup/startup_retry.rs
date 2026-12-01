@@ -156,7 +156,7 @@ impl WalletStartupRoot {
                     marker_path = %marker_path.display(),
                     "requested Tor state reset on next wallet startup; quitting wallet"
                 );
-                cx.quit();
+                crate::quit_wallet(cx);
             }
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, "failed to request Tor state reset during startup");

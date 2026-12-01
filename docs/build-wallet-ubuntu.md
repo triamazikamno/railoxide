@@ -113,8 +113,8 @@ SUBSYSTEMS=="usb", ATTRS{idVendor}=="2581", ATTRS{idProduct}=="1b7c|2b7c|3b7c|4b
 # Blue, Nano S, Nano X, Nano S Plus, Stax, Flex, Ledger test devices
 SUBSYSTEMS=="usb", ATTRS{idVendor}=="2c97", TAG+="uaccess", TAG+="udev-acl"
 
-# hidraw access for hidraw-based libraries
-KERNEL=="hidraw*", ATTRS{idVendor}=="2c97", MODE="0666"
+# hidraw access for hidraw-based tools such as Ledger Live, for the logged-in user only
+KERNEL=="hidraw*", ATTRS{idVendor}=="2c97", TAG+="uaccess", TAG+="udev-acl"
 EOF
 ```
 

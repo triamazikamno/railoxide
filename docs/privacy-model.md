@@ -51,6 +51,8 @@ Services that may observe request metadata include:
 
 Token metadata is built in or user-configured. Price anchors for evaluating transaction fees are read from on-chain oracles through configured RPC providers, not through a separate token telemetry service.
 
+When RailOxide refreshes a Public account's balances, it queries every token set up for that chain. In built-in Tor mode, each account is read over its own circuit, except on endpoints set to Direct. Accounts are read in random order with short random pauses, which makes linking them by timing harder but not impossible. If a balance read goes to an endpoint set to Direct, that provider sees your IP address and can link it to the accounts it reads. The built-in token list is the same in every RailOxide wallet. Whether you added a custom token in Settings or approved a dapp's request to watch it, the same token list applies across wallets in the profile. An RPC provider that sees that token queried for several accounts on the chain can use it to link them. A dapp can propose a token no one else uses for this purpose, but it learns nothing unless it works with the RPC provider.
+
 Self-broadcast and public-account actions may preflight or submit against multiple configured RPC providers for reliability. Each selected provider can observe the public transaction metadata it receives.
 
 Artifact gateways can observe artifact downloads, including timing and requested artifact paths. With the recommended Tor or proxy modes, those requests are routed through the selected network path. In direct mode, gateways can also observe your network address.

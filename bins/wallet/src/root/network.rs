@@ -783,7 +783,7 @@ impl WalletRoot {
         if !self.network_status.tor_state_reset_confirming {
             return;
         }
-        if reset_tor_state_and_quit(&self.options.db_path, || cx.quit()).is_err() {
+        if reset_tor_state_and_quit(&self.options.db_path, || crate::quit_wallet(cx)).is_err() {
             self.network_status.error = Some(Arc::from(GatewayNetworkError::ResetFailed.message()));
             self.network_status.tor_state_reset_confirming = false;
             cx.notify();

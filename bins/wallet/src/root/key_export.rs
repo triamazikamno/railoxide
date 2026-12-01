@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
     sync::Arc,
 };
@@ -39,12 +39,18 @@ pub(super) struct KeyExportState {
     wallet_source: Option<WalletSource>,
     wallet_context_kind: Option<WalletSoftwareContextKind>,
     base_profile_uuid: Option<Arc<str>>,
+    /// Owned by the open export dialog, so closing it by any path wipes the secrets.
+    secrets: Weak<RefCell<KeyExportSecrets>>,
+}
+
+#[derive(Default)]
+struct KeyExportSecrets {
     mnemonic: Option<Zeroizing<String>>,
     shareable_viewing_key: Option<Zeroizing<String>>,
 }
 
 impl KeyExportState {
-    fn begin(&mut self, wallet: &WalletMetadataBundle) {
+    fn begin(&mut self, wallet: &WalletMetadataBundle) -> Rc<RefCell<KeyExportSecrets>> {
         self.clear_values();
         self.wallet_id = Some(Arc::from(wallet.wallet_uuid.clone()));
         self.wallet_label = Some(Arc::from(wallet.label.clone()));
@@ -54,6 +60,9 @@ impl KeyExportState {
             .software_context
             .as_ref()
             .map(|context| Arc::from(context.base_profile_uuid.clone()));
+        let secrets = Rc::default();
+        self.secrets = Rc::downgrade(&secrets);
+        secrets
     }
 
     fn clear(&mut self) {
@@ -66,8 +75,28 @@ impl KeyExportState {
     }
 
     fn clear_values(&mut self) {
-        self.mnemonic = None;
-        self.shareable_viewing_key = None;
+        if let Some(secrets) = self.secrets.upgrade() {
+            *secrets.borrow_mut() = KeyExportSecrets::default();
+        }
+        self.secrets = Weak::new();
+    }
+
+    /// Hands a revealed secret to the open export dialog; with the dialog gone it is dropped.
+    fn store(&self, store: impl FnOnce(&mut KeyExportSecrets)) {
+        if let Some(secrets) = self.secrets.upgrade() {
+            store(&mut secrets.borrow_mut());
+        }
+    }
+
+    #[cfg(test)]
+    fn is_revealed(&self, kind: KeyExportSecretKind) -> bool {
+        self.secrets.upgrade().is_some_and(|secrets| {
+            let secrets = secrets.borrow();
+            match kind {
+                KeyExportSecretKind::Mnemonic => secrets.mnemonic.is_some(),
+                KeyExportSecretKind::ShareableViewingKey => secrets.shareable_viewing_key.is_some(),
+            }
+        })
     }
 }
 
@@ -300,12 +329,13 @@ impl WalletRoot {
             return;
         };
         window.close_all_dialogs(cx);
-        self.key_export.begin(&wallet);
+        let secrets = self.key_export.begin(&wallet);
 
         let root = cx.entity();
         let dialog_width = (window.viewport_size().width * 0.92).min(KEY_EXPORT_DIALOG_WIDTH);
         let dialog_max_height = dialog_max_height(window);
         let content_width = secondary_dialog_content_width(dialog_width);
+        // The builder holds the only strong `secrets`, so dropping the dialog drops them.
         window.open_wallet_dialog(cx, move |dialog, _window, cx| {
             let close_root = root.clone();
             let content_root = root.clone();
@@ -318,11 +348,11 @@ impl WalletRoot {
                         root.clear_key_export_dialog_state(window, cx);
                     });
                 })
-                .child(
-                    content_root
-                        .read(cx)
-                        .render_key_export_dialog_content(&content_root, content_width),
-                )
+                .child(content_root.read(cx).render_key_export_dialog_content(
+                    &content_root,
+                    content_width,
+                    &secrets.borrow(),
+                ))
         });
     }
 
@@ -387,7 +417,7 @@ impl WalletRoot {
     }
 
     fn reveal_key_export_secret(
-        &mut self,
+        &self,
         kind: KeyExportSecretKind,
         password: &Zeroizing<String>,
         cx: &mut Context<'_, Self>,
@@ -401,7 +431,7 @@ impl WalletRoot {
     }
 
     fn reveal_key_export_mnemonic(
-        &mut self,
+        &self,
         password: &Zeroizing<String>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), Arc<str>> {
@@ -420,7 +450,8 @@ impl WalletRoot {
 
         match store.export_wallet_mnemonic_for_context(password, wallet_id.as_ref()) {
             Ok(mnemonic) => {
-                self.key_export.mnemonic = Some(mnemonic);
+                self.key_export
+                    .store(|secrets| secrets.mnemonic = Some(mnemonic));
                 cx.notify();
                 Ok(())
             }
@@ -439,7 +470,7 @@ impl WalletRoot {
     }
 
     fn reveal_key_export_shareable_viewing_key(
-        &mut self,
+        &self,
         password: &Zeroizing<String>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), Arc<str>> {
@@ -464,7 +495,8 @@ impl WalletRoot {
 
         match result {
             Ok(shareable_viewing_key) => {
-                self.key_export.shareable_viewing_key = Some(shareable_viewing_key);
+                self.key_export
+                    .store(|secrets| secrets.shareable_viewing_key = Some(shareable_viewing_key));
                 cx.notify();
                 Ok(())
             }
@@ -486,6 +518,7 @@ impl WalletRoot {
         &self,
         root: &Entity<Self>,
         content_width: Pixels,
+        secrets: &KeyExportSecrets,
     ) -> gpui::Div {
         let wallet_label = self
             .key_export
@@ -510,11 +543,23 @@ impl WalletRoot {
                 }),
             )
             .child(app_muted_text(format!("Selected wallet: {wallet_label}")).whitespace_normal())
-            .child(self.render_mnemonic_export_row(root, source))
-            .child(self.render_shareable_viewing_key_export_row(root, source))
+            .child(Self::render_mnemonic_export_row(
+                root,
+                source,
+                secrets.mnemonic.as_ref(),
+            ))
+            .child(Self::render_shareable_viewing_key_export_row(
+                root,
+                source,
+                secrets.shareable_viewing_key.as_ref(),
+            ))
     }
 
-    fn render_mnemonic_export_row(&self, root: &Entity<Self>, source: WalletSource) -> gpui::Div {
+    fn render_mnemonic_export_row(
+        root: &Entity<Self>,
+        source: WalletSource,
+        mnemonic: Option<&Zeroizing<String>>,
+    ) -> gpui::Div {
         if !key_export_mnemonic_available(source) {
             return render_key_export_unavailable_row(
                 "Mnemonic seed",
@@ -527,14 +572,14 @@ impl WalletRoot {
             "Mnemonic seed",
             "Show mnemonic seed",
             "wallet-key-export-mnemonic-copy",
-            self.key_export.mnemonic.as_ref(),
+            mnemonic,
         )
     }
 
     fn render_shareable_viewing_key_export_row(
-        &self,
         root: &Entity<Self>,
         source: WalletSource,
+        shareable_viewing_key: Option<&Zeroizing<String>>,
     ) -> gpui::Div {
         let help = if source.is_hardware_derived() {
             "Requires the matching hardware-derived Private wallet view session to be active. Unlock/select the matching hardware wallet first."
@@ -547,7 +592,7 @@ impl WalletRoot {
             "Shareable view-only key",
             "Show view-only key",
             "wallet-key-export-view-only-copy",
-            self.key_export.shareable_viewing_key.as_ref(),
+            shareable_viewing_key,
         )
         .child(app_muted_text(help).whitespace_normal())
     }
@@ -775,6 +820,7 @@ const fn key_export_warning_copy() -> &'static str {
 
 #[cfg(test)]
 mod device_auth_tests {
+    use super::KeyExportSecretKind::{Mnemonic, ShareableViewingKey};
     use super::*;
 
     struct DialogWindow;
@@ -843,10 +889,10 @@ mod device_auth_tests {
                         dialog.finish_device_auth(DeviceAuthMethod::TouchId, outcome, window, cx);
                     });
                     assert!(
-                        root.read(cx).key_export.mnemonic.is_none(),
+                        !root.read(cx).key_export.is_revealed(Mnemonic),
                         "dismissed prompt retained a mnemonic"
                     );
-                    assert!(root.read(cx).key_export.shareable_viewing_key.is_none());
+                    assert!(!root.read(cx).key_export.is_revealed(ShareableViewingKey));
                     assert_eq!(
                         window.has_active_dialog(cx),
                         dismissal == "cancel",
@@ -869,8 +915,11 @@ mod device_auth_tests {
                     cx,
                 );
             });
-            assert!(root.read(cx).key_export.mnemonic.is_some());
+            assert!(root.read(cx).key_export.is_revealed(Mnemonic));
             assert!(window.has_active_dialog(cx));
+            // Settings closes every dialog without its `on_close`.
+            root.update(cx, |root, cx| root.open_settings_from_shortcut(window, cx));
+            assert!(!root.read(cx).key_export.is_revealed(Mnemonic));
             window.remove_window();
         });
     }

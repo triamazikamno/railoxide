@@ -217,6 +217,21 @@ const fn page_start(index: u32) -> u32 {
 /// The most indexes the summary lists before summarizing the rest.
 const SUMMARY_LISTED_INDEXES: usize = 8;
 
+/// How many of `route`'s Sensitive endpoints are set to Direct, and how many it has. Those
+/// bypass Tor and the proxy, so they see the addresses they read with your IP.
+pub(super) fn sensitive_direct_endpoints(route: &wallet_ops::RpcChainRoute) -> (usize, usize) {
+    route
+        .for_class(RpcTrafficClass::Sensitive)
+        .map_or((0, 0), |route| {
+            let direct = route
+                .endpoints()
+                .iter()
+                .filter(|url| route.endpoint_transport(url.expose_url()) == RpcTransport::Direct)
+                .count();
+            (direct, route.endpoints().len())
+        })
+}
+
 /// The rows and warning of the summary shown before a balance check of `indexes` sends any
 /// address.
 fn balance_check_summary(
@@ -242,18 +257,7 @@ fn balance_check_summary(
     } else {
         format!("About {} min", (seconds + 30) / 60)
     };
-    // Endpoints set to Direct bypass Tor and the proxy, so they see the addresses with your IP.
-    let (direct, total) = chain
-        .rpc_route
-        .for_class(RpcTrafficClass::Sensitive)
-        .map_or((0, 0), |route| {
-            let direct = route
-                .endpoints()
-                .iter()
-                .filter(|url| route.endpoint_transport(url.expose_url()) == RpcTransport::Direct)
-                .count();
-            (direct, route.endpoints().len())
-        });
+    let (direct, total) = sensitive_direct_endpoints(&chain.rpc_route);
     let (route, warning) = match mode {
         WalletNetworkMode::Tor | WalletNetworkMode::Proxy if direct > 0 && direct == total => (
             "Directly to a randomly chosen provider, because this chain's Sensitive endpoints are set to Direct. The addresses aren't isolated from each other",

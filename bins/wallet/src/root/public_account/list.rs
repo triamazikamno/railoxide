@@ -35,7 +35,7 @@ use std::cmp::Reverse;
 use ui::hint::hint_card;
 
 use wallet_ops::{
-    PublicBalanceSnapshot, TokenAnchorRateCache, settings::PublicAccountSort,
+    PublicBalanceSnapshot, TokenAnchorRateCache, WalletNetworkMode, settings::PublicAccountSort,
     vault::PublicAccountMetadata,
 };
 
@@ -48,32 +48,63 @@ use crate::root::public_balances::{
 
 const PUBLIC_READ_HELP_TITLE: &str = "How balances are read";
 
-/// The "How balances are read" card. `unisolated_mode` names the network mode when balance
-/// reads aren't isolated, and is `None` in built-in Tor.
-fn public_read_help_card(unisolated_mode: Option<&'static str>, window: &Window) -> gpui::Div {
+const TOR_READS: &str = "Each account is read over its own Tor circuit, opened for that read \
+     and closed after it. No other account and no other wallet traffic uses that circuit.";
+
+/// The "How balances are read" card in network `mode`. `(direct, total)` counts the chain's
+/// Sensitive endpoints set to Direct, and all of them. Direct mode ignores the counts.
+fn public_read_help_card(
+    mode: WalletNetworkMode,
+    (direct, total): (usize, usize),
+    window: &Window,
+) -> gpui::Div {
     let paragraph = |text: SharedString| div().whitespace_normal().child(text);
-    let route = unisolated_mode.map_or_else(
-        || {
-            SharedString::from(
-                "Each account is read over its own Tor circuit, opened for that \
-                 read and closed after it. No other account and no other wallet \
-                 traffic uses that circuit.",
+    let route: SharedString = match mode {
+        WalletNetworkMode::Tor | WalletNetworkMode::Proxy if direct > 0 && direct == total => {
+            let skipped = if mode == WalletNetworkMode::Tor {
+                "Tor"
+            } else {
+                "the proxy"
+            };
+            format!(
+                "This chain's Sensitive endpoints are all set to Direct, so balance reads skip \
+                 {skipped}. The providers see your IP address and can link the accounts they \
+                 read to each other and to you."
             )
-        },
-        |mode| {
-            SharedString::from(format!(
-                "In {mode} mode, balance reads aren't isolated: they share the \
-                 wallet's connection with other wallet traffic. Each account still \
-                 gets its own requests."
-            ))
-        },
-    );
+            .into()
+        }
+        WalletNetworkMode::Tor if direct > 0 => format!(
+            "{TOR_READS} Endpoints set to Direct are the exception: they get reads without \
+             Tor, see your IP address and can link the accounts they read."
+        )
+        .into(),
+        WalletNetworkMode::Tor => TOR_READS.into(),
+        WalletNetworkMode::Proxy if direct > 0 => "In proxy mode, each account gets its own \
+             requests. Reads through the proxy share it with other wallet traffic. A provider \
+             set to Direct gets its reads without the proxy, sees your IP address and can link \
+             the accounts it reads."
+            .into(),
+        // `mode` displays as "proxy" or "direct".
+        WalletNetworkMode::Proxy | WalletNetworkMode::Direct => format!(
+            "In {mode} mode, balance reads aren't isolated: they share the \
+             wallet's connection with other wallet traffic. Each account still \
+             gets its own requests."
+        )
+        .into(),
+    };
     hint_card(PUBLIC_READ_HELP_TITLE, ui::theme::INFO, window)
         .child(paragraph(route))
         .child(paragraph(
             "Several accounts are read one at a time, in random order, with a short \
-             random pause between them, so the RPC provider can't link them by \
-             timing."
+             random pause between them. That makes it harder for the RPC provider to \
+             link them by timing, not impossible."
+                .into(),
+        ))
+        .child(paragraph(
+            "Each read asks for every token set up for this chain. Built-in tokens are \
+             the same in every RailOxide wallet, but a token you or a dapp added makes \
+             the reads recognizable, so the RPC provider can link your accounts on \
+             this chain."
                 .into(),
         ))
         .child(paragraph(
@@ -194,6 +225,21 @@ impl WalletRoot {
         self.effective_chain_configs
             .get(self.last_evm_chain)
             .is_some_and(|chain| chain.native_usd_oracle.is_some())
+    }
+
+    /// What the "How balances are read" card needs: the network mode, and how many of the
+    /// listed network's Sensitive endpoints are Direct, of all.
+    fn public_read_help_context(&self) -> (WalletNetworkMode, (usize, usize)) {
+        let route = if self.tron_selected() {
+            self.tron_public.route.as_ref()
+        } else {
+            self.effective_chain_configs
+                .get(self.last_evm_chain)
+                .map(|chain| &chain.rpc_route)
+        };
+        let direct_endpoints =
+            route.map_or((0, 0), super::derive_preview::sensitive_direct_endpoints);
+        (self.http.network_mode(), direct_endpoints)
     }
 
     /// The listed network's accounts, active then inactive, after search, the empty-account
@@ -482,11 +528,7 @@ impl WalletRoot {
             secs if secs % 60 == 0 => format!("every {} minutes", secs / 60),
             secs => format!("every {secs} seconds"),
         };
-        let unisolated_mode = match self.http.network_mode() {
-            wallet_ops::WalletNetworkMode::Tor => None,
-            wallet_ops::WalletNetworkMode::Proxy => Some("proxy"),
-            wallet_ops::WalletNetworkMode::Direct => Some("direct"),
-        };
+        let (mode, direct_endpoints) = self.public_read_help_context();
         let help_open = self.public_form.refresh_help_open;
         let help_root = root.clone();
         let read_help = div()
@@ -495,7 +537,7 @@ impl WalletRoot {
             .when(!help_open, |this| {
                 this.tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::element(move |window, _| {
-                        public_read_help_card(unisolated_mode, window)
+                        public_read_help_card(mode, direct_endpoints, window)
                     })
                     .build(window, cx)
                 })
@@ -518,7 +560,7 @@ impl WalletRoot {
                             .debug_selector(|| "public-refresh-help-trigger".into()),
                     )
                     .content(move |_, window, _| {
-                        public_read_help_card(unisolated_mode, window)
+                        public_read_help_card(mode, direct_endpoints, window)
                             .debug_selector(|| "public-refresh-help-content".into())
                     }),
             );

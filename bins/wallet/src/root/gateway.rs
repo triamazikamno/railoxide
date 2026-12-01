@@ -713,7 +713,7 @@ impl WalletRoot {
                 return;
             }
             GatewayNetworkOperation::QuitAndReset => {
-                reset_tor_state_and_quit(&self.options.db_path, || cx.quit()).map_or(
+                reset_tor_state_and_quit(&self.options.db_path, || crate::quit_wallet(cx)).map_or(
                     GatewayNetworkOutcome::Failed {
                         error: GatewayNetworkError::ResetFailed,
                     },

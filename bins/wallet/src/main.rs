@@ -308,12 +308,26 @@ fn allows_trezor_client_event(metadata: &tracing::Metadata<'_>) -> bool {
     !metadata.target().starts_with("trezor_client") || *metadata.level() <= tracing::Level::INFO
 }
 
+/// Every wallet-initiated quit goes through here, so a copied secret is cleared before the event
+/// loop stops. On Wayland this is best effort: a clear queued after the compositor closes the
+/// window may never be flushed.
+pub(crate) fn quit_wallet(cx: &mut App) {
+    ui::clipboard::clear_copied_secret(cx);
+    cx.quit();
+}
+
 fn install_quit_behavior(app: &mut App) {
-    app.on_action(|_: &Quit, cx| cx.quit());
+    app.on_action(|_: &Quit, cx| quit_wallet(cx));
     app.on_window_closed(|cx, _window_id| {
         if cx.windows().is_empty() {
-            cx.quit();
+            quit_wallet(cx);
         }
+    })
+    .detach();
+    // Fallback for quits the platform starts (Dock Quit, logout, session end).
+    app.on_app_quit(|cx| {
+        ui::clipboard::clear_copied_secret(cx);
+        std::future::ready(())
     })
     .detach();
 
