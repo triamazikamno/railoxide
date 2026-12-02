@@ -158,6 +158,9 @@ impl DappResponseSender {
                                     WalletConnectRequestErrorKind::Unauthorized => {
                                         LocalProviderFailure::Unauthorized
                                     }
+                                    WalletConnectRequestErrorKind::LimitExceeded => {
+                                        LocalProviderFailure::LimitExceeded
+                                    }
                                     WalletConnectRequestErrorKind::Internal => {
                                         LocalProviderFailure::Internal
                                     }

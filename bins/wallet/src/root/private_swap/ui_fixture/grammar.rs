@@ -19,6 +19,7 @@ fn parse_keyword(value: &str) -> Option<Mode> {
         "logs" => Mode::Logs,
         "walletconnect-request" => Mode::WalletConnectRequest,
         "walletconnect-typed-data" => Mode::WalletConnectTypedData,
+        "walletconnect-flood" => Mode::WalletConnectFlood,
         "unshield" => Mode::Unshield,
         "hardware-derive" => Mode::HardwareDerive,
         "broadcaster-review" => Mode::BroadcasterReview,

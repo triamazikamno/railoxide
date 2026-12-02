@@ -8,8 +8,8 @@ pub(in crate::root::private_swap) fn route_error() -> bool {
 
 /// Whether a fixture mode is on. The form of a swap paid from a Public account then works
 /// without private funds, and its jobs are scripted. An `update-check:`, `logs`,
-/// `first-start:`, `walletconnect-request`, `walletconnect-typed-data` or `pool:` mode leaves
-/// swaps alone.
+/// `first-start:`, `walletconnect-request`, `walletconnect-typed-data`, `walletconnect-flood`
+/// or `pool:` mode leaves swaps alone.
 pub(in crate::root::private_swap) fn active() -> bool {
     mode().is_some_and(|mode| {
         !matches!(
@@ -19,6 +19,7 @@ pub(in crate::root::private_swap) fn active() -> bool {
                 | Mode::FirstStartOldNotice
                 | Mode::WalletConnectRequest
                 | Mode::WalletConnectTypedData
+                | Mode::WalletConnectFlood
                 | Mode::Pool(_)
         )
     })

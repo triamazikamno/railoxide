@@ -39,7 +39,7 @@ pub use network::{
 };
 #[path = "public_view.rs"]
 mod public_view;
-use crate::dapp_request::DappRequestControl;
+use crate::dapp_request::{DappRequestControl, MAX_APPROVALS};
 use approvals::{ApprovalDelivery, PendingApproval};
 pub use approvals::{GatewayApprovalAccount, GatewayApprovalRequest};
 #[path = "wallet_switch.rs"]
@@ -56,7 +56,6 @@ mod wallet_state;
 const LOG_TARGET: &str = module_path!();
 
 const APPROVAL_WINDOW: Duration = Duration::from_mins(5);
-const MAX_APPROVALS: usize = 16;
 const MAX_DOCUMENTS: usize = 1024;
 // Must stay >= the 256-port cap in extensions/railoxide/gateway-page-bridge.js.
 pub(super) const MAX_SESSION_DOCUMENTS: usize = 256;

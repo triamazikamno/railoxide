@@ -480,6 +480,14 @@ impl WalletConnectUiState {
         }
     }
 
+    fn next_auto_open_request_key(&self) -> Option<String> {
+        requests::next_walletconnect_auto_open_request_key(
+            &self.pending_requests,
+            &self.dismissed_request_dialog_keys,
+            &self.disconnecting_sessions,
+        )
+    }
+
     fn prune_dismissed_request_dialog_keys(&mut self) {
         self.dismissed_request_dialog_keys
             .retain(|key| self.pending_requests.contains_key(key));

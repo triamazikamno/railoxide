@@ -402,6 +402,136 @@ fn malformed_send_transaction_params_return_invalid_params_error() {
 }
 
 #[test]
+fn request_params_over_the_size_limit_get_a_limit_error() {
+    use wallet_ops::dapp_request::MAX_APPROVAL_PARAMS_LEN;
+    let (root_dir, store) = walletconnect_test_store();
+    let view_session = import_test_wallet(&store, "wc-params-limit", "WC Params Limit");
+    let account = store
+        .import_public_account(
+            TEST_PASSWORD,
+            &view_session,
+            TEST_IMPORTED_PRIVATE_KEY,
+            Some("Limit WC"),
+            true,
+        )
+        .expect("import public account");
+    let mut session = test_walletconnect_session("limit-session-topic");
+    session.selected_public_account_uuid = account.public_account_uuid.clone();
+    session.selected_public_account_scope = account.scope.clone();
+    let namespace = session
+        .approved_namespaces
+        .get_mut("eip155")
+        .expect("namespace");
+    namespace.accounts = vec![format!("eip155:1:{}", account.address)];
+    namespace.methods = vec!["personal_sign".to_owned()];
+    let address = account.address.to_string();
+    let message = WalletConnectRelayMessage {
+        topic: session.session_topic.clone(),
+        message: String::new(),
+    };
+    // A message this long makes the compact params exactly the limit.
+    let limit_message_len =
+        MAX_APPROVAL_PARAMS_LEN - serde_json::to_vec(&json!(["", address])).unwrap().len();
+    let process = |message_len: usize| {
+        let params = json!(["a".repeat(message_len), address]);
+        let request_params = json!({
+            "chainId": "eip155:1",
+            "request": { "method": "personal_sign", "params": params }
+        });
+        process_walletconnect_session_request_message(
+            &store,
+            &view_session,
+            &session,
+            &message,
+            &BTreeSet::from([1]),
+            95,
+            &request_params,
+            current_unix_seconds(),
+        )
+    };
+
+    assert!(matches!(
+        process(limit_message_len),
+        Ok(SessionMessageOutcome::Pending(_))
+    ));
+    let Err(failure) = process(limit_message_len + 1) else {
+        panic!("params over the limit should be refused before review");
+    };
+    assert_eq!(failure.kind, WalletConnectRequestErrorKind::LimitExceeded);
+
+    drop(store);
+    fs::remove_dir_all(root_dir).expect("remove temp db dir");
+}
+
+#[gpui::test]
+fn ended_sessions_free_pending_slots_and_drop_their_requests(cx: &mut gpui::TestAppContext) {
+    use wallet_ops::dapp_request::MAX_APPROVALS;
+    let path = temp_db_root();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        ui::theme::apply_zenburn_component_theme(cx);
+    });
+    let mut root = None;
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let entity = crate::root::tests::public_accounts::fixture_root(&path, &runtime, window, cx);
+        root = Some(entity.clone());
+        gpui_component::Root::new(entity, window, cx)
+    });
+    let root = root.unwrap();
+    let session_a = test_walletconnect_session("session-topic");
+    let mut session_b = test_walletconnect_session("b-topic");
+    session_b.session_uuid = "session-b".to_owned();
+    let request = |session: &WalletConnectSessionRecord, n: usize| {
+        let mut request =
+            test_walletconnect_request(&format!("{}:{n}", session.session_topic), None);
+        request.session_identity = DappSessionIdentity::walletconnect(session.session_uuid.clone());
+        (request, WalletConnectRequestRoute::from_session(session))
+    };
+    let result = |pending_requests, removed_sessions| WalletConnectRelayProcessingResult {
+        proposals: Vec::new(),
+        removed_pairings: Vec::new(),
+        pending_requests,
+        removed_sessions,
+        subscriptions: BTreeMap::new(),
+        error: None,
+    };
+
+    root.update(cx, |root, cx| {
+        root.walletconnect.sessions.push(session_b.clone());
+        // Session A is still being approved, so only the handoff map holds it.
+        root.walletconnect
+            .approval_handoff_sessions
+            .insert(session_a.session_topic.clone(), session_a.clone());
+        let flood = (1..=MAX_APPROVALS)
+            .map(|n| request(&session_a, n))
+            .collect();
+        root.apply_walletconnect_relay_processing_result(Ok(result(flood, Vec::new())), cx);
+        assert_eq!(root.walletconnect.pending_requests.len(), MAX_APPROVALS);
+        // A resync batch can end session A and still carry A's late request and B's request.
+        let batch = vec![request(&session_a, 0), request(&session_b, 1)];
+        let ended = vec![session_a.session_uuid.clone()];
+        root.apply_walletconnect_relay_processing_result(Ok(result(batch, ended)), cx);
+        let pending = root
+            .walletconnect
+            .pending_requests
+            .keys()
+            .collect::<Vec<_>>();
+        assert_eq!(pending, ["b-topic:1"]);
+    });
+
+    cx.update(|window, _| window.remove_window());
+    drop(host);
+    drop(root);
+    cx.run_until_parked();
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn walletconnect_transaction_request_preserves_explicit_execution_fields() {
     let from = alloy::primitives::Address::from([0x11; 20]);
     let to = alloy::primitives::Address::from([0x22; 20]);

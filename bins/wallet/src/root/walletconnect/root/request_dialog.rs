@@ -3,6 +3,9 @@ use gpui::StatefulInteractiveElement as _;
 use std::time::Duration;
 use ui::dialog::WalletDialogExt as _;
 
+/// More pending requests than this from one `WalletConnect` session add a Disconnect alert.
+const WALLETCONNECT_FLOOD_ALERT_THRESHOLD: usize = 2;
+
 impl WalletRoot {
     pub(in crate::root) fn open_next_walletconnect_request_dialog_if_idle(
         &mut self,
@@ -44,10 +47,7 @@ impl WalletRoot {
             self.walletconnect.request_dialog_deferred_logged = false;
             return;
         }
-        let Some(request_key) = next_walletconnect_auto_open_request_key(
-            &self.walletconnect.pending_requests,
-            &self.walletconnect.dismissed_request_dialog_keys,
-        ) else {
+        let Some(request_key) = self.walletconnect.next_auto_open_request_key() else {
             self.walletconnect.request_dialog_deferred_logged = false;
             return;
         };
@@ -166,7 +166,11 @@ impl WalletRoot {
                 .child(
                     content_root
                         .read(cx)
-                        .render_walletconnect_request_dialog_content(&content_root, content_width),
+                        .render_walletconnect_request_dialog_content(
+                            &content_root,
+                            content_width,
+                            cx,
+                        ),
                 )
         });
         cx.defer_in(window, |root, window, cx| {
@@ -233,6 +237,7 @@ impl WalletRoot {
         &self,
         root: &Entity<Self>,
         content_width: Pixels,
+        cx: &App,
     ) -> gpui::Stateful<gpui::Div> {
         let keyboard_root = root.clone();
         let focus_handle = self.walletconnect.request_dialog_focus.clone();
@@ -289,13 +294,78 @@ impl WalletRoot {
             content = content.child(Self::render_walletconnect_request_dialog_nav(root, &nav));
         }
         match self.walletconnect.pending_requests.get(request_key) {
-            Some(request) => {
-                content.child(self.render_walletconnect_request(root, request, content_width))
-            }
+            Some(request) => content
+                .children(self.render_walletconnect_request_flood_alert(root, request, cx))
+                .child(self.render_walletconnect_request(root, request, content_width)),
             None => content.child(app_muted_text(
                 "This dapp request was already resolved or is no longer available.",
             )),
         }
+    }
+
+    /// Offers to disconnect the shown request's `WalletConnect` session once it has more than
+    /// `WALLETCONNECT_FLOOD_ALERT_THRESHOLD` pending requests, since each one opens this dialog.
+    fn render_walletconnect_request_flood_alert(
+        &self,
+        root: &Entity<Self>,
+        request: &WalletConnectRequestUi,
+        cx: &App,
+    ) -> Option<gpui::Div> {
+        let session_uuid = request.session_identity.walletconnect_session_id()?;
+        let count = self
+            .walletconnect
+            .pending_requests
+            .values()
+            .filter(|pending| {
+                pending.session_identity.walletconnect_session_id() == Some(session_uuid)
+            })
+            .count();
+        if count <= WALLETCONNECT_FLOOD_ALERT_THRESHOLD {
+            return None;
+        }
+        let disconnecting = self
+            .walletconnect
+            .disconnecting_sessions
+            .contains(session_uuid);
+        // A just-approved session is in the approval handoff until the session list reloads, and
+        // Disconnect only finds listed sessions.
+        let listed = self
+            .walletconnect
+            .sessions
+            .iter()
+            .any(|session| session.session_uuid == session_uuid);
+        let disconnect_root = root.clone();
+        let session_uuid = Arc::<str>::from(session_uuid);
+        // Stays enabled during an approval of the same session, as Disconnect in the Sessions
+        // panel does. Accepted: that approval finishes on its own and its result stays in Activity.
+        let button = app_button(
+            "walletconnect-request-flood-disconnect",
+            if disconnecting {
+                "Disconnecting..."
+            } else {
+                "Disconnect"
+            },
+        )
+        .outline()
+        .small()
+        .loading(disconnecting)
+        .disabled(disconnecting || !listed)
+        .on_click(move |_event, window, cx| {
+            disconnect_root.update(cx, |root, cx| {
+                root.disconnect_walletconnect_session(&session_uuid, cx);
+                root.close_walletconnect_request_dialog(window, cx);
+            });
+        });
+        Some(ui::controls::alert_frame(
+            "walletconnect-request-flood",
+            gpui_component::alert::AlertVariant::Warning,
+            // The peer-supplied name stays out of wallet prose; the card below shows it sanitized.
+            format!(
+                "This dapp has sent {count} requests. Disconnecting removes them and stops new ones."
+            ),
+            Some(button.into_any_element()),
+            cx,
+        ))
     }
 
     pub(in crate::root::walletconnect) fn render_walletconnect_request_dialog_nav(

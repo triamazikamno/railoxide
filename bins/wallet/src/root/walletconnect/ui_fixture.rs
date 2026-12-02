@@ -1,6 +1,6 @@
-//! The debug UI fixture's `walletconnect-request` mode, whose contract is in the module doc of
-//! `private_swap/ui_fixture.rs`. Its one dapp request lives in memory, with no session, route
-//! or record, and nothing approves, quotes or answers it.
+//! The debug UI fixture's `walletconnect-request` modes, whose contract is in the module doc of
+//! `private_swap/ui_fixture.rs`. Their dapp requests live in memory, with no session, route or
+//! record, and nothing approves, quotes or answers them.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -26,6 +26,8 @@ sol! {
 
 const KEY: &str = "fixture:walletconnect-request";
 const TRANSPORT: &str = "fixture";
+/// The `walletconnect-flood` copies' session, which has no record.
+const FLOOD_SESSION_UUID: &str = "00000000-0000-4000-8000-000000000000";
 /// Uniswap's Permit2, which the canned transaction lets spend WETH without limit.
 const PERMIT2: Address = address!("0x000000000022D473030F116dDEE9F6B43aC78BA3");
 /// Uniswap's Universal Router, the spender of the canned typed data.
@@ -40,17 +42,18 @@ pub(super) const FEE_QUOTE: PublicActionGasFeeQuote = PublicActionGasFeeQuote {
     suggested_max_priority_fee_per_gas: 100_000_000,
 };
 
-/// Whether `request` is the fixture's canned one.
+/// Whether `request` is one of the fixture's canned ones. A relay request's key starts with its
+/// hex topic and a gateway one's with `gateway:`, so none starts with `KEY`.
 pub(super) fn is_fixture_request(request: &WalletConnectRequestUi) -> bool {
-    request.key == KEY && request.session_identity.transport == TRANSPORT
+    request.key.starts_with(KEY)
 }
 
 impl WalletRoot {
-    /// In the `walletconnect-request` mode, stage the canned request the first time the
-    /// unlocked wallet renders, so the request dialog opens on it.
+    /// In a `walletconnect-request` mode, stage the canned requests the first time the
+    /// unlocked wallet renders, so the request dialog opens on them.
     pub(in crate::root) fn stage_ui_fixture_walletconnect_request(&mut self) {
         static STAGED: AtomicBool = AtomicBool::new(false);
-        let Some(method) = crate::root::private_swap::ui_fixture_walletconnect_request()
+        let Some((method, copies)) = crate::root::private_swap::ui_fixture_walletconnect_request()
             .filter(|_| !STAGED.swap(true, Ordering::Relaxed))
         else {
             return;
@@ -71,9 +74,21 @@ impl WalletRoot {
             );
             return;
         };
-        self.walletconnect
-            .pending_requests
-            .insert(KEY.to_owned(), request);
+        if copies == 1 {
+            self.walletconnect
+                .pending_requests
+                .insert(KEY.to_owned(), request);
+            return;
+        }
+        for copy in 1..=copies {
+            let mut request = request.clone();
+            request.key = format!("{KEY}:{copy}");
+            request.session_identity =
+                DappSessionIdentity::walletconnect(FLOOD_SESSION_UUID.to_owned());
+            self.walletconnect
+                .pending_requests
+                .insert(request.key.clone(), request);
+        }
     }
 }
 

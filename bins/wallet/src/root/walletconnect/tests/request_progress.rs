@@ -363,7 +363,24 @@ fn handled_request_keys_suppress_completed_request_replay() {
 }
 
 #[test]
-fn auto_open_request_key_skips_dismissed_requests() {
+fn relay_pending_count_ignores_gateway_approvals() {
+    let mut gateway = test_walletconnect_request("gateway:approval", None);
+    gateway.session_identity = DappSessionIdentity {
+        transport: "gateway",
+        id: "approval".to_owned(),
+    };
+    let mut pending_requests = BTreeMap::from([(gateway.key.clone(), gateway)]);
+    for session in ["session-a", "session-b"] {
+        let mut request = test_walletconnect_request(&format!("{session}-topic:1"), None);
+        request.session_identity = DappSessionIdentity::walletconnect(session.to_owned());
+        pending_requests.insert(request.key.clone(), request);
+    }
+
+    assert_eq!(walletconnect_relay_pending_count(&pending_requests), 2);
+}
+
+#[test]
+fn auto_open_request_key_skips_dismissed_and_disconnecting_requests() {
     let mut pending_requests = BTreeMap::new();
     pending_requests.insert(
         "session-topic:1".to_owned(),
@@ -374,21 +391,31 @@ fn auto_open_request_key_skips_dismissed_requests() {
         test_walletconnect_request("session-topic:2", None),
     );
     let mut dismissed = BTreeSet::new();
+    let mut disconnecting = BTreeSet::new();
 
     assert_eq!(
-        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed).as_deref(),
+        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed, &disconnecting)
+            .as_deref(),
         Some("session-topic:1")
     );
 
     dismissed.insert("session-topic:1".to_owned());
     assert_eq!(
-        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed).as_deref(),
+        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed, &disconnecting)
+            .as_deref(),
         Some("session-topic:2")
     );
 
+    disconnecting.insert(test_walletconnect_session("session-topic").session_uuid);
+    assert_eq!(
+        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed, &disconnecting),
+        None
+    );
+
+    disconnecting.clear();
     dismissed.insert("session-topic:2".to_owned());
     assert_eq!(
-        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed),
+        next_walletconnect_auto_open_request_key(&pending_requests, &dismissed, &disconnecting),
         None
     );
 }

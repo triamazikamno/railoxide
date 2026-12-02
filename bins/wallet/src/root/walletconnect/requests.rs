@@ -457,14 +457,22 @@ pub(super) fn first_walletconnect_pending_request_key(
     pending_requests.keys().next().cloned()
 }
 
+/// Skips dismissed requests and those of a `WalletConnect` session being disconnected.
 pub(super) fn next_walletconnect_auto_open_request_key(
     pending_requests: &BTreeMap<String, WalletConnectRequestUi>,
     dismissed_request_dialog_keys: &BTreeSet<String>,
+    disconnecting_sessions: &BTreeSet<String>,
 ) -> Option<String> {
     pending_requests
-        .keys()
-        .find(|key| !dismissed_request_dialog_keys.contains(key.as_str()))
-        .cloned()
+        .iter()
+        .find(|(key, request)| {
+            !dismissed_request_dialog_keys.contains(key.as_str())
+                && !request
+                    .session_identity
+                    .walletconnect_session_id()
+                    .is_some_and(|session_uuid| disconnecting_sessions.contains(session_uuid))
+        })
+        .map(|(key, _)| key.clone())
 }
 
 pub(super) fn walletconnect_request_dialog_nav(
@@ -538,6 +546,21 @@ pub(super) fn walletconnect_request_should_queue(
     request_key: &str,
 ) -> bool {
     !pending_requests.contains_key(request_key) && !handled_request_keys.contains(request_key)
+}
+
+/// Browser-gateway approvals share `pending_requests` but are bounded by the gateway itself.
+pub(super) fn walletconnect_relay_pending_count(
+    pending_requests: &BTreeMap<String, WalletConnectRequestUi>,
+) -> usize {
+    pending_requests
+        .values()
+        .filter(|request| {
+            request
+                .session_identity
+                .walletconnect_session_id()
+                .is_some()
+        })
+        .count()
 }
 
 #[cfg(test)]

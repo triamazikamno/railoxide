@@ -13,8 +13,9 @@ use super::{
         walletconnect_relay_request_was_not_sent, walletconnect_request_expiry_status,
         walletconnect_request_id_seed, walletconnect_request_key_log_label,
         walletconnect_session_expired, walletconnect_session_has_expiring_lifecycle,
-        walletconnect_session_uuid, walletconnect_session_visible_in_management,
-        walletconnect_topic_log_label, walletconnect_validate_pending_request_expiry,
+        walletconnect_session_relay_processable, walletconnect_session_uuid,
+        walletconnect_session_visible_in_management, walletconnect_topic_log_label,
+        walletconnect_validate_pending_request_expiry,
     },
     relay::{
         encode_walletconnect_response_message, execute_walletconnect_approval_relay_steps,
@@ -36,9 +37,9 @@ use super::{
     requests::{
         approve_walletconnect_request_task, expired_walletconnect_request_keys,
         first_walletconnect_pending_request_key, hardware_walletconnect_notice,
-        next_walletconnect_auto_open_request_key,
-        walletconnect_request_authorization_summary_with_fee, walletconnect_request_dialog_nav,
-        walletconnect_request_matches_review_token, walletconnect_request_should_queue,
+        walletconnect_relay_pending_count, walletconnect_request_authorization_summary_with_fee,
+        walletconnect_request_dialog_nav, walletconnect_request_matches_review_token,
+        walletconnect_request_should_queue,
     },
     *,
 };

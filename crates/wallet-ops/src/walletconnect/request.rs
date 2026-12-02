@@ -41,6 +41,7 @@ pub enum WalletConnectRequestErrorKind {
     MalformedParams,
     ExpiredRequest,
     Unauthorized,
+    LimitExceeded,
     Internal,
 }
 
@@ -54,6 +55,7 @@ impl WalletConnectRequestErrorKind {
             Self::MalformedParams => -32_602,
             Self::ExpiredRequest => WC_SESSION_REQUEST_EXPIRED,
             Self::Unauthorized => 4_100,
+            Self::LimitExceeded => -32_005,
             Self::Internal => -32_603,
         }
     }
@@ -67,6 +69,7 @@ impl WalletConnectRequestErrorKind {
             Self::MalformedParams => "Invalid parameters",
             Self::ExpiredRequest => "Request expired",
             Self::Unauthorized => "Unauthorized",
+            Self::LimitExceeded => "Limit exceeded",
             Self::Internal => "Internal error",
         }
     }

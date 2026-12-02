@@ -535,6 +535,10 @@
 //!   Permit2 `PermitSingle` in place of the transaction: the wallet doesn't recognize it, so
 //!   the dialog shows its unknown-effect warning and Permit2 as the verifying contract. It has
 //!   no fee.
+//! - `walletconnect-flood` is `walletconnect-request` with three copies of the request, under
+//!   one `WalletConnect` session id that has no record, so the dialog shows the alert that
+//!   offers to disconnect a dapp with more than two pending requests. Its Disconnect is
+//!   disabled, since that session isn't listed.
 //!
 //! In every mode the jobs of a swap are scripted or held back: nothing is claimed, proved,
 //! signed, paid or sent, and no record is written. The synthesized records live in memory
@@ -699,6 +703,7 @@ enum Mode {
     FirstStartOldNotice,
     WalletConnectRequest,
     WalletConnectTypedData,
+    WalletConnectFlood,
 }
 
 /// The canned result an `update-check:` mode shows.

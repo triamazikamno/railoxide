@@ -10,6 +10,7 @@ use super::{
     requests::walletconnect_request_key,
     *,
 };
+use wallet_ops::dapp_request::MAX_APPROVAL_PARAMS_LEN;
 
 pub(super) fn stop_stale_walletconnect_relay_workers(
     relay_workers: &mut BTreeMap<String, WalletConnectRelayWorkerHandle>,
@@ -1106,6 +1107,7 @@ pub(super) fn process_walletconnect_session_request_message(
             message: "WalletConnect request method is missing".to_owned(),
         })?;
     let method_params = request_payload.get("params").unwrap_or(&Value::Null);
+    ensure_walletconnect_params_within_limit(method_params)?;
     let expiry_timestamp =
         walletconnect_session_request_expiry_timestamp(request_params, request_payload)?;
     let parsed = parse_walletconnect_session_request(request_id, method, method_params)
@@ -1243,6 +1245,19 @@ pub(super) fn process_walletconnect_session_request_message(
         post_response_requests,
         removed_session: None,
     })
+}
+
+/// Refuses params too large to hold for review, before they are parsed.
+fn ensure_walletconnect_params_within_limit(
+    method_params: &Value,
+) -> Result<(), WalletConnectSessionRequestFailure> {
+    if serde_json::to_vec(method_params).is_ok_and(|bytes| bytes.len() > MAX_APPROVAL_PARAMS_LEN) {
+        return Err(WalletConnectSessionRequestFailure {
+            kind: WalletConnectRequestErrorKind::LimitExceeded,
+            message: "WalletConnect request params are too large".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn decode_session_jsonrpc_message(

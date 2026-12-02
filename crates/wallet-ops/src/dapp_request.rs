@@ -6,6 +6,12 @@ use std::sync::{
 };
 use tokio::{sync::watch, time::Instant};
 
+/// Most unresolved approvals a dapp transport, the browser gateway or the `WalletConnect` relay,
+/// holds at once.
+pub const MAX_APPROVALS: usize = 16;
+/// Largest request params, as compact JSON bytes, a dapp transport holds for approval.
+pub const MAX_APPROVAL_PARAMS_LEN: usize = 1024 * 1024;
+
 #[derive(Clone)]
 pub struct DappRequestControl(Arc<Control>);
 struct Control {

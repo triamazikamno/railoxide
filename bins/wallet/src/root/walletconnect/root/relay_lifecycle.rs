@@ -1,4 +1,5 @@
 use super::*;
+use wallet_ops::dapp_request::MAX_APPROVALS;
 
 impl WalletRoot {
     pub(in crate::root::walletconnect) fn walletconnect_client_context(
@@ -671,41 +672,7 @@ impl WalletRoot {
                     ));
                     self.walletconnect.error = None;
                 }
-                for (request, route) in result.pending_requests {
-                    // The first delivery of a key is what the user reviews; a resend never replaces it.
-                    if !walletconnect_request_should_queue(
-                        &self.walletconnect.pending_requests,
-                        &self.walletconnect.handled_request_keys,
-                        &request.key,
-                    ) {
-                        tracing::info!(
-                            target: "wallet::root::walletconnect",
-                            request_key = %walletconnect_request_key_log_label(&request.key),
-                            method = request.item.method.as_str(),
-                            chain_id = request.item.chain_id.as_str(),
-                            dapp = request.item.dapp_name.as_str(),
-                            "ignored replayed walletconnect request"
-                        );
-                        continue;
-                    }
-                    self.walletconnect
-                        .dismissed_request_dialog_keys
-                        .remove(&request.key);
-                    tracing::info!(
-                        target: "wallet::root::walletconnect",
-                        request_key = %walletconnect_request_key_log_label(&request.key),
-                        method = request.item.method.as_str(),
-                        chain_id = request.item.chain_id.as_str(),
-                        dapp = request.item.dapp_name.as_str(),
-                        "queued walletconnect request"
-                    );
-                    self.walletconnect
-                        .request_routes
-                        .insert(request.key.clone(), route);
-                    self.walletconnect
-                        .pending_requests
-                        .insert(request.key.clone(), request);
-                }
+                // Ended sessions free their pending slots before this batch's requests are capped.
                 for session_uuid in result.removed_sessions {
                     tracing::info!(
                         target: "wallet::root::walletconnect",
@@ -715,10 +682,16 @@ impl WalletRoot {
                     self.walletconnect
                         .sessions
                         .retain(|session| session.session_uuid != session_uuid);
+                    self.walletconnect
+                        .approval_handoff_sessions
+                        .retain(|_, session| session.session_uuid != session_uuid);
                     self.walletconnect.retain_pending_requests(|_, request| {
                         request.session_identity.walletconnect_session_id()
                             != Some(session_uuid.as_str())
                     });
+                }
+                for (request, route) in result.pending_requests {
+                    self.queue_walletconnect_relay_request(request, route);
                 }
                 self.walletconnect
                     .subscriptions
@@ -741,6 +714,85 @@ impl WalletRoot {
         }
         self.expire_walletconnect_pending_requests(cx);
         self.ensure_walletconnect_relay_processing(cx);
+    }
+
+    fn walletconnect_route_session_active(&self, route: &WalletConnectRequestRoute) -> bool {
+        let DappRequestRoute::WalletConnect { topic, .. } = route else {
+            return true;
+        };
+        let now = current_unix_seconds();
+        self.walletconnect
+            .sessions
+            .iter()
+            .chain(self.walletconnect.approval_handoff_sessions.values())
+            .any(|session| {
+                session.session_topic == *topic
+                    && walletconnect_session_relay_processable(session, now)
+            })
+    }
+
+    fn queue_walletconnect_relay_request(
+        &mut self,
+        request: WalletConnectRequestUi,
+        route: WalletConnectRequestRoute,
+    ) {
+        // A batch decoded before its session was disconnected or expired must not requeue it.
+        if !self.walletconnect_route_session_active(&route) {
+            tracing::info!(
+                target: "wallet::root::walletconnect",
+                "ignored walletconnect request from an ended session"
+            );
+            return;
+        }
+        // The first delivery of a key is what the user reviews; a resend never replaces it.
+        if !walletconnect_request_should_queue(
+            &self.walletconnect.pending_requests,
+            &self.walletconnect.handled_request_keys,
+            &request.key,
+        ) {
+            tracing::info!(
+                target: "wallet::root::walletconnect",
+                request_key = %walletconnect_request_key_log_label(&request.key),
+                method = request.item.method.as_str(),
+                chain_id = request.item.chain_id.as_str(),
+                dapp = request.item.dapp_name.as_str(),
+                "ignored replayed walletconnect request"
+            );
+            return;
+        }
+        // A flood backstop, not a fair queue: every pending relay request counts, including those
+        // of sessions being disconnected or made invalid by account deactivation, and expired ones
+        // until this batch ends. Accepted: the user clears them with Disconnect or Reject.
+        // Requests are decoded before this check, so a reconnect batch builds every request it
+        // fetched and frees the dropped ones when it ends. Accepted: no admission before decode.
+        let relay_pending = walletconnect_relay_pending_count(&self.walletconnect.pending_requests);
+        if relay_pending >= MAX_APPROVALS {
+            tracing::warn!(
+                target: "wallet::root::walletconnect",
+                request_key = %walletconnect_request_key_log_label(&request.key),
+                method = request.item.method.as_str(),
+                dapp = request.item.dapp_name.as_str(),
+                "dropped walletconnect request: pending request limit reached"
+            );
+            return;
+        }
+        self.walletconnect
+            .dismissed_request_dialog_keys
+            .remove(&request.key);
+        tracing::info!(
+            target: "wallet::root::walletconnect",
+            request_key = %walletconnect_request_key_log_label(&request.key),
+            method = request.item.method.as_str(),
+            chain_id = request.item.chain_id.as_str(),
+            dapp = request.item.dapp_name.as_str(),
+            "queued walletconnect request"
+        );
+        self.walletconnect
+            .request_routes
+            .insert(request.key.clone(), route);
+        self.walletconnect
+            .pending_requests
+            .insert(request.key.clone(), request);
     }
 
     pub(in crate::root::walletconnect) fn expire_walletconnect_pending_requests(

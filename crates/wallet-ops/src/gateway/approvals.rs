@@ -5,7 +5,7 @@ use super::{
     ReadAdmissionDecision, ReadOwner, ReadPhase, ReadResponse, ReadWork,
 };
 use crate::SensitiveUrl;
-use crate::dapp_request::DappRequestControl;
+use crate::dapp_request::{DappRequestControl, MAX_APPROVAL_PARAMS_LEN};
 use crate::gateway::{GatewayApprovalFailure, admission::READ_TIMEOUT};
 use crate::vault::PublicAccountSource;
 use crate::walletconnect::{
@@ -19,8 +19,6 @@ use tokio::{
     sync::{oneshot, watch},
     time::Instant,
 };
-
-const MAX_APPROVAL_PARAMS_LEN: usize = 1024 * 1024;
 
 pub struct GatewayApprovalRequest {
     pub id: String,

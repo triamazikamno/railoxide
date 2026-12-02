@@ -618,6 +618,10 @@ impl WalletRoot {
         let join = self.runtime.spawn(async move {
             execute_walletconnect_relay_steps(&context.worker, plan.relay_steps).await
         });
+        // Local removal waits for the relay result: removing first can let the reload stop the
+        // last relay worker and drop the queued wc_sessionDelete, so the dApp is never told.
+        // Accepted: a disconnect sent during a connect attempt is held until the relay reconnects,
+        // and the session and its pending requests stay until then, while nothing new arrives.
         cx.spawn(async move |this, cx| {
             let result = join.await;
             let _ = this.update(cx, |root, cx| {
