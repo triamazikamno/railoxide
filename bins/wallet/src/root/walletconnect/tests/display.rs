@@ -182,3 +182,13 @@ fn request_disclosures_are_isolated_and_pruned_when_requests_disappear() {
     assert_eq!(states.len(), 1);
     assert!(states.contains_key("session-topic:1"));
 }
+
+#[test]
+fn raw_request_text_escapes_bidi_controls_and_round_trips() {
+    let value = serde_json::json!({ "message": "Pay 1\u{202e}00\u{61c} USDC", "path": "a\\b" });
+
+    let text = walletconnect_raw_request_text(&value);
+
+    assert!(!text.contains(['\u{202e}', '\u{61c}']));
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+}

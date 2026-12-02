@@ -678,6 +678,16 @@ fn personal_previews_are_safe_bounded_or_byte_summaries() {
     );
     assert!(personal_message_summary(&[0, 1, 2]).preview.is_none());
     assert!(
+        personal_message_summary("Pay 1\u{202e}00 USDC".as_bytes())
+            .preview
+            .is_none()
+    );
+    assert!(
+        personal_message_summary("Pay \u{61c}100 200".as_bytes())
+            .preview
+            .is_none()
+    );
+    assert!(
         personal_message_summary(b"a\n\n\n\n\n\n\n\n\n\n\n")
             .preview
             .is_none()

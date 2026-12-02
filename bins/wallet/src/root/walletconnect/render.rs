@@ -1,6 +1,7 @@
-use super::{helpers::parse_caip2_chain_id, *};
+use super::{helpers::parse_caip2_chain_id, intent::is_bidi_control, *};
 use gpui::StatefulInteractiveElement;
 use gpui_component::tooltip::Tooltip;
+use std::fmt::Write as _;
 
 pub(super) fn walletconnect_title_row(label: impl Into<SharedString>) -> gpui::Div {
     div()
@@ -404,8 +405,25 @@ pub(super) fn walletconnect_approved_chain_chip(
     chip.child(SharedString::from(item.label.clone()))
 }
 
-pub(super) fn walletconnect_raw_details(request_key: &str, value: &Value) -> gpui::Div {
+pub(super) fn walletconnect_raw_request_text(value: &Value) -> String {
     let raw = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    if !raw.chars().any(is_bidi_control) {
+        return raw;
+    }
+    // Bidi controls only occur inside JSON strings, where `\uXXXX` decodes to the same text.
+    let mut escaped = String::with_capacity(raw.len());
+    for character in raw.chars() {
+        if is_bidi_control(character) {
+            let _ = write!(escaped, "\\u{:04x}", u32::from(character));
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
+}
+
+pub(super) fn walletconnect_raw_details(request_key: &str, value: &Value) -> gpui::Div {
+    let raw = walletconnect_raw_request_text(value);
     let copy_action_id = SharedString::from(format!(
         "walletconnect-request-raw-copy-action-{request_key}"
     ));

@@ -552,14 +552,7 @@ fn sanitize_walletconnect_display_name(value: &str) -> Option<String> {
     let mut sanitized = String::new();
     let mut pending_space = false;
     for character in value.chars() {
-        let bidi_control = matches!(
-            character,
-            '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{200e}'
-                | '\u{200f}'
-        );
-        if character.is_control() || bidi_control || character.is_whitespace() {
+        if character.is_control() || is_bidi_control(character) || character.is_whitespace() {
             pending_space = !sanitized.is_empty();
             continue;
         }
@@ -574,6 +567,13 @@ fn sanitize_walletconnect_display_name(value: &str) -> Option<String> {
         .take(MAX_DISPLAY_NAME_CHARS)
         .collect::<String>();
     (!sanitized.is_empty()).then_some(sanitized)
+}
+
+pub(super) const fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}'
+    )
 }
 
 pub(super) fn walletconnect_selected_account_provenance_visible(
@@ -1256,9 +1256,12 @@ fn safe_bounded_preview(value: &str) -> Option<String> {
         .iter()
         .filter(|character| character.is_control())
         .count();
-    let disallowed_control = chars
-        .iter()
-        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'));
+    // Bidi controls are refused because text shaping reorders by them, so the preview would not
+    // read like the signed bytes.
+    let disallowed_control = chars.iter().any(|&character| {
+        (character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+            || is_bidi_control(character)
+    });
     if disallowed_control || control_count.saturating_mul(10) > chars.len().max(1) {
         return None;
     }

@@ -204,10 +204,16 @@ fn negotiate_namespace(
 
     let mut unsupported = Vec::new();
     let mut approved_chains = Vec::new();
+    // Repeats are skipped so approved lists stay as short as the supported sets: the merges
+    // compare entries pairwise, and a proposal can list one chain thousands of times. Chains are
+    // kept by id and approved in the canonical spelling accounts use, whatever spelling came first.
+    // Accepted: a dApp that proposes a zero-padded id and requests with it gets `UnsupportedChain`;
+    // SDKs build canonical ids.
     for chain in requested_chains {
         match parse_eip155_chain_id(&chain) {
+            Some(chain_id) if approved_chains.contains(&chain_id) => {}
             Some(chain_id) if supported_chain_ids.contains(&chain_id) => {
-                approved_chains.push((chain, chain_id));
+                approved_chains.push(chain_id);
             }
             _ => unsupported.push(WalletConnectUnsupportedNamespaceItem {
                 namespace: key.to_owned(),
@@ -232,6 +238,7 @@ fn negotiate_namespace(
                     reason: unsupported_method_reason(method_kind, selected_account_support),
                 });
             }
+            Ok(_) if approved_methods.contains(method) => {}
             Ok(_) => approved_methods.push(method.clone()),
             Err(_) => unsupported.push(WalletConnectUnsupportedNamespaceItem {
                 namespace: key.to_owned(),
@@ -244,7 +251,9 @@ fn negotiate_namespace(
     let mut approved_events = Vec::new();
     for event in &namespace.events {
         if WalletConnectSupportedEvent::from_str(event).is_ok() {
-            approved_events.push(event.clone());
+            if !approved_events.contains(event) {
+                approved_events.push(event.clone());
+            }
         } else {
             unsupported.push(WalletConnectUnsupportedNamespaceItem {
                 namespace: key.to_owned(),
@@ -284,11 +293,11 @@ fn negotiate_namespace(
         approved: WalletConnectApprovedNamespace {
             chains: approved_chains
                 .iter()
-                .map(|(chain, _)| chain.clone())
+                .map(|chain_id| format!("eip155:{chain_id}"))
                 .collect(),
             accounts: approved_chains
                 .iter()
-                .map(|(_, chain_id)| format!("eip155:{chain_id}:{address}"))
+                .map(|chain_id| format!("eip155:{chain_id}:{address}"))
                 .collect(),
             methods: approved_methods,
             events: approved_events,
@@ -401,6 +410,13 @@ fn merge_approved_namespace_per_chain(
     approved: &WalletConnectApprovedNamespace,
 ) {
     for chain in &approved.chains {
+        // Merging into an entry that lists other chains would grant them this chain's methods.
+        if approved_namespaces
+            .get(chain)
+            .is_some_and(|entry| entry.chains.iter().any(|listed| listed != chain))
+        {
+            continue;
+        }
         let account_prefix = format!("{chain}:");
         let accounts = approved
             .accounts

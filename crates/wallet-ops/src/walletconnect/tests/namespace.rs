@@ -185,10 +185,11 @@ fn optional_namespace_can_be_partially_approved() {
         namespace(&["eip155:1"], &["eth_accounts"], &[]),
     );
     let mut optional = BTreeMap::new();
+    // A zero-padded spelling names the same chain; it is approved once, in the canonical spelling.
     optional.insert(
         "eip155:42161".to_owned(),
         namespace(
-            &["eip155:42161", "eip155:999999"],
+            &["eip155:042161", "eip155:42161", "eip155:999999"],
             &["eth_sendTransaction", "eth_sign"],
             &["accountsChanged", "badEvent"],
         ),
@@ -216,6 +217,47 @@ fn optional_namespace_can_be_partially_approved() {
             .iter()
             .any(|item| item.item == "eth_sign")
     );
+}
+
+#[test]
+fn optional_method_does_not_leak_through_multi_chain_namespace() {
+    let mut required = BTreeMap::new();
+    required.insert(
+        "eip155:137".to_owned(),
+        namespace(&["eip155:1", "eip155:137"], &["eth_accounts"], &[]),
+    );
+    let mut optional = BTreeMap::new();
+    optional.insert(
+        "eip155:137".to_owned(),
+        namespace(&["eip155:0137"], &["eth_sendTransaction"], &[]),
+    );
+
+    let negotiated = negotiate_walletconnect_namespaces(
+        &required,
+        &optional,
+        &supported_chains(&[1, 137]),
+        address!("1111111111111111111111111111111111111111"),
+        PublicAccountSource::Imported,
+    )
+    .unwrap();
+    let chain_1_namespaces = negotiated
+        .approved_namespaces
+        .values()
+        .filter(|namespace| namespace.chains.iter().any(|chain| chain == "eip155:1"))
+        .collect::<Vec<_>>();
+
+    assert!(chain_1_namespaces.iter().any(|namespace| {
+        namespace
+            .methods
+            .iter()
+            .any(|method| method == "eth_accounts")
+    }));
+    assert!(chain_1_namespaces.iter().all(|namespace| {
+        !namespace
+            .methods
+            .iter()
+            .any(|method| method == "eth_sendTransaction")
+    }));
 }
 
 #[test]
