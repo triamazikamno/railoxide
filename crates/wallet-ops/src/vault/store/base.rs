@@ -3,7 +3,7 @@ use super::{
     VAULT_METADATA_KEY, VaultError, VaultMetadata, ViewUnlock, create_spend_grant,
     create_with_params, current_vault_version, reencrypt_metadata, unlock_view,
 };
-use crate::DesktopWalletVaultDbExt as _;
+use crate::{DESKTOP_WALLET_VAULT_TABLE, DesktopWalletVaultDbExt as _};
 
 const DESKTOP_DB_CACHE_SIZE_BYTES: usize = 128 * 1024 * 1024;
 
@@ -103,7 +103,13 @@ impl DesktopVaultStore {
     ) -> Result<(), VaultError> {
         let metadata = self.metadata()?;
         let metadata = reencrypt_metadata(&metadata, current_password, new_password)?;
-        self.put_metadata(&metadata)?;
+        let data = rmp_serde::to_vec_named(&metadata)?;
+        // Compaction on the next cold open may reclaim space. Pages can still contain keys
+        // wrapped with the old password.
+        self.db.write_app_tables(|tables| {
+            tables.insert(DESKTOP_WALLET_VAULT_TABLE, VAULT_METADATA_KEY, &data)?;
+            tables.request_compaction()
+        })?;
         self.reseal_device_auth_after_password_change(new_password);
         Ok(())
     }

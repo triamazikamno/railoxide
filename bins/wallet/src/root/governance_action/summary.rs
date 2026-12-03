@@ -5,19 +5,7 @@ pub(super) fn governance_authorization_summary(
     root: &WalletRoot,
     draft: &GovernanceSpendDraft,
 ) -> SpendAuthorizationSummary {
-    let method = match &draft.resolved.intent {
-        GovernanceActionIntent::Sponsor { .. } => "sponsorProposal",
-        GovernanceActionIntent::Unsponsor { .. } => "unsponsorProposal",
-        GovernanceActionIntent::CallVote { .. } => "callVote",
-        GovernanceActionIntent::Yay { .. } | GovernanceActionIntent::Nay { .. } => "vote",
-        GovernanceActionIntent::GovernanceTokenApproval { .. } => "approve",
-        GovernanceActionIntent::Stake { .. } => "stake",
-        GovernanceActionIntent::Delegate { .. } => "delegate",
-        GovernanceActionIntent::Undelegate { .. } => "undelegate",
-        GovernanceActionIntent::Unlock { .. } => "unlock",
-        GovernanceActionIntent::PrincipalClaim { .. } => "claim principal",
-        GovernanceActionIntent::RewardClaim { .. } => "claim rewards",
-    };
+    let method = governance_method_label(&draft.resolved.intent);
     let amount_token = match &draft.resolved.intent {
         GovernanceActionIntent::Sponsor { .. }
         | GovernanceActionIntent::Unsponsor { .. }
@@ -86,6 +74,7 @@ pub(super) fn governance_authorization_summary(
         ),
         SpendAuthorizationSummaryRow::new("Estimated fee", estimated_fee),
     ];
+    rows.extend(governance_proposal_row(&draft.resolved.intent));
     if let GovernanceActionIntent::RewardClaim {
         reward_tokens,
         expected_amounts,
@@ -227,4 +216,36 @@ pub(super) fn governance_authorization_summary(
         )
         .with_warnings(warnings)
         .requiring_explicit_review()
+}
+
+const fn governance_method_label(intent: &GovernanceActionIntent) -> &'static str {
+    match intent {
+        GovernanceActionIntent::Sponsor { .. } => "sponsorProposal",
+        GovernanceActionIntent::Unsponsor { .. } => "unsponsorProposal",
+        GovernanceActionIntent::CallVote { .. } => "callVote",
+        GovernanceActionIntent::Yay { .. } => "vote (Yay)",
+        GovernanceActionIntent::Nay { .. } => "vote (Nay)",
+        GovernanceActionIntent::GovernanceTokenApproval { .. } => "approve",
+        GovernanceActionIntent::Stake { .. } => "stake",
+        GovernanceActionIntent::Delegate { .. } => "delegate",
+        GovernanceActionIntent::Undelegate { .. } => "undelegate",
+        GovernanceActionIntent::Unlock { .. } => "unlock",
+        GovernanceActionIntent::PrincipalClaim { .. } => "claim principal",
+        GovernanceActionIntent::RewardClaim { .. } => "claim rewards",
+    }
+}
+
+fn governance_proposal_row(
+    intent: &GovernanceActionIntent,
+) -> Option<SpendAuthorizationSummaryRow> {
+    match intent {
+        GovernanceActionIntent::Sponsor { proposal_index, .. }
+        | GovernanceActionIntent::Unsponsor { proposal_index, .. }
+        | GovernanceActionIntent::CallVote { proposal_index, .. }
+        | GovernanceActionIntent::Yay { proposal_index, .. }
+        | GovernanceActionIntent::Nay { proposal_index, .. } => Some(
+            SpendAuthorizationSummaryRow::new("Proposal", format!("#{proposal_index}")),
+        ),
+        _ => None,
+    }
 }

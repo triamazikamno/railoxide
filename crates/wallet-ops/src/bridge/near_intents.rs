@@ -645,6 +645,10 @@ fn check_terms(
 
 fn decode_ed25519(value: &str) -> Option<Vec<u8>> {
     let encoded = value.strip_prefix(ED25519_PREFIX).unwrap_or(value);
+    // 64 bytes take at most 88 base58 characters; decoding is quadratic, so longer is refused first.
+    if encoded.len() > 88 {
+        return None;
+    }
     bs58::decode(encoded).into_vec().ok()
 }
 

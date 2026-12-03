@@ -1,7 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -66,7 +65,8 @@ use super::proposals::{format_compact_rail_amount, format_date_short};
 use super::public_account::public_account_display_label;
 use super::public_balances::isolated_read_jitter;
 use super::tokens::{
-    format_send_amount_input, format_token_amount_for_display, token_display_metadata,
+    format_send_amount_input, format_token_amount_for_display, parse_address,
+    token_display_metadata,
 };
 use super::ui_helpers::token_label_row;
 use super::{WalletRoot, app_refresh_button, app_status_tag};

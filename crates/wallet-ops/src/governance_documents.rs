@@ -12,6 +12,8 @@ use crate::HttpContext;
 
 const PROPOSAL_DOCUMENT_BLOB_KIND: &str = "proposals";
 const MAX_PROPOSAL_DOCUMENT_BYTES: u64 = 2 * 1024 * 1024;
+/// Anyone can create a proposal, and the detail heading wraps the whole title on the UI thread.
+const MAX_PROPOSAL_TITLE_CHARS: usize = 256;
 
 /// The user-facing contents of an on-chain governance proposal document.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,7 +130,11 @@ fn read_cached_document(
 fn parse_document(bytes: &[u8]) -> GovernanceDocument {
     match serde_json::from_slice::<GovernanceDocumentWire>(bytes) {
         Ok(document) => GovernanceDocument {
-            title: document.title,
+            title: document
+                .title
+                .chars()
+                .take(MAX_PROPOSAL_TITLE_CHARS)
+                .collect(),
             description: document.description,
             available: true,
         },

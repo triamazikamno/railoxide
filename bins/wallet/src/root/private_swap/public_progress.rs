@@ -739,7 +739,7 @@ pub(super) fn public_card_text(
         PublicSwapStage::Refunding => (
             format!("Refunding to {source} on {origin}"),
             format!(
-                "The deposit expired · Across returns {}, usually within a few hours",
+                "Across returns {}, usually within a few hours · confirm in Details…",
                 labels
                     .deposited
                     .as_deref()

@@ -48,6 +48,10 @@ Services that may observe request metadata include:
 - Artifact gateways.
 - Public broadcasters.
 - Waku peers.
+- The WalletConnect relay. It sees a relay ID that stays the same for each Private wallet, which dapp sessions use that ID, and when messages are sent. It can't read the messages, which are encrypted between the wallet and the dapp.
+- Swap and bridge services such as CoW Protocol, Across and 1Click see the quotes and orders you request through them. These requests can include tokens, amounts, chains and sender or recipient addresses. Private swaps use new stealth accounts unless you choose to reuse one, which links the swap to that account's earlier activity.
+- Squid indexers, on chains that use one for quick sync.
+- GitHub, when you check for updates.
 
 Token metadata is built in or user-configured. Price anchors for evaluating transaction fees are read from on-chain oracles through configured RPC providers, not through a separate token telemetry service.
 
@@ -63,7 +67,7 @@ The wallet trusts its RPC providers, indexers and artifact sources for the commi
 
 ## Public Broadcasters
 
-Public broadcasters help submit private transactions without using your own public account for every transaction. A broadcaster can still observe metadata required to evaluate and relay the request it receives.
+Public broadcasters help submit private transactions without using your own public account for every transaction. A broadcaster can still observe metadata required to evaluate and relay the request it receives. Broadcasters and Waku peers can tell that a request comes from RailOxide rather than another Railgun wallet. On Arbitrum, private transactions RailOxide sends through a public broadcaster can also be told apart on chain, because they bind a minimum gas price of zero.
 
 A private send or unshield that takes several transactions goes to the broadcaster as one batch. A broadcaster can submit only part of it, for example just the transaction that pays its fee, and still report the batch as submitted. Unshields that pay out the native token or add a gas top-up are bound into one execution and can't be split. The send review warns when a batch can be split, unless a remembered spend approval skips the review. Before sending again after such a send, check what arrived, since part of the batch may already have gone through.
 
@@ -100,6 +104,8 @@ Released plaintext pending-output and recovery rows migrate after the matching v
 
 Logical migration removes plaintext rows from current database tables and atomically schedules database compaction. RailOxide does not swap or compact a live shared database handle; compaction runs before handles are exposed on the next cold database open. Until that restart completes, freed pages and pre-migration backups may still contain old plaintext bytes.
 
+If you skip building the prover cache, the wallet downloads each circuit the first time a private transaction or proof needs it. The cache then shows anyone with access to the profile, even while it is locked, which transaction shapes you first used and when, and the artifact gateway sees which circuit you fetch moments before the transaction is submitted. Building the cache during setup or while locked downloads the included circuits ahead of time. Their compiled files can still reveal when you first used each circuit. To precompile them too, build the cache in Settings after unlocking and before your first proof.
+
 App settings are stored outside the encrypted vault and may include:
 
 - Proxy URLs.
@@ -112,6 +118,6 @@ Avoid putting credentials or API tokens in URLs when possible.
 
 ## Logs
 
-RailOxide UI logs are intended for non-sensitive diagnostics. Logs redact URL credentials, paths, query strings, and fragments where possible, but users should still avoid entering sensitive values in URLs or settings fields.
+RailOxide UI logs are intended for non-sensitive diagnostics. Errors returned by RPC nodes are logged as received and can include your Public account addresses. When the wallet is started from the desktop, warnings also go to the system journal. Logs redact URL credentials, paths, query strings, and fragments where possible, but users should still avoid entering sensitive values in URLs or settings fields.
 
 Never share logs publicly without reviewing them first.

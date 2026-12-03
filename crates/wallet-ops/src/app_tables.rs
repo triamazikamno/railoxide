@@ -202,6 +202,9 @@ impl DesktopWalletVaultDbExt for DbStore {
                     writer.insert(DESKTOP_WALLET_VAULT_TABLE, key, payload)?;
                     put = put.saturating_add(1);
                 }
+                // Compaction on the next cold open may reclaim space. Pages can still contain
+                // the deleted wallet's records.
+                writer.request_compaction()?;
                 Ok::<_, DbError>((deleted, put))
             })?;
         Ok(WalletDeletionReport {

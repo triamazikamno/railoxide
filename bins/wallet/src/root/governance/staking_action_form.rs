@@ -237,8 +237,7 @@ pub(super) fn render_staking_action_form(
                         delegation_label
                     ))),
             );
-            let parsed_delegate = Address::from_str(delegate_input.read(cx).value().trim())
-                .ok()
+            let parsed_delegate = parse_address(delegate_input.read(cx).value().trim())
                 .filter(|address| *address != Address::ZERO);
             let delegate_error = if !delegate_input.read(cx).value().trim().is_empty()
                 && parsed_delegate.is_none()
@@ -281,8 +280,7 @@ pub(super) fn render_staking_action_form(
                     .and_then(|id| stakes.iter().find(|stake| stake.id == id))
             });
         let current = position.map(|position| position.delegate);
-        Address::from_str(delegate_input.read(cx).value().trim())
-            .ok()
+        parse_address(delegate_input.read(cx).value().trim())
             .filter(|address| *address != Address::ZERO)
             .is_some_and(|address| Some(address) != current)
     } else {

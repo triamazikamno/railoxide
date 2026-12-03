@@ -81,8 +81,8 @@ pub(in crate::root) async fn build_staking_action_draft(
                 )
             }
             StakingActionKind::Delegate { stake_id } => {
-                let delegate = Address::from_str(delegate_input.trim())
-                    .map_err(|_| "Enter a valid delegate address".to_owned())?;
+                let delegate = parse_address(delegate_input.trim())
+                    .ok_or_else(|| "Enter a valid delegate address".to_owned())?;
                 let position =
                     fresh_stake_position(chain_id, actor, stake_id, &route, &http).await?;
                 let plan =

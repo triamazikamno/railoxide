@@ -59,7 +59,8 @@ impl ExecutorOwner {
     /// signed deposit unchanged while that is neither included nor ruled out and the swap is
     /// live, then reads its hand-off. A resend that fails is logged and fails nothing. With a
     /// hand-off the bridge is polled, as an explicit status check when
-    /// `tracking.explicit`, and a refunding deposit's refund to the Public account is verified.
+    /// `tracking.explicit`. Only an explicit check verifies a refunding deposit's refund to the
+    /// Public account, since that lookup names the refund transaction to the RPC.
     /// A step with nothing to do is skipped, and the first step that fails returns its error.
     /// Last, an order that is still open with a signed permit has that permit's nonce, the
     /// allowance and the settlement's fill of the order read, which changes no record.
@@ -123,7 +124,7 @@ impl ExecutorOwner {
         } else {
             Box::pin(self.observe_public_swap_bridge(operation, swap_use, across, client)).await?
         };
-        let refunded = if outcome == Some(SwapBridgeOutcome::Refunding) {
+        let refunded = if explicit && outcome == Some(SwapBridgeOutcome::Refunding) {
             Box::pin(self.observe_public_swap_refund(operation, swap_use, origin, across, client))
                 .await?
                 .is_some()
