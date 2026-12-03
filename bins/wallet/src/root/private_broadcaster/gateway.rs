@@ -70,7 +70,7 @@ pub(in crate::root) fn gateway_self_broadcast_status(
         GatewayPrivateDraftResult::InclusionUnknown => (
             GatewayDraftStatus::Failed,
             "Inclusion unknown".into(),
-            "The transaction may still be included. Its private inputs remain reserved; check history before creating another transaction.".into(),
+            "The transaction may still be included. Check history before creating another transaction.".into(),
         ),
         _ => (
             GatewayDraftStatus::Failed,

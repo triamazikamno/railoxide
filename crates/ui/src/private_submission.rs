@@ -92,7 +92,7 @@ pub fn operation_controls(
     div().flex().flex_wrap().gap_2().children(controls.into_iter().map(|control| {
         let (suffix, label, help) = match control {
             OperationControl::Stop => ("stop", "Stop", "Stop local transaction preparation."),
-            OperationControl::StopRetries => ("stop-retries", "Stop retries", "Stop future relay retries. An accepted bundle may still be included; its private inputs remain reserved."),
+            OperationControl::StopRetries => ("stop-retries", "Stop retries", "Stop future relay retries. An accepted bundle may still be included, so check history before sending again."),
             OperationControl::StopWaiting => ("stop-waiting", "Stop waiting", "Stop waiting for the broadcaster. A published transaction may still be submitted."),
             OperationControl::Ban => ("ban", "Ban this broadcaster", "Exclude this broadcaster from future selections. This does not stop the current wait."),
             OperationControl::Favorite => ("favorite", "Add to favorites", "Save this broadcaster to your favorites so future transactions can prefer it."),
