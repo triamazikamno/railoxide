@@ -36,8 +36,6 @@ Upgrade to the latest published release:
 brew upgrade --cask triamazikamno/tap/railoxide
 ```
 
-RailOxide does not check for updates itself. New versions reach you only when you run `brew upgrade`.
-
 Uninstall:
 
 ```bash
@@ -80,7 +78,7 @@ macOS remembers this choice for RailOxide only, and later launches open without 
 
 ## Privacy
 
-The tap metadata and the DMGs come only from GitHub: `github.com` and the redirects GitHub uses to deliver release assets. Every user of a release downloads the same file from the same public URL. The project runs no server, download intermediary, per-user URL or install callback. The wallet itself makes no update checks and has no telemetry.
+The tap metadata and the DMGs come only from GitHub: `github.com` and the redirects GitHub uses to deliver release assets. Every user of a release downloads the same file from the same public URL. The project runs no server, download intermediary, per-user URL or install callback. The wallet checks for updates only when you ask it to, and has no telemetry.
 
 GitHub can see request metadata such as your IP address. Maintainers get only GitHub's aggregate download counts and repository traffic statistics. Those include no downloader IP addresses and no record of individual downloads.
 

@@ -209,7 +209,7 @@ impl WalletRoot {
         cx: &mut gpui::Context<'_, Self>,
     ) {
         if matches!(self.vault_state, VaultState::ViewUnlocked) {
-            self.lock_vault(window, cx);
+            self.request_vault_lock(window, cx);
         }
     }
 

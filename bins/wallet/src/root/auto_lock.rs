@@ -79,6 +79,9 @@ pub(super) struct AutoLockState {
     pending_activity: Option<AutoLockTimestamp>,
     extension_budget_remaining: Duration,
     last_extension_activity: Option<AutoLockTimestamp>,
+    /// A manual lock refused during maintenance or wallet deletion, retried by the monitor until
+    /// a lock succeeds.
+    pub(super) lock_requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -245,6 +248,7 @@ impl AutoLockState {
             pending_activity: None,
             extension_budget_remaining: EXTENSION_ACTIVITY_BUDGET,
             last_extension_activity: None,
+            lock_requested: false,
         }
     }
 
@@ -345,6 +349,7 @@ impl AutoLockState {
     pub(super) const fn disarm(&mut self) {
         self.last_activity = None;
         self.pending_activity = None;
+        self.lock_requested = false;
     }
 
     const fn accept_pending_activity_after_denial(&mut self) {
@@ -447,6 +452,20 @@ impl super::WalletRoot {
         locked
     }
 
+    pub(super) fn run_auto_lock_monitor_tick(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A refused retry keeps the request and a successful lock clears it. Without a view
+        // unlock, such as between a wallet switch's teardown and install, the request waits.
+        if self.auto_lock.lock_requested && self.vault_view_unlock.is_some() {
+            self.lock_vault(window, cx);
+        }
+        self.enforce_auto_lock(window, cx);
+        self.expire_spend_authorization(cx);
+    }
+
     pub(super) fn start_auto_lock_monitor(window: &Window, cx: &Context<'_, Self>) {
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -454,9 +473,7 @@ impl super::WalletRoot {
                     .timer(AUTO_LOCK_MONITOR_INTERVAL)
                     .await;
                 if this
-                    .update_in(cx, |root, window, cx| {
-                        root.enforce_auto_lock(window, cx);
-                    })
+                    .update_in(cx, Self::run_auto_lock_monitor_tick)
                     .is_err()
                 {
                     break;

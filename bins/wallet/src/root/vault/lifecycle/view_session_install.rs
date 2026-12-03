@@ -501,6 +501,7 @@ impl WalletRoot {
         self.wallet_switch_delayed = false;
         self.vault_error = Some(Arc::from(WALLET_REPLACEMENT_TIMEOUT_MESSAGE));
         self.vault_state = VaultState::UnlockVault;
+        self.auto_lock.lock_requested = false;
         self.publish_gateway_desktop_state();
         self.wallet_setup_mode = WalletSetupMode::Choose;
         self.focus_vault_input_on_render = true;

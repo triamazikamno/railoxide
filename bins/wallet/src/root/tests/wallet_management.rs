@@ -40,6 +40,60 @@ fn vault_lock_is_blocked_by_maintenance_or_wallet_deletion() {
     assert!(!vault_lock_is_allowed(false, true));
 }
 
+#[gpui::test]
+fn manual_lock_refused_during_wallet_deletion_is_retried_until_a_lock_succeeds(
+    cx: &mut gpui::TestAppContext,
+) {
+    let path = temp_wallet_db_root("deferred-manual-lock");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    let unlock = |root: &mut WalletRoot| {
+        let store = root.vault_store.clone().unwrap();
+        let view_unlock = store.unlock_view("public list test password").unwrap();
+        root.install_vault_view_unlock(Arc::new(view_unlock));
+        root.vault_state = VaultState::ViewUnlocked;
+    };
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            unlock(root);
+            root.manage_wallets.deleting_wallet_id = Some(Arc::from("deleting"));
+            root.request_vault_lock(window, cx);
+            assert!(root.vault_view_unlock.is_some());
+            root.manage_wallets.deleting_wallet_id = None;
+            root.run_auto_lock_monitor_tick(window, cx);
+            assert!(
+                root.vault_view_unlock.is_none(),
+                "the monitor delivers the refused lock"
+            );
+            assert!(matches!(root.vault_state, VaultState::UnlockVault));
+
+            unlock(root);
+            root.manage_wallets.deleting_wallet_id = Some(Arc::from("deleting"));
+            root.request_vault_lock(window, cx);
+            assert!(root.vault_view_unlock.is_some());
+            root.manage_wallets.deleting_wallet_id = None;
+            root.request_vault_lock(window, cx);
+            assert!(root.vault_view_unlock.is_none());
+            unlock(root);
+            root.run_auto_lock_monitor_tick(window, cx);
+            assert!(
+                root.vault_view_unlock.is_some(),
+                "a completed lock leaves no request to lock the next session"
+            );
+            assert!(matches!(root.vault_state, VaultState::ViewUnlocked));
+        });
+    });
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn hardware_delete_requires_matching_open_session() {
     assert!(wallet_management_delete_requires_device(

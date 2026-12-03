@@ -2516,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "broadcaster-core"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
@@ -5410,9 +5410,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -8686,7 +8686,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 [[package]]
 name = "local-db"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy",
  "broadcaster-core",
@@ -9058,7 +9058,7 @@ dependencies = [
 [[package]]
 name = "merkletree"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy",
  "alloy-rpc-types-eth",
@@ -10791,7 +10791,7 @@ dependencies = [
 [[package]]
 name = "poi"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy",
  "broadcaster-core",
@@ -11328,7 +11328,7 @@ dependencies = [
 [[package]]
 name = "public-broadcaster-protocol"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy",
  "broadcaster-core",
@@ -11535,7 +11535,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 [[package]]
 name = "railgun-indexed-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy-primitives",
  "ed25519-dalek 3.0.0",
@@ -11557,7 +11557,7 @@ dependencies = [
 [[package]]
 name = "railgun-wallet"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "aes 0.8.4",
  "alloy",
@@ -13989,7 +13989,7 @@ dependencies = [
 [[package]]
 name = "sync-service"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy",
  "alloy-provider",
@@ -15774,7 +15774,7 @@ dependencies = [
 [[package]]
 name = "trustless-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "blake2b_simd",
  "bytes",
@@ -16078,9 +16078,9 @@ checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -16264,7 +16264,7 @@ checksum = "317211a0dc0ceedd78fb2ca9a44aed3d7b9b26f81870d485c07122b4350673b7"
 [[package]]
 name = "waku"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "ahash",
  "alloy-rlp",
@@ -16301,7 +16301,7 @@ dependencies = [
 [[package]]
 name = "waku-relay"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=80dc07179b9db652dab7c673bed1f1a7959dd461#80dc07179b9db652dab7c673bed1f1a7959dd461"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=f5b18218b59f040b611ff6fe7bc14fd34423c412#f5b18218b59f040b611ff6fe7bc14fd34423c412"
 dependencies = [
  "alloy",
  "base64 0.22.1",

@@ -135,6 +135,7 @@ impl WalletRoot {
         self.reset_wallet_scoped_state(cx);
         self.sync_wallet_select(window, cx);
         self.vault_state = VaultState::UnlockVault;
+        self.auto_lock.lock_requested = false;
         self.publish_gateway_desktop_state();
         self.focus_vault_input_on_render = true;
         cx.notify();

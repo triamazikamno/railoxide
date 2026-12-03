@@ -241,7 +241,7 @@ impl WalletRoot {
                     .icon(Icon::default().path(icons::lock_icon_path()))
                     .on_click(move |_event, window, cx| {
                         lock_root.update(cx, |root, cx| {
-                            root.lock_vault(window, cx);
+                            root.request_vault_lock(window, cx);
                         });
                     }),
             )

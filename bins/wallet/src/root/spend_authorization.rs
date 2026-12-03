@@ -184,10 +184,12 @@ impl SpendAuthorizationCache {
     }
 
     fn is_valid_at(&self, scope: &SpendAuthorizationScope, now: AutoLockTimestamp) -> bool {
-        self.scope == *scope
-            && self
-                .lifetime
-                .is_none_or(|lifetime| now.elapsed_since(self.granted_at) < lifetime)
+        self.scope == *scope && !self.is_expired_at(now)
+    }
+
+    fn is_expired_at(&self, now: AutoLockTimestamp) -> bool {
+        self.lifetime
+            .is_some_and(|lifetime| now.elapsed_since(self.granted_at) >= lifetime)
     }
 }
 

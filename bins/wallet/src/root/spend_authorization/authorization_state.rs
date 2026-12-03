@@ -135,6 +135,19 @@ impl WalletRoot {
         }
     }
 
+    /// Drops an expired remembered authorization, so its password doesn't wait in memory for
+    /// the next spend.
+    pub(in crate::root) fn expire_spend_authorization(&mut self, cx: &mut Context<'_, Self>) {
+        let now = AutoLockTimestamp::now();
+        if self
+            .spend_authorization_cache
+            .as_ref()
+            .is_some_and(|authorization| authorization.is_expired_at(now))
+        {
+            self.clear_spend_authorization(cx);
+        }
+    }
+
     pub(in crate::root) fn clear_protected_software_seed_session(
         &mut self,
         cx: &mut Context<'_, Self>,

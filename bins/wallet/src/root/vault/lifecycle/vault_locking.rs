@@ -96,6 +96,17 @@ impl WalletRoot {
         cx.notify();
     }
 
+    /// The user's explicit lock. Maintenance and wallet deletion must finish first, so a refused
+    /// request stays pending for the auto-lock monitor.
+    pub(in crate::root) fn request_vault_lock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.auto_lock.lock_requested = true;
+        self.lock_vault(window, cx);
+    }
+
     pub(in crate::root) fn handle_vault_error(
         &mut self,
         error: &VaultError,
