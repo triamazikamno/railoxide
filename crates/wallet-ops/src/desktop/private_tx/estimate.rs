@@ -18,10 +18,7 @@ pub async fn estimate_desktop_unshield_public_broadcaster_cost(
     let executor_profile = if request.executor.is_none()
         && unshield_requires_executor(request.unwrap, request.native_top_up.is_some(), false)
     {
-        Some(unshield_executor_route(
-            request.session.executor_owner().is_some(),
-            &request.effective_chain,
-        )?)
+        Some(unshield_executor_route(&request.effective_chain)?)
     } else {
         None
     };

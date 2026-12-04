@@ -296,16 +296,9 @@ impl PrivateSwapsView {
         let name = network_name(network);
         let root = self.root.upgrade()?;
         Some(match root.read(cx).chain_states.get(&network) {
-            Some(ChainUtxoState::Ready { session, .. }) => {
-                if session.executor_owner().is_some() {
-                    return None;
-                }
-                format!("Stealth accounts aren't available on {name} for this wallet.")
-            }
+            Some(ChainUtxoState::Ready { .. }) => return None,
             // A network that was ready is syncing again, as it does from time to time.
-            Some(ChainUtxoState::Syncing { session, .. })
-                if self.public_synced.contains(&network) && session.executor_owner().is_some() =>
-            {
+            Some(ChainUtxoState::Syncing { .. }) if self.public_synced.contains(&network) => {
                 return None;
             }
             Some(ChainUtxoState::Error { .. }) => format!(

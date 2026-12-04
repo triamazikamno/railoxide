@@ -105,22 +105,14 @@ pub const fn unshield_requires_executor(
 /// Why an Unshield that requires the executor cannot use it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ExecutorRouteUnavailable {
-    #[error(
-        "Unwrap and gas top-up need this wallet's stealth account, which this session doesn't have."
-    )]
-    NoExecutorOwner,
     #[error("Unwrap and gas top-up need the accepted RelayAdapt7702 contract on this network.")]
     NoAcceptedProfile,
 }
 
 /// The executor route for an Unshield that requires it.
 pub fn unshield_executor_route(
-    has_executor_owner: bool,
     chain: &EffectiveChainConfig,
 ) -> std::result::Result<ExecutorProfile, ExecutorRouteUnavailable> {
-    if !has_executor_owner {
-        return Err(ExecutorRouteUnavailable::NoExecutorOwner);
-    }
     chain
         .accepted_executor_profile()
         .ok_or(ExecutorRouteUnavailable::NoAcceptedProfile)
@@ -416,23 +408,14 @@ mod tests {
             .relay_adapt_7702_contract = Address::repeat_byte(7);
         let mut disabled = accepted.clone();
         disabled.enabled = false;
-        // (unwrap, top-up, sponsored, executor owner, chain, route when required)
+        // (unwrap, top-up, sponsored, chain, route when required)
         let cases = [
-            (true, false, false, true, &accepted, Some(Ok(profile))),
-            (false, true, false, true, &accepted, Some(Ok(profile))),
-            (
-                true,
-                false,
-                false,
-                false,
-                &accepted,
-                Some(Err(ExecutorRouteUnavailable::NoExecutorOwner)),
-            ),
+            (true, false, false, &accepted, Some(Ok(profile))),
+            (false, true, false, &accepted, Some(Ok(profile))),
             (
                 false,
                 true,
                 false,
-                true,
                 &unaccepted,
                 Some(Err(ExecutorRouteUnavailable::NoAcceptedProfile)),
             ),
@@ -440,18 +423,17 @@ mod tests {
                 true,
                 false,
                 false,
-                true,
                 &disabled,
                 Some(Err(ExecutorRouteUnavailable::NoAcceptedProfile)),
             ),
-            (true, true, true, false, &unaccepted, None),
-            (false, false, false, true, &accepted, None),
+            (true, true, true, &unaccepted, None),
+            (false, false, false, &accepted, None),
         ];
-        for (unwrap, top_up, sponsored, owner, chain, expected) in cases {
+        for (unwrap, top_up, sponsored, chain, expected) in cases {
             let required = unshield_requires_executor(unwrap, top_up, sponsored);
             assert_eq!(required, expected.is_some());
             if let Some(route) = expected {
-                assert_eq!(unshield_executor_route(owner, chain), route);
+                assert_eq!(unshield_executor_route(chain), route);
             }
         }
     }

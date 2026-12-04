@@ -192,10 +192,7 @@ impl WalletRoot {
         // Public-balance funding is never private sponsorship.
         let executor =
             wallet_ops::unshield_requires_executor(unwrap, native_top_up.is_some(), false);
-        if executor
-            && wallet_ops::unshield_executor_route(session.executor_owner().is_some(), chain)
-                .is_err()
-        {
+        if executor && wallet_ops::unshield_executor_route(chain).is_err() {
             self.set_public_balance_estimate_if_current(
                 DeliveryFormKind::Unshield,
                 key,

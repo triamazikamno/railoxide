@@ -172,7 +172,6 @@ impl SponsoredFundingEstimate {
 /// selected.
 pub(in crate::root) fn sponsored_self_broadcast_availability_reason(
     chain: Option<&wallet_ops::settings::EffectiveChainConfig>,
-    has_executor_owner: bool,
     signer: Option<&PublicAccountSource>,
 ) -> Option<&'static str> {
     let Some(chain) = chain else {
@@ -193,30 +192,14 @@ pub(in crate::root) fn sponsored_self_broadcast_availability_reason(
     if private.coinbase_payer.is_none() {
         return Some("This chain has no configured reviewed coinbase payer.");
     }
-    if let Some(reason) = sponsored_executor_route_reason(chain, has_executor_owner) {
-        return Some(reason);
-    }
-    if signer.is_some_and(|source| !wallet_ops::sponsored_signer_eligible(source)) {
-        return Some(
-            "Ledger, Trezor and stealth accounts can't sign sponsored transactions. Select a seed-derived or imported account.",
-        );
-    }
-    None
-}
-
-/// Why the executor route that sponsorship settles through is unavailable.
-fn sponsored_executor_route_reason(
-    chain: &wallet_ops::settings::EffectiveChainConfig,
-    has_executor_owner: bool,
-) -> Option<&'static str> {
     if chain.accepted_executor_profile().is_none() {
         return Some(
             "Sponsored self-broadcast needs the accepted RelayAdapt7702 contract on this network.",
         );
     }
-    if !has_executor_owner {
+    if signer.is_some_and(|source| !wallet_ops::sponsored_signer_eligible(source)) {
         return Some(
-            "Sponsored self-broadcast needs this wallet's stealth account, which this session doesn't have.",
+            "Ledger, Trezor and stealth accounts can't sign sponsored transactions. Select a seed-derived or imported account.",
         );
     }
     None

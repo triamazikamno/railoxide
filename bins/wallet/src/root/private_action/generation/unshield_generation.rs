@@ -31,7 +31,7 @@ impl WalletRoot {
                 self.set_unshield_form_error(key, "External-wallet export is unavailable for this stealth-account action. Select a supported delivery method.", cx);
                 return;
             }
-            if let Err(reason) = self.unshield_draft_executor_route(&draft) {
+            if let Err(reason) = self.unshield_executor_route(draft.asset.chain_id) {
                 self.set_unshield_form_error(key, reason.to_string(), cx);
                 return;
             }
@@ -266,7 +266,6 @@ impl WalletRoot {
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
                 self.effective_chain_configs.get(asset.chain_id),
-                self.chain_has_executor_owner(asset.chain_id),
                 self.selected_self_broadcast_gas_payer_account(
                     self_broadcast_gas_payer_uuid.as_deref(),
                 )

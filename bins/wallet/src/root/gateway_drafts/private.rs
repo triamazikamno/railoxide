@@ -281,7 +281,6 @@ mod tests {
         let root = root.unwrap();
         cx.update(|window, cx| {
             root.update(cx, |root, cx| {
-                // The fixture has no ready session, so no executor owner.
                 let asset = UnshieldAsset {
                     chain_id: 1,
                     token: root
@@ -298,6 +297,25 @@ mod tests {
                     icon_path: None,
                 };
                 let key = crate::root::UnshieldAssetKey::from_asset(&asset);
+                // The fixture has no ready session, which alone doesn't take the route away.
+                root.initialize_unshield_form(asset.clone(), window, cx);
+                root.set_unshield_unwrap(key, true, cx);
+                assert!(root.unshield_forms[&key].unwrap);
+
+                // Without the accepted RelayAdapt7702 contract there is no executor route.
+                let mut unaccepted = root.effective_chain_configs.get(1).unwrap().clone();
+                unaccepted
+                    .railgun
+                    .as_mut()
+                    .unwrap()
+                    .deployment
+                    .relay_adapt_7702_contract = Address::repeat_byte(7);
+                root.effective_chain_configs = root
+                    .effective_chain_configs
+                    .values()
+                    .cloned()
+                    .chain([unaccepted])
+                    .collect();
                 root.initialize_unshield_form(asset.clone(), window, cx);
                 root.set_unshield_unwrap(key, true, cx);
                 assert!(!root.unshield_forms[&key].unwrap);
@@ -317,7 +335,7 @@ mod tests {
                 };
                 assert_eq!(
                     output(root, &input).err(),
-                    Some(wallet_ops::ExecutorRouteUnavailable::NoExecutorOwner.to_string())
+                    Some(wallet_ops::ExecutorRouteUnavailable::NoAcceptedProfile.to_string())
                 );
                 // Sponsorship takes the executor route itself, so its own gate refuses the draft:
                 // there is no legacy route to offer it on.
@@ -342,7 +360,7 @@ mod tests {
                         .sponsorship_unavailable
                         .as_deref(),
                     Some(
-                        "Sponsored self-broadcast needs this wallet's stealth account, which this session doesn't have."
+                        "Sponsored self-broadcast needs the accepted RelayAdapt7702 contract on this network."
                     )
                 );
             });

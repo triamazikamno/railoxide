@@ -71,7 +71,7 @@ fn sepolia_sponsorship_overrides_cannot_enable_or_retain_private_funding() {
     assert!(chain.wrapped_native_token.is_some());
 
     assert!(!chain.has_sponsorship_prerequisites());
-    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), true, None).is_some());
+    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), None).is_some());
     assert!(!sponsored_funding_choice_visible(Some(&chain)));
     assert_eq!(
         effective_delivery_funding_mode(
@@ -117,7 +117,7 @@ fn delivery_mode_isolates_sponsorship_funding() {
 
 #[test]
 fn sponsored_funding_reports_each_static_prerequisite() {
-    assert!(sponsored_self_broadcast_availability_reason(None, true, None).is_some());
+    assert!(sponsored_self_broadcast_availability_reason(None, None).is_some());
 
     let settings = WalletSettings::default();
     let mut chain = build_effective_chain_configs(&settings)
@@ -126,7 +126,7 @@ fn sponsored_funding_reports_each_static_prerequisite() {
         .cloned()
         .expect("Ethereum config");
     assert_eq!(
-        sponsored_self_broadcast_availability_reason(Some(&chain), true, None),
+        sponsored_self_broadcast_availability_reason(Some(&chain), None),
         None
     );
 
@@ -136,21 +136,21 @@ fn sponsored_funding_reports_each_static_prerequisite() {
         .unwrap()
         .sponsored_bundle_relays
         .clear();
-    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), true, None).is_some());
+    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), None).is_some());
     chain = build_effective_chain_configs(&settings)
         .expect("effective settings")
         .get(1)
         .cloned()
         .expect("Ethereum config");
     chain.wrapped_native_token = None;
-    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), true, None).is_some());
+    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), None).is_some());
     chain.wrapped_native_token = Some(
         "0x0000000000000000000000000000000000000001"
             .parse()
             .unwrap(),
     );
     chain.railgun.as_mut().unwrap().coinbase_payer = None;
-    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), true, None).is_some());
+    assert!(sponsored_self_broadcast_availability_reason(Some(&chain), None).is_some());
 
     // The legacy RelayAdapt is no longer a prerequisite; the executor route is.
     chain = build_effective_chain_configs(&settings)
@@ -168,21 +168,13 @@ fn sponsored_funding_reports_each_static_prerequisite() {
     assert_eq!(
         sponsored_self_broadcast_availability_reason(
             Some(&chain),
-            true,
             Some(&PublicAccountSource::Imported)
         ),
         None
     );
     assert_eq!(
-        sponsored_self_broadcast_availability_reason(Some(&chain), false, None),
-        Some(
-            "Sponsored self-broadcast needs this wallet's stealth account, which this session doesn't have."
-        )
-    );
-    assert_eq!(
         sponsored_self_broadcast_availability_reason(
             Some(&chain),
-            true,
             Some(&PublicAccountSource::HardwareDerived)
         ),
         Some(
@@ -197,7 +189,7 @@ fn sponsored_funding_reports_each_static_prerequisite() {
         .relay_adapt_7702_contract = Address::repeat_byte(7);
     assert!(!chain.has_sponsorship_prerequisites());
     assert_eq!(
-        sponsored_self_broadcast_availability_reason(Some(&chain), true, None),
+        sponsored_self_broadcast_availability_reason(Some(&chain), None),
         Some(
             "Sponsored self-broadcast needs the accepted RelayAdapt7702 contract on this network."
         )

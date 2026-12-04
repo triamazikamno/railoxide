@@ -212,7 +212,6 @@ impl WalletRoot {
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
                 self.effective_chain_configs.get(asset.chain_id),
-                self.chain_has_executor_owner(asset.chain_id),
                 self.selected_self_broadcast_gas_payer_account(
                     self_broadcast_gas_payer_uuid.as_deref(),
                 )

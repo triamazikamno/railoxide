@@ -35,7 +35,7 @@ impl PrivateSwapsView {
         match root.read(cx).chain_states.get(&chain_id) {
             Some(ChainUtxoState::Ready { session, .. }) => {
                 let owner = session.executor_owner().ok_or_else(|| {
-                    format!("Stealth accounts aren't available on {network} for this wallet.")
+                    format!("{network}'s wallet session isn't ready. Try again. Nothing was sent.")
                 })?;
                 return Ok((Arc::clone(session), owner));
             }

@@ -122,11 +122,7 @@ impl PreparedSelfBroadcastDraft {
                     // Public-balance funding is never private sponsorship.
                     let executor =
                         unshield_requires_executor(*unwrap, native_top_up.is_some(), false);
-                    if executor
-                        && let Err(reason) = unshield_executor_route(
-                            session.executor_owner().is_some(),
-                            &self.effective_chain,
-                        )
+                    if executor && let Err(reason) = unshield_executor_route(&self.effective_chain)
                     {
                         Err(reason.into())
                     } else {
@@ -792,7 +788,6 @@ impl WalletRoot {
         // An ineligible signer is reported on the signer, so the funding choice stays open.
         options.sponsorship_unavailable = sponsored_self_broadcast_availability_reason(
             self.effective_chain_configs.get(input.chain_id),
-            self.chain_has_executor_owner(input.chain_id),
             None,
         )
         .map(str::to_owned);

@@ -473,20 +473,9 @@ impl WalletRoot {
         let self_broadcast_accounts = self.active_self_broadcast_gas_payer_accounts();
         let effective_chain = self.effective_chain_configs.get(view.asset.chain_id);
         let show_sponsored_funding_choice = sponsored_funding_choice_visible(effective_chain);
-        let has_executor_owner = self.chain_has_executor_owner(view.asset.chain_id);
-        // Debug UI fixture: `sponsored-signers` shows sponsorship without a stealth account.
-        #[cfg(debug_assertions)]
-        let has_executor_owner =
-            has_executor_owner || crate::root::private_swap::ui_fixture_sponsored_signers();
         // The signer doesn't gate the choice: under sponsorship an ineligible one blocks submit.
         let sponsorship_unavailable_reason = show_sponsored_funding_choice
-            .then(|| {
-                sponsored_self_broadcast_availability_reason(
-                    effective_chain,
-                    has_executor_owner,
-                    None,
-                )
-            })
+            .then(|| sponsored_self_broadcast_availability_reason(effective_chain, None))
             .flatten();
         let signer_accounts = self_broadcast_gas_payer_accounts_for_funding(
             self_broadcast_accounts.clone(),

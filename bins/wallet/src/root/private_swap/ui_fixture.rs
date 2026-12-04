@@ -387,8 +387,7 @@
 //!   can be looked at on an unfunded wallet. The network's private session must be started.
 //!   The self-broadcast signer pickers list two synthesized active Public accounts after the
 //!   wallet's own: Ledger, a Ledger account, and Stealth #7, a stealth account of the
-//!   network. The sponsorship choice takes the wallet's stealth account as present, for
-//!   display only. Public balance offers every account; switching to sponsorship hides the
+//!   network. Public balance offers every account; switching to sponsorship hides the
 //!   two and says why under the picker. A selected Ledger or stealth account is hidden too,
 //!   and an eligible signer must be chosen. Switching straight back to Public balance shows
 //!   the original selection again. The synthesized accounts are never stored or signed with,

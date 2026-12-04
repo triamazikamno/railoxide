@@ -356,42 +356,16 @@ impl WalletRoot {
         )
     }
 
-    pub(in crate::root) fn unshield_draft_executor_route(
-        &self,
-        draft: &UnshieldSpendDraft,
-    ) -> Result<ExecutorProfile, ExecutorRouteUnavailable> {
-        self.executor_route_with_owner(
-            draft.asset.chain_id,
-            draft.session.executor_owner().is_some(),
-        )
-    }
-
-    /// The executor route from the chain's ready session.
+    /// The executor route from the chain's config.
     pub(in crate::root) fn unshield_executor_route(
         &self,
         chain_id: u64,
-    ) -> Result<ExecutorProfile, ExecutorRouteUnavailable> {
-        self.executor_route_with_owner(chain_id, self.chain_has_executor_owner(chain_id))
-    }
-
-    /// Whether the chain's ready session has a stealth-account owner.
-    pub(in crate::root) fn chain_has_executor_owner(&self, chain_id: u64) -> bool {
-        matches!(
-            self.chain_states.get(&chain_id),
-            Some(ChainUtxoState::Ready { session, .. }) if session.executor_owner().is_some()
-        )
-    }
-
-    fn executor_route_with_owner(
-        &self,
-        chain_id: u64,
-        has_owner: bool,
     ) -> Result<ExecutorProfile, ExecutorRouteUnavailable> {
         let chain = self
             .effective_chain_configs
             .get(chain_id)
             .ok_or(ExecutorRouteUnavailable::NoAcceptedProfile)?;
-        wallet_ops::unshield_executor_route(has_owner, chain)
+        wallet_ops::unshield_executor_route(chain)
     }
 
     /// Why unwrap and gas top-up are unavailable on this form, outside private sponsorship.
@@ -489,7 +463,7 @@ impl WalletRoot {
         let Some(chain) = self.effective_chain_configs.get(key.chain_id).cloned() else {
             return;
         };
-        let profile = match self.unshield_draft_executor_route(&draft) {
+        let profile = match self.unshield_executor_route(draft.asset.chain_id) {
             Ok(profile) => profile,
             Err(reason) => {
                 self.set_unshield_form_error(key, reason.to_string(), cx);
