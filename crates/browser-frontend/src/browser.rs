@@ -21,7 +21,7 @@ use public_view::{HomeForm, PublicView, SitePermission};
 
 use gpui_component::{
     Disableable as _, Icon, IconName, IndexPath, Root, Sizable as _, Theme, WindowExt as _,
-    alert::Alert,
+    alert::{Alert, AlertVariant},
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     input::{InputState, OtpInput, OtpState},
@@ -33,8 +33,8 @@ use gpui_component::{
 use ui::{
     chain_select::{ChainSelectItem, ChainSelectItems, chain_select, chain_select_state},
     controls::{
-        app_button, app_button_base, app_button_label, app_input, app_muted_shimmer_text,
-        app_muted_text, app_strong_text, app_text,
+        alert_frame, app_button, app_button_base, app_button_label, app_input,
+        app_muted_shimmer_text, app_muted_text, app_strong_text, app_text,
     },
     theme,
 };
@@ -1218,22 +1218,11 @@ impl GatewayView {
             }));
         } else {
             if prompt.wrong_wallet {
-                let switch_request = prompt.request_id.clone();
-                screen = screen
-                    .child(
-                        Alert::warning(
-                            "connect-wrong-wallet",
-                            "Access belongs to a different wallet. Switch wallets in the desktop app, or share an account from the active wallet.",
-                        )
-                        .small(),
-                    )
-                    .child(
-                        desktop_action_button("switch-wallet", "Switch wallet in desktop app")
-                            .w_full()
-                            .on_click(move |_, _, _| {
-                                host_command("request_wallet_switch", &switch_request);
-                            }),
-                    );
+                screen = screen.child(wrong_wallet_notice(
+                    prompt.request_id.clone(),
+                    !prompt.accounts.is_empty(),
+                    cx,
+                ));
             }
             screen = screen
                 .child(
@@ -1348,6 +1337,30 @@ fn unavailable_select() -> Div {
         .text_size(px(13.0))
         .text_color(rgb(theme::TEXT_PLACEHOLDER))
         .child("Unavailable")
+}
+
+/// A paused grant from another wallet. Connect stays the primary path, so switching is a link.
+fn wrong_wallet_notice(request_id: String, has_accounts: bool, cx: &App) -> Div {
+    alert_frame(
+        "connect-wrong-wallet",
+        AlertVariant::Info,
+        if has_accounts {
+            "This site's saved account is in a different wallet. Choose an account from the active wallet below and press Connect, or switch wallets to keep using the saved account."
+        } else {
+            "This site's saved account is in a different wallet. Switch wallets to keep using it, or add or activate a public account in the desktop app to connect from the active wallet."
+        },
+        None,
+        cx,
+    )
+    .child(
+        // Lines up with the message: the small Alert's icon is its text size, then 6px.
+        div().pl(rems(0.875)).ml(px(6.)).flex().child(
+            desktop_action_button("switch-wallet", "Switch wallet in desktop app")
+                .link()
+                .small()
+                .on_click(move |_, _, _| host_command("request_wallet_switch", &request_id)),
+        ),
+    )
 }
 
 fn desktop_action_button(id: &'static str, label: &'static str) -> Button {
