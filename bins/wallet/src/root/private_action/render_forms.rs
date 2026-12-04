@@ -270,7 +270,7 @@ impl WalletRoot {
         card: gpui::Div,
         cx: &App,
     ) -> (gpui::Div, bool) {
-        let (card, submit_disabled) = self.render_delivery_controls(view, card);
+        let (card, submit_disabled) = self.render_delivery_controls(view, card, cx);
         let card = card
             .child(
                 div()
@@ -318,7 +318,7 @@ impl WalletRoot {
         let executor_reason = executor_unavailable
             .filter(|_| unwrap_supported || form.native_top_up.is_some())
             .map(|reason| app_muted_text(reason.to_string()).whitespace_normal());
-        let (card, submit_disabled) = self.render_delivery_controls(view, card);
+        let (card, submit_disabled) = self.render_delivery_controls(view, card, cx);
         let card = card
             .child(render_fee_mode_toggle(
                 view.root.clone(),
@@ -469,6 +469,7 @@ impl WalletRoot {
         &self,
         view: &DeliveryFormView<'_>,
         card: gpui::Div,
+        cx: &App,
     ) -> (gpui::Div, bool) {
         let self_broadcast_accounts = self.active_self_broadcast_gas_payer_accounts();
         let effective_chain = self.effective_chain_configs.get(view.asset.chain_id);
@@ -500,7 +501,7 @@ impl WalletRoot {
         match view.delivery_mode {
             DeliveryMode::PublicBroadcaster => {
                 let (card, broadcaster_disabled) =
-                    self.render_public_broadcaster_controls(view, card);
+                    self.render_public_broadcaster_controls(view, card, cx);
                 (card, base_submit_disabled || broadcaster_disabled)
             }
             DeliveryMode::SelfBroadcast => {
@@ -537,6 +538,7 @@ impl WalletRoot {
         &self,
         view: &DeliveryFormView<'_>,
         card: gpui::Div,
+        cx: &App,
     ) -> (gpui::Div, bool) {
         let policy = self.public_broadcaster_fee_policy(view.allow_suspicious_broadcasters);
         let trust_filter = self.public_broadcaster_trust_filter(view.favorites_only_broadcasters);
@@ -562,6 +564,7 @@ impl WalletRoot {
             &fee_token_options,
             view.selected_fee_token,
             &trust_filter,
+            self.waku.config.network.mode,
         );
         let fee_policy_warning = selected_broadcaster_fee_warning(
             view.broadcaster_choice,
@@ -569,9 +572,7 @@ impl WalletRoot {
             view.allow_suspicious_broadcasters,
         );
         let card = card
-            .children(fee_token_warning.map(|warning| {
-                ui::private_action::warning(view.element_id("fee-token-warning"), warning).small()
-            }))
+            .children(fee_token_warning.map(|warning| view.fee_token_notice(warning, cx)))
             .child(render_public_broadcaster_settings(
                 view.root.clone(),
                 view.key,
@@ -780,6 +781,25 @@ fn action_alert(
 impl DeliveryFormView<'_> {
     fn element_id(&self, action: &str) -> SharedString {
         delivery_element_id(self.key, self.kind, action)
+    }
+
+    /// The fee-token warning. A search still in progress gets a spinner at its right.
+    fn fee_token_notice(&self, warning: &'static str, cx: &App) -> gpui::AnyElement {
+        let id = self.element_id("fee-token-warning");
+        if warning != crate::root::public_broadcaster::SEARCHING_FOR_PUBLIC_BROADCASTERS {
+            return gpui::IntoElement::into_any_element(
+                ui::private_action::warning(id, warning).small(),
+            );
+        }
+        let spinner =
+            gpui::IntoElement::into_any_element(gpui_component::spinner::Spinner::new().small());
+        gpui::IntoElement::into_any_element(ui::controls::alert_frame(
+            id,
+            AlertVariant::Warning,
+            "Searching for public broadcasters. You can submit once one is found.",
+            Some(spinner),
+            cx,
+        ))
     }
 
     /// Debug selectors the routing tests click by.

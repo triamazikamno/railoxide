@@ -1,4 +1,7 @@
+use broadcaster_monitor_waku::RelayNetworkMode;
+
 use super::*;
+use crate::root::settings::PROXY_WAKU_DISCLAIMER;
 
 #[test]
 fn fee_token_options_use_poi_spendable_balances_and_broadcaster_counts() {
@@ -382,8 +385,26 @@ fn fee_token_warning_distinguishes_empty_broadcaster_monitor() {
     let trust_filter = wallet_ops::PublicBroadcasterTrustFilter::default();
 
     assert_eq!(
-        public_broadcaster_fee_token_warning(&[], 1, &options, selected, &trust_filter),
+        public_broadcaster_fee_token_warning(
+            &[],
+            1,
+            &options,
+            selected,
+            &trust_filter,
+            RelayNetworkMode::Direct,
+        ),
         Some("Searching for public broadcasters")
+    );
+    assert_eq!(
+        public_broadcaster_fee_token_warning(
+            &[],
+            1,
+            &options,
+            selected,
+            &trust_filter,
+            RelayNetworkMode::Proxy,
+        ),
+        Some(PROXY_WAKU_DISCLAIMER)
     );
 }
 
@@ -403,7 +424,14 @@ fn fee_token_warning_reports_no_supporting_broadcaster() {
     let trust_filter = wallet_ops::PublicBroadcasterTrustFilter::default();
 
     assert_eq!(
-        public_broadcaster_fee_token_warning(&[row], 1, &options, selected, &trust_filter),
+        public_broadcaster_fee_token_warning(
+            &[row],
+            1,
+            &options,
+            selected,
+            &trust_filter,
+            RelayNetworkMode::Direct,
+        ),
         Some("No detected public broadcaster supports your spendable fee tokens")
     );
 }
@@ -434,11 +462,25 @@ fn fee_token_warning_reports_selected_token_without_broadcaster() {
     let trust_filter = wallet_ops::PublicBroadcasterTrustFilter::default();
 
     assert_eq!(
-        public_broadcaster_fee_token_warning(&[row], 1, &options, selected, &trust_filter),
+        public_broadcaster_fee_token_warning(
+            &[row],
+            1,
+            &options,
+            selected,
+            &trust_filter,
+            RelayNetworkMode::Direct,
+        ),
         Some("Choose a fee token with at least one eligible public broadcaster before submitting.")
     );
     assert_eq!(
-        public_broadcaster_fee_token_warning(&[], 1, &options, other, &trust_filter),
+        public_broadcaster_fee_token_warning(
+            &[],
+            1,
+            &options,
+            other,
+            &trust_filter,
+            RelayNetworkMode::Direct,
+        ),
         None
     );
 }
@@ -830,4 +872,81 @@ fn broadcaster_submission_accepts_a_shown_estimate_during_background_refresh() {
         false,
         false
     ));
+}
+
+/// A Send form filled in before any broadcaster published fees is left idle, with no estimate,
+/// error or Retry. The first fee row for its chain must start the estimate Submit needs.
+#[gpui::test]
+fn first_fee_row_starts_an_idle_public_broadcaster_estimate(cx: &mut gpui::TestAppContext) {
+    use super::pool::{start_ready_session, test_runtime};
+
+    let token = Address::repeat_byte(0x55);
+    let path = temp_wallet_db_root("broadcaster-estimate-retry");
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    let (store, session) = start_ready_session(&root, &path, &runtime, cx);
+    let key = UnshieldAssetKey::new(1, token);
+    root.update_in(cx, |root, window, cx| {
+        let one = uint!(1_000_000_000_000_000_000_U256);
+        let asset = UnshieldAsset {
+            chain_id: 1,
+            token,
+            label: "TEST".into(),
+            decimals: Some(18),
+            total: one,
+            poi_verified_total: one,
+            max_batched: one,
+            icon_path: None,
+        };
+        let view = root.view_session.as_ref().unwrap();
+        let recipient = view.receive_address().unwrap();
+        root.initialize_send_form(asset, window, cx);
+        let form = &root.send_forms[&key];
+        let (recipient_input, amount_input) =
+            (form.recipient_input.clone(), form.amount_input.clone());
+        recipient_input.update(cx, |input, cx| input.set_value(recipient, window, cx));
+        amount_input.update(cx, |input, cx| input.set_value("0.5", window, cx));
+        root.schedule_public_broadcaster_cost_estimate(DeliveryFormKind::Send, key, cx);
+    });
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        let form = &root.send_forms[&key];
+        assert!(form.cost_estimate.is_none(), "no broadcaster, no estimate");
+        assert_eq!(form.error, None);
+        assert!(!form.estimating_cost && !form.cost_estimate_pending);
+    });
+
+    root.update(cx, |root, _| {
+        let rev = root
+            .monitor_state
+            .write()
+            .upsert_fee(fee_row(1, token, "late-fees"));
+        broadcaster_monitor::publish_revision(&root.monitor_event_tx, rev);
+    });
+    // Only GPUI runs here. The started estimate waits on the Tokio runtime, which nothing drives.
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        let form = &root.send_forms[&key];
+        assert!(
+            form.estimating_cost,
+            "the new fee row retries the estimate: {:?}",
+            form.error
+        );
+        assert_eq!(
+            root.sidebar_public_broadcaster_count, 0,
+            "not Ethereum WETH"
+        );
+    });
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    runtime.block_on(async {
+        session.stop().await.unwrap();
+        store.shutdown().await;
+    });
+    drop(session);
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
 }

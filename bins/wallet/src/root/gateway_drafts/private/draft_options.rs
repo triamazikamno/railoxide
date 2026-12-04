@@ -358,6 +358,7 @@ impl WalletRoot {
             &fee_options,
             fee_token,
             &self.public_broadcaster_trust_filter(delivery.favorites_only),
+            self.waku.config.network.mode,
         ) {
             options.warnings.push(warning.into());
         }

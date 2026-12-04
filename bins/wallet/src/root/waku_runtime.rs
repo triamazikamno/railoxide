@@ -126,7 +126,12 @@ pub(super) enum WakuWorkerCompletionAction {
     Ignore,
 }
 
-pub(super) fn should_start_waku_runtime(
+/// Waku stays off in Proxy mode because its connections may bypass the proxy.
+pub(super) const fn network_mode_allows_waku(network_mode: RelayNetworkMode) -> bool {
+    !matches!(network_mode, RelayNetworkMode::Proxy)
+}
+
+pub(super) const fn should_start_waku_runtime(
     view_unlocked: bool,
     runtime_active: bool,
     runtime_stopping: bool,
@@ -137,7 +142,7 @@ pub(super) fn should_start_waku_runtime(
         && !runtime_active
         && !runtime_stopping
         && !lifecycle_shutdown_started
-        && network_mode != RelayNetworkMode::Proxy
+        && network_mode_allows_waku(network_mode)
 }
 
 pub(super) fn should_start_waku_for_delivery(

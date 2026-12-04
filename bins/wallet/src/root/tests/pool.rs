@@ -11,7 +11,7 @@ use crate::root::chain_load::{ChainSyncProgress, WalletSyncLifecycle};
 use crate::root::pool::{ChartFrame, PoolSources, test_registry, test_sources, test_statistics};
 use crate::root::sidebar::Activity;
 
-fn test_runtime() -> tokio::runtime::Runtime {
+pub(super) fn test_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -466,7 +466,7 @@ fn offline(
 
 /// Starts chain 1's session for the fixture wallet without reaching a network, and shows the
 /// chain as ready.
-fn start_ready_session(
+pub(super) fn start_ready_session(
     root: &Entity<WalletRoot>,
     path: &std::path::Path,
     runtime: &tokio::runtime::Runtime,

@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use broadcaster_monitor::EventRx;
+use broadcaster_monitor::{EventRx, FeeRow};
 use gpui::{Context, Focusable, Window};
 use gpui_component::{
     WindowExt,
@@ -580,8 +581,9 @@ impl WalletRoot {
             while monitor_event_rx.changed().await.is_ok() {
                 if this
                     .update(cx, |root, cx| {
+                        let fee_rows = root.monitor_fee_rows();
                         let current_public_broadcaster_count =
-                            ethereum_weth_public_broadcaster_count(&root.monitor_fee_rows());
+                            ethereum_weth_public_broadcaster_count(&fee_rows);
                         let public_broadcaster_count_changed = root
                             .sidebar_public_broadcaster_count
                             != current_public_broadcaster_count;
@@ -598,6 +600,7 @@ impl WalletRoot {
                         {
                             cx.notify();
                         }
+                        root.retry_idle_public_broadcaster_estimates(&fee_rows, cx);
                     })
                     .is_err()
                 {
@@ -638,6 +641,32 @@ impl WalletRoot {
             }
         })
         .detach();
+    }
+
+    /// A form that found no eligible broadcaster has nothing else to retry it. Peer-only revisions
+    /// on a chain without fee rows skip the retry, because an Unshield retry first refreshes native
+    /// top-up state, which can scan notes on the UI thread.
+    fn retry_idle_public_broadcaster_estimates(
+        &mut self,
+        fee_rows: &[FeeRow],
+        cx: &mut Context<'_, Self>,
+    ) {
+        let send = self
+            .send_forms
+            .iter()
+            .filter(|(_, form)| form.delivery_mode == DeliveryMode::PublicBroadcaster);
+        let unshield = self
+            .unshield_forms
+            .iter()
+            .filter(|(_, form)| form.delivery_mode == DeliveryMode::PublicBroadcaster);
+        let chain_ids = send
+            .map(|(key, _)| key.chain_id)
+            .chain(unshield.map(|(key, _)| key.chain_id))
+            .filter(|chain_id| fee_rows.iter().any(|row| row.chain_id == *chain_id))
+            .collect::<BTreeSet<_>>();
+        for chain_id in chain_ids {
+            self.reschedule_ready_public_broadcaster_cost_estimates(chain_id, cx);
+        }
     }
 
     /// Starts the root's periodic refreshes, network samplers and transaction watcher.

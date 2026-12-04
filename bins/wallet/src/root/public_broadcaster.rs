@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use alloy::primitives::{Address, U256, address};
+use broadcaster_monitor_waku::RelayNetworkMode;
 use gpui::Context;
 use wallet_ops::{
     BroadcasterFeePolicy, BroadcasterFeePolicyStatus, ExecutorRouteUnavailable, FeeHandlingMode,
@@ -15,6 +16,8 @@ use wallet_ops::{
 use crate::assets::WalletIconSource;
 
 use super::private_assets::format_private_asset_rows;
+use super::settings::PROXY_WAKU_DISCLAIMER;
+use super::waku_runtime::network_mode_allows_waku;
 use super::{
     DeliveryFormKind, DeliveryMode, SendFormState, UnshieldAssetKey, UnshieldFormState, WalletRoot,
 };
@@ -420,12 +423,27 @@ pub(super) fn public_broadcaster_submit_disabled_for_fee_token_options(
         == 0
 }
 
+/// No broadcaster has published fees for the chain yet while Waku can run. The form shows it as a
+/// search in progress, not as a problem. In Proxy mode Waku never starts, so the form shows the
+/// proxy disclaimer instead.
+pub(super) const SEARCHING_FOR_PUBLIC_BROADCASTERS: &str = "Searching for public broadcasters";
+
+/// What the form shows while the monitor has no fee rows for the chain.
+const fn empty_monitor_fee_token_warning(waku_mode: RelayNetworkMode) -> &'static str {
+    if network_mode_allows_waku(waku_mode) {
+        SEARCHING_FOR_PUBLIC_BROADCASTERS
+    } else {
+        PROXY_WAKU_DISCLAIMER
+    }
+}
+
 pub(super) fn public_broadcaster_fee_token_warning(
     fee_rows: &[broadcaster_monitor::FeeRow],
     chain_id: u64,
     options: &[PublicBroadcasterFeeTokenOption],
     selected_fee_token: Address,
     trust_filter: &PublicBroadcasterTrustFilter,
+    waku_mode: RelayNetworkMode,
 ) -> Option<&'static str> {
     if selected_fee_token_eligible_broadcaster_count(options, selected_fee_token)
         .unwrap_or_default()
@@ -434,7 +452,7 @@ pub(super) fn public_broadcaster_fee_token_warning(
         return None;
     }
     if !fee_rows.iter().any(|row| row.chain_id == chain_id) {
-        return Some("Searching for public broadcasters");
+        return Some(empty_monitor_fee_token_warning(waku_mode));
     }
     if trust_filter.favorites_only && trust_filter.preferences.favorites.is_empty() {
         return Some("Favorites-only mode is on, but no favorite broadcasters are saved yet.");
