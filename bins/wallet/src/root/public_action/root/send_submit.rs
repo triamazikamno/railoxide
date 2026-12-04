@@ -9,6 +9,10 @@ impl WalletRoot {
         if self.public_action_in_flight() {
             return;
         }
+        // As for Shield; advanced Send doesn't read the amount field.
+        if self.public_max_spinning(cx) && !self.public_form.public_send_kind.is_advanced() {
+            return;
+        }
         self.clear_public_action_progress_state();
         let Some(draft) = self.public_send_draft(cx) else {
             return;

@@ -245,6 +245,7 @@ pub(in crate::root) fn render_public_action_amount_input(
     input: &Entity<InputState>,
     label: String,
     max_label: Option<String>,
+    max_pending: bool,
     disabled: bool,
 ) -> gpui::Div {
     let max_id = match mode {
@@ -258,6 +259,7 @@ pub(in crate::root) fn render_public_action_amount_input(
         input,
         label,
         max_label,
+        max_pending,
         disabled,
         move |window, cx| {
             root.update(cx, |root, cx| {
@@ -272,6 +274,7 @@ pub(in crate::root) fn render_amount_input(
     input: &Entity<InputState>,
     label: String,
     max_label: Option<String>,
+    max_pending: bool,
     disabled: bool,
     on_max: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Div {
@@ -289,6 +292,10 @@ pub(in crate::root) fn render_amount_input(
                 .children(max_label.map(|label| {
                     amount_max_button(max_id, Some(label))
                         .disabled(disabled)
+                        // A loading button ignores clicks; it draws a spinner only in an icon slot.
+                        .when(max_pending, |button| {
+                            button.icon(Spinner::new()).loading(true)
+                        })
                         .on_click(move |_event, window, cx| on_max(window, cx))
                 })),
         )

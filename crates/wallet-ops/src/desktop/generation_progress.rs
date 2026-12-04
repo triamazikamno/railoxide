@@ -2,6 +2,9 @@ use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TransactionGenerationStage {
+    /// A public broadcaster submission opening its operation route and reading a fresh gas
+    /// price. The caller seeds it before the submission sends its first stage.
+    RefreshingGasPrice,
     #[default]
     SelectingPrivateNotes,
     ProvingTransaction,
@@ -18,6 +21,7 @@ impl TransactionGenerationStage {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::RefreshingGasPrice => "Refreshing gas price",
             Self::SelectingPrivateNotes => "Selecting private notes",
             Self::ProvingTransaction => "Proving transaction",
             Self::EstimatingBroadcasterFee => "Estimating transaction fee",
@@ -33,6 +37,7 @@ impl TransactionGenerationStage {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
+            Self::RefreshingGasPrice => "Reading the current gas price.",
             Self::SelectingPrivateNotes => {
                 "Finding POI-verified notes that cover the amount and fee."
             }

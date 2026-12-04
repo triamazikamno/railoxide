@@ -390,16 +390,9 @@ impl WalletRoot {
             return;
         };
         let profile = target.profile;
-        let max_fee_per_gas = match self.public_action_authorized_gas_fee_selection(
-            mode,
-            profile,
-            PublicAssetId::Native,
-            cx,
-        ) {
-            Ok(PublicActionGasFeeSelection::Custom {
-                max_fee_per_gas, ..
-            }) => max_fee_per_gas,
-            Ok(PublicActionGasFeeSelection::Auto) => return,
+        let max_fee_per_gas = match self.public_max_fee(mode, cx) {
+            Ok(PublicMaxFee::Stealth { max_fee_per_gas }) => max_fee_per_gas,
+            Ok(PublicMaxFee::Wrap(_)) => return,
             Err(error) => {
                 self.set_public_action_error(mode, Some(Arc::from(error)));
                 cx.notify();
@@ -408,29 +401,21 @@ impl WalletRoot {
         };
         let wallet_id = self.selected_wallet_id.clone();
         let chain_id = self.last_evm_chain;
-        let generation = self.public_form.native_shield_preparation.begin();
+        // The typed amount keeps its preparation until a Max result replaces it.
+        let generation = self.public_form.native_shield_preparation.generation;
         self.set_public_action_error(mode, None);
         let join = self
             .runtime
             .spawn(target.prepare_max(balance, max_fee_per_gas));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = join.await;
-            let _ = this.update_in(cx, |root, window, cx| {
-                if root.public_form.native_shield_preparation.generation != generation {
+        self.await_public_max(
+            join,
+            Some(generation),
+            window,
+            cx,
+            move |root, result, window, cx| {
+                let Some(result) = result else {
                     return;
-                }
-                if root.public_form.action_mode != mode
-                    || !root.native_shield_stealth_applies(mode)
-                    || root.public_shield_profile() != profile
-                    || root.selected_wallet_id != wallet_id
-                    || root.last_evm_chain != chain_id
-                    || root.public_form.selected_account_uuid.as_deref()
-                        != Some(public_account_uuid.as_ref())
-                {
-                    root.public_form.native_shield_preparation.invalidate();
-                    cx.notify();
-                    return;
-                }
+                };
                 let result = match result {
                     Ok(Ok(preparation)) => Ok(preparation),
                     Ok(Err(error)) => Err(format_report_chain(&error)),
@@ -445,6 +430,7 @@ impl WalletRoot {
                             profile,
                             amount: preparation.amount(),
                         };
+                        let generation = root.public_form.native_shield_preparation.begin();
                         root.set_public_action_amount_input(
                             mode,
                             preparation.amount(),
@@ -460,18 +446,14 @@ impl WalletRoot {
                         );
                     }
                     Err(error) => {
-                        root.public_form.native_shield_preparation.invalidate();
                         root.set_public_action_error(
                             mode,
                             Some(Arc::from(format!("Max is unavailable: {error}"))),
                         );
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            },
+        );
     }
 
     /// Why the Shield form's native shield is unavailable, or its preparation problem.

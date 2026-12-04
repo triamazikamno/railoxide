@@ -25,6 +25,15 @@ pub(in crate::root) fn private_broadcaster_progress_steps()
     progress_steps(&PRIVATE_BROADCASTER_PROGRESS_STAGES)
 }
 
+/// A Send or Unshield refreshes its gas price before selecting notes. Setups and recoveries
+/// share the other steps but don't report that one.
+pub(in crate::root) fn private_broadcaster_submission_progress_steps()
+-> Vec<PrivateBroadcasterProgressStepState> {
+    let mut stages = vec![TransactionGenerationStage::RefreshingGasPrice];
+    stages.extend(PRIVATE_BROADCASTER_PROGRESS_STAGES);
+    progress_steps(&stages)
+}
+
 pub(in crate::root) fn self_broadcast_progress_steps(
     kind: DeliveryFormKind,
 ) -> Vec<PrivateBroadcasterProgressStepState> {
@@ -660,6 +669,7 @@ pub(in crate::root) const fn private_broadcaster_stage_detail(
 ) -> &'static str {
     match status {
         PublicActionStepStatus::NotStarted => match stage {
+            TransactionGenerationStage::RefreshingGasPrice => "Waiting to refresh the gas price.",
             TransactionGenerationStage::SelectingPrivateNotes => "Waiting to select private notes.",
             TransactionGenerationStage::ProvingTransaction => "Waiting to generate the proof.",
             TransactionGenerationStage::EstimatingBroadcasterFee => {
@@ -701,6 +711,7 @@ pub(in crate::root) const fn private_broadcaster_stage_id(
     stage: TransactionGenerationStage,
 ) -> &'static str {
     match stage {
+        TransactionGenerationStage::RefreshingGasPrice => "refresh-gas",
         TransactionGenerationStage::SelectingPrivateNotes => "select-notes",
         TransactionGenerationStage::ProvingTransaction => "prove",
         TransactionGenerationStage::EstimatingBroadcasterFee => "estimate-fee",

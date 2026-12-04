@@ -560,7 +560,7 @@ impl WalletRoot {
             .send_forms
             .get(&key)
             .and_then(|form| form.gateway_execution.as_ref()?.origin());
-        let (progress_tx, progress_rx) = watch::channel(TransactionGenerationStage::default());
+        let (progress_tx, progress_rx) = watch::channel(first_generation_stage(delivery_mode));
         let sponsored = delivery_mode == DeliveryMode::SelfBroadcast
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship;
         let (sponsored_command_tx, sponsored_command_rx) = if sponsored {
@@ -984,6 +984,8 @@ impl WalletRoot {
         window: &Window,
         cx: &Context<'_, Self>,
     ) {
+        // The seeded stage opens the progress dialog now, not at the submission's first report.
+        progress_rx.mark_changed();
         cx.spawn_in(window, async move |this, cx| {
             while progress_rx.changed().await.is_ok() {
                 let stage = *progress_rx.borrow_and_update();

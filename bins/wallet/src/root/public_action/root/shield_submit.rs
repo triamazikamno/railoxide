@@ -10,6 +10,11 @@ impl WalletRoot {
         if self.public_action_in_flight() {
             return;
         }
+        // A pending Max would replace the amount, so a stale click or Enter must not send the
+        // old one.
+        if self.public_max_spinning(cx) {
+            return;
+        }
         // A fixture's wrap fallback is real; a Custom fee would otherwise let it send.
         #[cfg(debug_assertions)]
         if public_shield_ui_fixture().is_some() {

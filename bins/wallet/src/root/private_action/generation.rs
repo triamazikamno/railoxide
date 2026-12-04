@@ -11,6 +11,16 @@ const SOFTWARE_SELF_BROADCAST_GAS_PAYER_PASSWORD_REQUIRED: &str = concat!(
     "password. Choose a hardware Public account, manual calldata, or public broadcaster delivery."
 );
 
+/// A public broadcaster submission reads a fresh gas price before it reports its first
+/// stage, so its progress starts on that step.
+fn first_generation_stage(delivery_mode: DeliveryMode) -> TransactionGenerationStage {
+    if delivery_mode == DeliveryMode::PublicBroadcaster {
+        TransactionGenerationStage::RefreshingGasPrice
+    } else {
+        TransactionGenerationStage::default()
+    }
+}
+
 fn gateway_private_estimate_is_ready(
     execution: Option<&GatewayDraftExecution>,
     estimate_is_current: bool,

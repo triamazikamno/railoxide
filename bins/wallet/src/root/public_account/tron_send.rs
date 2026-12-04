@@ -1376,6 +1376,7 @@ impl WalletRoot {
             &self.tron_public.send.amount_input,
             format!("Amount ({})", form.symbol),
             max_label,
+            false,
             disabled,
             move |window, cx| {
                 max_root.update(cx, |root, cx| {

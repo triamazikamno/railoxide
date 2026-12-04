@@ -296,6 +296,28 @@ pub(in crate::root) struct NativeShieldKey {
     pub(in crate::root) amount: U256,
 }
 
+/// The fee a native Max estimate is requested with, by route.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::root) enum PublicMaxFee {
+    /// The editor's selection; under Auto the wrap estimate fetches its own quote.
+    Wrap(PublicActionGasFeeSelection),
+    /// The stealth preparation's fee cap, resolved from the form quote under Auto.
+    Stealth { max_fee_per_gas: u128 },
+}
+
+/// What a pending native Max is bound to. Any change means its result no longer applies.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::root) struct PublicMaxKey {
+    pub(in crate::root) wallet_id: Option<Arc<str>>,
+    pub(in crate::root) chain_id: u64,
+    pub(in crate::root) mode: PublicActionMode,
+    pub(in crate::root) public_account_uuid: Arc<str>,
+    pub(in crate::root) profile: PublicShieldTransactionProfile,
+    pub(in crate::root) fee: PublicMaxFee,
+    /// The native balance the Max computes from.
+    pub(in crate::root) balance: U256,
+}
+
 /// The stealth-account operation of a native shield of `key`, bound in `bound`. A native
 /// shield sent again with the same inputs reuses its stealth account, in either profile.
 pub(in crate::root) fn bind_native_shield_operation(

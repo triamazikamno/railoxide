@@ -533,3 +533,258 @@ fn public_action_without_an_operation_client_fails_without_the_shared_route(
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[gpui::test]
+fn max_spinner_follows_the_request_whose_result_still_applies(cx: &mut gpui::TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+
+    use crate::root::gas_fee::Eip1559GasFeeMode;
+
+    let path = temp_wallet_db_root("public-action-stale-max");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = operation_test_root(
+        cx,
+        &path,
+        &runtime,
+        reqwest::Url::parse("http://127.0.0.1:1").unwrap(),
+        ALL_ROLES,
+    );
+    // A native Send Max from account 0, which takes the wrap route.
+    root.update_in(cx, |root, window, cx| {
+        root.set_public_selected_balance(Arc::from("account-0"), PublicAssetId::Native, window, cx);
+        root.public_form.action_mode = PublicActionMode::Send;
+    });
+    // Starts a Max whose estimate ends when its sender fires; the cell records whether
+    // `finish` got the result.
+    let start_max = |stealth: bool, cx: &mut gpui::VisualTestContext| {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let finished = Rc::new(Cell::new(None::<bool>));
+        let join = runtime.spawn(rx);
+        let done = Rc::clone(&finished);
+        root.update_in(cx, |root, window, cx| {
+            let preparation =
+                stealth.then_some(root.public_form.native_shield_preparation.generation);
+            root.await_public_max(join, preparation, window, cx, move |_, result, _, _| {
+                done.set(Some(result.is_some()));
+            });
+        });
+        (tx, finished)
+    };
+    let edit_amount = |cx: &mut gpui::VisualTestContext| {
+        root.update_in(cx, |root, _, _| {
+            root.public_form.native_shield_preparation.invalidate();
+        });
+    };
+    let wait_for = |finished: &Cell<Option<bool>>, cx: &mut gpui::VisualTestContext| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while finished.get().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the Max did not end");
+            runtime.block_on(tokio::time::sleep(Duration::from_millis(10)));
+            cx.run_until_parked();
+        }
+    };
+    let max_spinning =
+        |cx: &mut gpui::VisualTestContext| root.read_with(cx, WalletRoot::public_max_spinning);
+    let set_custom_fee = |max_fee_gwei: &'static str, cx: &mut gpui::VisualTestContext| {
+        root.update_in(cx, |root, window, cx| {
+            root.set_public_action_gas_fee_mode(
+                PublicActionMode::Send,
+                Eip1559GasFeeMode::Custom,
+                window,
+                cx,
+            );
+            let gas_fee = &root.public_form.send_gas_fee;
+            gas_fee
+                .max_fee_input
+                .update(cx, |input, cx| input.set_value(max_fee_gwei, window, cx));
+            gas_fee
+                .max_priority_fee_input
+                .update(cx, |input, cx| input.set_value("1", window, cx));
+        });
+    };
+
+    // A Max whose inputs hold gets its result.
+    let (tx, finished) = start_max(false, cx);
+    assert!(max_spinning(cx));
+    tx.send(()).unwrap();
+    wait_for(&finished, cx);
+    assert_eq!(finished.get(), Some(true));
+    assert!(!max_spinning(cx));
+
+    let (tx_a, finished_a) = start_max(false, cx);
+    assert!(max_spinning(cx));
+    // A wrap Max's result still applies after the amount changes.
+    edit_amount(cx);
+    assert!(max_spinning(cx), "an edit stopped a wrap Max's spinner");
+    // Closing the dialog drops the spinner while A's estimate keeps running.
+    root.update_in(cx, |root, window, cx| {
+        root.clear_public_action_dialog_inputs(window, cx);
+    });
+    assert!(!max_spinning(cx));
+    let (tx_b, finished_b) = start_max(true, cx);
+    assert!(max_spinning(cx));
+
+    tx_a.send(()).unwrap();
+    wait_for(&finished_a, cx);
+    assert_eq!(finished_a.get(), Some(false));
+    assert!(max_spinning(cx), "A's completion stopped B's spinner");
+
+    // An edit discards a stealth Max's result, so its button frees before B returns.
+    edit_amount(cx);
+    assert!(!max_spinning(cx), "a superseded stealth Max kept spinning");
+
+    tx_b.send(()).unwrap();
+    wait_for(&finished_b, cx);
+    assert_eq!(finished_b.get(), Some(false));
+    assert!(root.read_with(cx, |root, _| root.public_form.max_key.is_none()));
+
+    // Selecting another account, as a paired extension can, frees the button and discards
+    // the result with no newer request.
+    let (tx, finished) = start_max(false, cx);
+    root.update_in(cx, |root, window, cx| {
+        root.set_public_selected_balance(Arc::from("account-1"), PublicAssetId::Native, window, cx);
+    });
+    assert!(!max_spinning(cx), "another account's Max kept spinning");
+    tx.send(()).unwrap();
+    wait_for(&finished, cx);
+    assert_eq!(finished.get(), Some(false), "another account's Max applied");
+
+    // So does a fee edit.
+    set_custom_fee("20", cx);
+    let (tx, finished) = start_max(false, cx);
+    assert!(max_spinning(cx));
+    set_custom_fee("30", cx);
+    assert!(!max_spinning(cx), "an earlier fee's Max kept spinning");
+    tx.send(()).unwrap();
+    wait_for(&finished, cx);
+    assert_eq!(finished.get(), Some(false), "an earlier fee's Max applied");
+
+    // So does a balance refresh that changes the balance Max computes from.
+    let (tx, finished) = start_max(false, cx);
+    assert!(max_spinning(cx));
+    root.update_in(cx, |root, _, _| {
+        let snapshot = Arc::make_mut(root.public_balance_snapshot.as_mut().unwrap());
+        let account = snapshot
+            .accounts
+            .iter_mut()
+            .find(|balance| balance.account.public_account_uuid == "account-1")
+            .unwrap();
+        account.balances[0].amount =
+            PublicBalanceAmount::Available(U256::from(2_000_000_000_000_000_000_u128));
+    });
+    assert!(!max_spinning(cx), "an earlier balance's Max kept spinning");
+    tx.send(()).unwrap();
+    wait_for(&finished, cx);
+    assert_eq!(
+        finished.get(),
+        Some(false),
+        "an earlier balance's Max applied"
+    );
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[gpui::test]
+fn discarded_stealth_max_keeps_the_entered_amount_preparation(cx: &mut gpui::TestAppContext) {
+    use crate::root::gas_fee::Eip1559GasFeeMode;
+
+    let path = temp_wallet_db_root("public-action-discarded-max");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = operation_test_root(
+        cx,
+        &path,
+        &runtime,
+        reqwest::Url::parse("http://127.0.0.1:1").unwrap(),
+        ALL_ROLES,
+    );
+    let set_max_fee = |max_fee_gwei: &'static str, cx: &mut gpui::VisualTestContext| {
+        root.update_in(cx, |root, window, cx| {
+            let gas_fee = &root.public_form.shield_gas_fee;
+            gas_fee
+                .max_fee_input
+                .update(cx, |input, cx| input.set_value(max_fee_gwei, window, cx));
+            gas_fee
+                .max_priority_fee_input
+                .update(cx, |input, cx| input.set_value("1", window, cx));
+        });
+    };
+    // A native Shield from a software account takes the stealth route; the entered amount's
+    // preparation has finished.
+    root.update_in(cx, |root, window, cx| {
+        root.set_public_selected_balance(Arc::from("account-0"), PublicAssetId::Native, window, cx);
+        root.public_form.action_mode = PublicActionMode::Shield;
+        root.set_public_action_gas_fee_mode(
+            PublicActionMode::Shield,
+            Eip1559GasFeeMode::Custom,
+            window,
+            cx,
+        );
+        root.public_form
+            .shield_amount_input
+            .update(cx, |input, cx| input.set_value("0.5", window, cx));
+    });
+    set_max_fee("20", cx);
+    let (entered, generation) = root.update_in(cx, |root, _, cx| {
+        assert!(root.native_shield_stealth_applies(PublicActionMode::Shield));
+        let entered = root.native_shield_key(cx).unwrap();
+        let state = &mut root.public_form.native_shield_preparation;
+        let generation = state.begin();
+        // Tests can't build a wallet-ops preparation, so a finished error outcome stands in.
+        assert!(state.complete(
+            generation,
+            entered.clone(),
+            Some(&entered),
+            Err(Arc::from("entered amount's outcome")),
+        ));
+        (entered, generation)
+    });
+
+    // The fee cap rises before Max's estimate returns, so its result is discarded.
+    root.update_in(cx, |root, window, cx| {
+        root.set_public_action_amount_to_max(PublicActionMode::Shield, window, cx);
+        assert!(root.public_max_spinning(cx));
+        // A pending Max would replace the amount, so submitting the entered one is ignored.
+        root.submit_public_shield_from_form(window, cx);
+        assert!(root.public_form.shield_error.is_none());
+    });
+    set_max_fee("30", cx);
+    assert!(!root.read_with(cx, WalletRoot::public_max_spinning));
+    // A discarded Max no longer blocks: the draft runs and rejects the unavailable preparation.
+    root.update_in(cx, |root, window, cx| {
+        root.submit_public_shield_from_form(window, cx);
+        assert!(root.public_form.shield_error.is_some());
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while root.read_with(cx, |root, _| root.public_form.max_key.is_some()) {
+        assert!(std::time::Instant::now() < deadline, "the Max did not end");
+        runtime.block_on(tokio::time::sleep(Duration::from_millis(10)));
+        cx.run_until_parked();
+    }
+
+    root.read_with(cx, |root, cx| {
+        assert_eq!(root.native_shield_key(cx).as_ref(), Some(&entered));
+        let state = &root.public_form.native_shield_preparation;
+        assert_eq!(state.generation, generation);
+        assert!(!state.pending);
+        assert!(
+            state.error(Some(&entered)).is_some(),
+            "Max dropped the entered amount's preparation"
+        );
+    });
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -14,8 +14,8 @@ use crate::assets::WalletIconSource;
 use crate::root::gas_fee::Eip1559GasFeeEditorState;
 use crate::root::public_action::{
     NativeShieldKey, NativeShieldPreparationState, PublicActionFeeAuthorizationReview,
-    PublicActionMode, PublicActionProgressLifecycle, PublicActionStepState, PublicSendKind,
-    PublicShieldRoute,
+    PublicActionMode, PublicActionProgressLifecycle, PublicActionStepState, PublicMaxKey,
+    PublicSendKind, PublicShieldRoute,
 };
 use crate::root::{WalletRoot, new_masked_input, new_text_input};
 
@@ -42,6 +42,14 @@ pub(in crate::root) struct PublicAccountFormState {
     /// The route the Shield quote was admitted for.
     pub(in crate::root) shield_gas_fee_route: Option<PublicShieldRoute>,
     pub(in crate::root) native_shield_preparation: NativeShieldPreparationState,
+    /// The inputs of the latest native Max while it estimates its gas reserve. The Max button
+    /// spins only while they still match the form.
+    pub(in crate::root) max_key: Option<PublicMaxKey>,
+    /// Identifies the latest Max request, so an older one's completion leaves the spinner alone.
+    pub(in crate::root) max_generation: u64,
+    /// The stealth preparation generation a native Shield Max started with; `None` for a
+    /// wrap-route Max.
+    pub(in crate::root) max_preparation: Option<u64>,
     /// The stealth account operation of the last stealth-route native shield submitted, which
     /// a retry with the same inputs reuses.
     pub(in crate::root) native_shield_operation:
@@ -147,6 +155,9 @@ impl PublicAccountFormState {
             shield_gas_fee_authorization_ceiling: None,
             shield_gas_fee_route: None,
             native_shield_preparation: NativeShieldPreparationState::default(),
+            max_key: None,
+            max_generation: 0,
+            max_preparation: None,
             native_shield_operation: None,
             import_global: false,
             import_tron: false,

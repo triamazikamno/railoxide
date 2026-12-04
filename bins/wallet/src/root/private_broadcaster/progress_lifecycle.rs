@@ -98,7 +98,7 @@ impl WalletRoot {
             gas_payer: None,
             requires_device_approval: false,
             sponsored_funding: false,
-            steps: private_broadcaster_progress_steps(),
+            steps: private_broadcaster_submission_progress_steps(),
             estimate,
             result: None,
             self_broadcast_result: None,

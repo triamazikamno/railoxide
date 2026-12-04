@@ -255,6 +255,7 @@ impl WalletRoot {
         self.invalidate_advanced_public_send_estimate();
         self.public_form.shield_error = None;
         self.public_form.native_shield_preparation.invalidate();
+        self.public_form.max_key = None;
         // The dialog's operation ends; a submitted draft keeps its own clone.
         self.public_form.operation = None;
         if !self.public_form.sending && !self.public_form.shielding {

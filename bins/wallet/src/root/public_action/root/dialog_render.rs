@@ -98,17 +98,18 @@ impl WalletRoot {
         let unwrap_gas_error = selected_asset
             .filter(|_| mode == PublicActionMode::Unwrap)
             .and_then(|asset| self.selected_public_unwrap_gas_error(asset, cx));
+        let max_pending = self.public_max_spinning(cx);
         let submit_disabled = disabled
             || submitting
             || match mode {
                 PublicActionMode::Shield => {
-                    !fee_ready || self.native_shield_unavailable(mode).is_some()
+                    !fee_ready || self.native_shield_unavailable(mode).is_some() || max_pending
                 }
                 PublicActionMode::Send if self.public_form.public_send_kind.is_advanced() => {
                     self.public_form.advanced_send_estimate_pending
                         || self.public_form.advanced_send_estimate.is_none()
                 }
-                PublicActionMode::Send | PublicActionMode::Wrap => !fee_ready,
+                PublicActionMode::Send | PublicActionMode::Wrap => !fee_ready || max_pending,
                 PublicActionMode::Unwrap => !fee_ready || unwrap_gas_error.is_some(),
             };
         let wrap_mode = matches!(mode, PublicActionMode::Wrap | PublicActionMode::Unwrap);
@@ -165,6 +166,7 @@ impl WalletRoot {
                         &self.public_form.shield_amount_input,
                         amount_hint,
                         max_label,
+                        max_pending,
                         disabled || self.public_form.shielding,
                     ))
                     .children(self.render_shield_privacy_hints(privacy_hints_root, cx))
@@ -432,6 +434,7 @@ impl WalletRoot {
                             &self.public_form.send_amount_input,
                             send_amount_hint,
                             max_label,
+                            max_pending,
                             disabled || self.public_form.sending,
                         ))
                         .child(render_eip1559_gas_fee_editor(
@@ -481,6 +484,7 @@ impl WalletRoot {
                         &self.public_form.send_amount_input,
                         send_amount_hint,
                         max_label,
+                        max_pending,
                         disabled || self.public_form.sending,
                     ))
                     .child(render_eip1559_gas_fee_editor(
