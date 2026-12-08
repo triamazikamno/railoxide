@@ -2230,7 +2230,8 @@ impl ExecutorOwner {
             .chain_for_delegate(previous.delegate())
             .ok_or_else(|| eyre!("chain does not support Railgun"))?;
         let endpoints = self.observation_endpoints(client)?;
-        for endpoint in endpoints.providers().await {
+        let mut attempts = endpoints.attempts();
+        while let Some(endpoint) = attempts.next().await {
             let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = endpoint.index);
             let result = trace_step(
                 "reuse_current_account",
@@ -2369,7 +2370,8 @@ async fn code_at(
     address: Address,
     block: BlockNumHash,
 ) -> Result<Bytes> {
-    for provider in endpoints.providers().await {
+    let mut attempts = endpoints.attempts();
+    while let Some(provider) = attempts.next().await {
         let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
         match trace_step("delegation_rpc", async {
             provider

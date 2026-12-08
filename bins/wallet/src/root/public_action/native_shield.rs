@@ -260,6 +260,23 @@ impl WalletRoot {
         })
     }
 
+    /// What the fee card shows in place of a gas cost the form doesn't have.
+    pub(in crate::root) fn public_action_missing_cost_label(
+        &self,
+        mode: PublicActionMode,
+        gas_pending: bool,
+        cx: &App,
+    ) -> &'static str {
+        // A stealth-route native shield is estimated per amount, so there is none to wait for yet.
+        if self.native_shield_stealth_applies(mode) && self.native_shield_key(cx).is_none() {
+            "Enter an amount"
+        } else if gas_pending {
+            "Estimating..."
+        } else {
+            "Unavailable"
+        }
+    }
+
     /// The preparation bound to the form's current inputs.
     pub(in crate::root) fn current_native_shield_preparation(
         &self,

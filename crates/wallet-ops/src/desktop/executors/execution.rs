@@ -357,8 +357,17 @@ pub(crate) async fn estimate_delegated_gas(
     provider: &impl Provider,
     request: &TransactionRequest,
 ) -> Result<u64> {
-    let delegated = request.transaction_type == Some(4);
-    if delegated {
+    let estimated_gas = delegated_gas_estimate(provider, request).await?;
+    simulate_delegated_gas_estimate(provider, request, estimated_gas).await?;
+    Ok(estimated_gas)
+}
+
+/// `request`'s checked gas estimate; the caller must still run `simulate_delegated_gas_estimate`.
+pub(crate) async fn delegated_gas_estimate(
+    provider: &impl Provider,
+    request: &TransactionRequest,
+) -> Result<u64> {
+    if request.transaction_type == Some(4) {
         // Require the executor's getter to return ABI data through this delegation. The
         // getter takes no value.
         let nonce_request = request
@@ -370,14 +379,23 @@ pub(crate) async fn estimate_delegated_gas(
             .pending()
             .await
             .wrap_err("simulate executor delegation")?;
-        RelayAdapt7702::nonceCall::abi_decode_returns(&nonce_result)
-            .wrap_err("RPC did not simulate executor delegation")?;
+        RelayAdapt7702::nonceCall::abi_decode_returns(&nonce_result).wrap_err(
+            "RPC did not simulate executor delegation. Check EIP-7702 support in Settings > Chains",
+        )?;
     }
-    let estimated_gas = provider
+    provider
         .estimate_gas(request.clone())
         .await
-        .wrap_err("estimate gas")?;
-    if delegated {
+        .wrap_err("estimate gas")
+}
+
+/// Simulates a type-4 `request` at `estimated_gas`; other requests need no simulation.
+pub(crate) async fn simulate_delegated_gas_estimate(
+    provider: &impl Provider,
+    request: &TransactionRequest,
+    estimated_gas: u64,
+) -> Result<()> {
+    if request.transaction_type == Some(4) {
         // eth_call and eth_estimateGas can have different authorization support.
         // Check the estimate before a buffer can conceal an execution shortfall.
         provider
@@ -386,7 +404,7 @@ pub(crate) async fn estimate_delegated_gas(
             .await
             .wrap_err("simulate transaction at estimated gas")?;
     }
-    Ok(estimated_gas)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -458,7 +476,13 @@ mod tests {
 
         // eth_call ignores the authorization.
         responses.push_success(&Bytes::new());
-        assert!(estimate_delegated_gas(&provider, &delegated).await.is_err());
+        let error = estimate_delegated_gas(&provider, &delegated)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Check EIP-7702 support in Settings > Chains"),
+            "{error:#}"
+        );
 
         // eth_estimateGas ignores it, so the request fails at the estimate.
         responses.push_success(&nonce);

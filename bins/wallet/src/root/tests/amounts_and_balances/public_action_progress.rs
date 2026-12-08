@@ -268,6 +268,31 @@ fn public_action_error_summary_explains_wrap_gas_estimate() {
 }
 
 #[test]
+fn public_action_error_summary_explains_native_shield_estimate_failures() {
+    assert_eq!(
+        public_action_error_summary(
+            PublicActionProgressStep::Shield,
+            Some(
+                "all public action query RPC attempts failed: estimate native shield gas: RPC did not simulate executor delegation. Check EIP-7702 support in Settings > Chains: buffer overrun while deserializing",
+            ),
+            "ETH",
+        ),
+        "An RPC endpoint did not simulate the delegation. Check EIP-7702 support in Settings > Chains.",
+    );
+    // A simulation that reverts before signing is not an on-chain revert.
+    assert_eq!(
+        public_action_error_summary(
+            PublicActionProgressStep::Shield,
+            Some(
+                "native shield requires refreshed preparation and review: all public action query RPC attempts failed: estimate native shield gas: simulate transaction at estimated gas: server returned an error response: error code 3: execution reverted, data: \"0x\"",
+            ),
+            "ETH",
+        ),
+        "Could not estimate gas for shielding. Check the gas balance and transaction details.",
+    );
+}
+
+#[test]
 fn public_action_asset_label_uses_native_symbol() {
     assert_eq!(
         public_action_asset_label(

@@ -81,18 +81,17 @@ pub(in crate::root) const fn public_action_step_detail_for_context(
     }
 }
 
-/// `submitted_detail` replaces the detail of a pending step whose transaction was handed off.
+/// `submitted_detail` replaces the detail of a pending step whose transaction was handed off,
+/// and a pending step's message the detail of one with no transaction yet.
 pub(in crate::root) fn public_action_step_state_detail<'a>(
-    step: &PublicActionStepState,
+    step: &'a PublicActionStepState,
     requires_device_approval: bool,
     submitted_detail: Option<&'a str>,
 ) -> &'a str {
-    match submitted_detail {
-        Some(detail)
-            if step.status == PublicActionStepStatus::Pending && step.tx_hash.is_some() =>
-        {
-            detail
-        }
+    let pending = step.status == PublicActionStepStatus::Pending;
+    match (submitted_detail, step.message.as_deref()) {
+        (Some(detail), _) if pending && step.tx_hash.is_some() => detail,
+        (_, Some(message)) if pending && step.tx_hash.is_none() => message,
         _ => public_action_step_detail_for_context(
             step.step,
             step.status,
@@ -165,6 +164,9 @@ pub(in crate::root) fn public_action_error_summary(
     }
     if public_action_error_is_native_gas_balance(&details) {
         return "Not enough native balance to cover the estimated network fees.".to_string();
+    }
+    if details.contains("did not simulate executor delegation") {
+        return "An RPC endpoint did not simulate the delegation. Check EIP-7702 support in Settings > Chains.".to_string();
     }
     if public_action_error_is_gas_estimate(&details) {
         return match step {
@@ -447,6 +449,7 @@ fn public_action_error_is_gas_estimate(details: &str) -> bool {
     details.contains("estimate gas")
         || details.contains("estimate public action gas")
         || details.contains("re-estimate authorized advanced public transaction gas")
+        || details.contains("estimate native shield gas")
 }
 
 fn public_action_error_is_native_gas_balance(details: &str) -> bool {

@@ -338,15 +338,12 @@ pub(in crate::root) fn public_action_context_row(label: &'static str, value: Str
 
 pub(in crate::root) fn render_public_action_fee_estimate(
     display: &PublicActionFeeDisplay,
-    gas_pending: bool,
+    missing_cost_label: &'static str,
 ) -> gpui::Div {
-    let expected_gas_cost = display.expected_gas_cost.clone().unwrap_or_else(|| {
-        if gas_pending {
-            "Estimating...".to_string()
-        } else {
-            "Unavailable".to_string()
-        }
-    });
+    let expected_gas_cost = display
+        .expected_gas_cost
+        .clone()
+        .unwrap_or_else(|| missing_cost_label.to_string());
     estimated_fees(
         display.gas_limit.map(format_gas_limit),
         expected_gas_cost,

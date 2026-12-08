@@ -224,6 +224,43 @@ pub(crate) async fn spawn_gated_rpc_mock(
     spawn_rpc_mock_with_gate(responder, active, maximum, Some(gate)).await
 }
 
+/// Two chain-1 endpoints for a read that must fall through to a late admission. The first
+/// passes its identity check and fails every other request. The second answers with `serving`,
+/// and its identity check is held until the first has failed a request, so a read under
+/// identity verification starts with only the first admitted. Abort the tasks when done.
+pub(crate) async fn spawn_late_admission_rpc_mocks(
+    serving: RpcResponder,
+) -> (Vec<Url>, [tokio::task::JoinHandle<()>; 3]) {
+    let failed = Arc::new(tokio::sync::Notify::new());
+    let asked = failed.clone();
+    let failing: RpcResponder = Arc::new(move |request: Value| {
+        if request["method"] == "eth_chainId" {
+            return json!({"jsonrpc": "2.0", "id": request["id"], "result": "0x1"});
+        }
+        asked.notify_one();
+        json!({
+            "jsonrpc": "2.0",
+            "id": request["id"],
+            "error": {"code": -32005, "message": "limit exceeded"}
+        })
+    });
+    let (failing, failing_server) = spawn_rpc_mock(failing, Arc::default(), Arc::default()).await;
+    let gate = RpcMockGate::default();
+    let (serving, serving_server) =
+        spawn_gated_rpc_mock(serving, Arc::default(), Arc::default(), gate.clone()).await;
+    let release = tokio::spawn(async move {
+        failed.notified().await;
+        loop {
+            gate.request_started.notified().await;
+            gate.release_response.notify_one();
+        }
+    });
+    (
+        vec![failing, serving],
+        [failing_server, serving_server, release],
+    )
+}
+
 pub(crate) async fn spawn_rpc_mock_with_gate(
     responder: RpcResponder,
     active: Arc<AtomicUsize>,

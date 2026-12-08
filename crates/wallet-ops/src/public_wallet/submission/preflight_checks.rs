@@ -139,22 +139,10 @@ pub(super) async fn public_action_preflight(
         gas_limit
     } else {
         match gas_limit_strategy {
-            PublicActionGasLimitStrategy::NativeShieldPrepared {
-                reviewed_gas_limit,
-                profile,
-            } => {
+            PublicActionGasLimitStrategy::NativeShieldPrepared { reviewed_gas_limit } => {
                 // The complete type-4 request, sender, value and authorization included.
-                let raw_gas_limit =
-                    public_action_estimate_gas(&provider_handle, chain_id, &tx_req, rpc_reads)
-                        .await
-                        .wrap_err("estimate native shield gas")?;
-                *stage = "gas_limit_authorization";
-                native_shield_signing_gas_limit(
-                    profile,
-                    gas.gas_limit_buffer,
-                    raw_gas_limit,
-                    reviewed_gas_limit,
-                )?
+                native_shield_preflight_gas_limit(&provider_handle, &tx_req, reviewed_gas_limit)
+                    .await?
             }
             PublicActionGasLimitStrategy::Reviewed {
                 reviewed_gas_limit,
@@ -222,6 +210,35 @@ pub(super) async fn public_action_preflight(
         max_fee_per_gas,
         max_priority_fee_per_gas,
     })
+}
+
+/// The limit a prepared native shield signs: its reviewed limit, once `provider`'s estimate of
+/// the request fits within it and simulates.
+async fn native_shield_preflight_gas_limit(
+    provider: &ProviderHandle,
+    tx_req: &TransactionRequest,
+    reviewed_gas_limit: u64,
+) -> std::result::Result<u64, PublicActionPreflightError> {
+    // Unpriced, as prepared: a priced eth_call without gas costs the node's gas cap.
+    let mut estimate_request = tx_req.clone();
+    estimate_request.max_fee_per_gas = None;
+    estimate_request.max_priority_fee_per_gas = None;
+    estimate_request.gas_price = None;
+    let raw_gas_limit =
+        crate::desktop::executors::delegated_gas_estimate(&provider.provider, &estimate_request)
+            .await
+            .wrap_err("estimate native shield gas")?;
+    // The estimate can only refuse the shield, never lower its reviewed limit, and it refuses
+    // before simulating so a failed simulation can't become a failure retried elsewhere.
+    let gas_limit = native_shield_signing_gas_limit(raw_gas_limit, reviewed_gas_limit)?;
+    crate::desktop::executors::simulate_delegated_gas_estimate(
+        &provider.provider,
+        &estimate_request,
+        raw_gas_limit,
+    )
+    .await
+    .wrap_err("estimate native shield gas")?;
+    Ok(gas_limit)
 }
 
 async fn public_action_estimate_gas(

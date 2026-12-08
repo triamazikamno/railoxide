@@ -49,7 +49,8 @@ pub(super) async fn simulate_pre_hook(
         .input(pre_hook.clone().into());
     let capped =
         (chain_id != ARBITRUM_ONE).then(|| gas_limit.saturating_add(top_level_call_gas(pre_hook)));
-    for provider in endpoints.providers().await {
+    let mut attempts = endpoints.attempts();
+    while let Some(provider) = attempts.next().await {
         let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
         match simulate_at(&provider.provider, &call, capped, gas_limit)
             .instrument(span)

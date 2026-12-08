@@ -688,7 +688,6 @@ async fn native_shield_preflight_failure_ends_session_despite_queued_retry() {
             RpcChainRoute::new(1, vec![endpoint]),
             PublicActionGasLimitStrategy::NativeShieldPrepared {
                 reviewed_gas_limit: REVIEWED_GAS_LIMIT,
-                profile: PublicShieldTransactionProfile::Railoxide,
             },
             fee,
             &mut command_rx,
@@ -714,6 +713,235 @@ async fn native_shield_preflight_failure_ends_session_despite_queued_retry() {
     assert!(!handed_off.load(std::sync::atomic::Ordering::SeqCst));
     drop(command_tx);
     server.abort();
+}
+
+/// A [`session_result`] endpoint estimating `estimate` gas that records each request and answers
+/// the delegation probe `eth_call` with `probe` and the `eth_call` at a gas limit with
+/// `simulation`, each a JSON-RPC `result` or `error` member.
+async fn delegation_endpoint(
+    estimate: u64,
+    probe: serde_json::Value,
+    simulation: serde_json::Value,
+) -> (
+    url::Url,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let logged = requests.clone();
+    let (endpoint, server) = crate::rpc_broker::tests::spawn_rpc_mock(
+        Arc::new(move |request: serde_json::Value| {
+            logged.lock().unwrap().push(request.clone());
+            let mut response = if request["method"] != "eth_call" {
+                json!({"result": session_result(estimate, &request, &|_| {})})
+            } else if request["params"][0].get("gas").is_some() {
+                simulation.clone()
+            } else {
+                probe.clone()
+            };
+            response["jsonrpc"] = json!("2.0");
+            response["id"] = request["id"].clone();
+            response
+        }),
+        Arc::default(),
+        Arc::default(),
+    )
+    .await;
+    (endpoint, server, requests)
+}
+
+/// A chain-1 type-4 native shield preflight over `endpoints`, reviewed at 700,000 gas.
+async fn native_shield_preflight(
+    endpoints: Vec<url::Url>,
+    profile: PublicShieldTransactionProfile,
+) -> std::result::Result<PublicActionPreflight, PublicActionPreflightError> {
+    let chain =
+        crate::settings::build_effective_chain_configs(&crate::settings::WalletSettings::default())
+            .unwrap()
+            .get(1)
+            .cloned()
+            .unwrap();
+    let http = HttpContext::direct_for_tests();
+    let route = general(&RpcChainRoute::new(1, endpoints));
+    let pool = crate::query_rpc_pool_for_route(&route, &http);
+    let mut request = TransactionRequest::default()
+        .with_to(Address::repeat_byte(2))
+        .with_value(U256::from(1));
+    request.transaction_type = Some(4);
+    public_action_preflight_from_rpc_pool(
+        &pool,
+        &http,
+        &route,
+        1,
+        Address::repeat_byte(1),
+        request,
+        PublicActionGasFeeSelection::Custom {
+            max_fee_per_gas: 100,
+            max_priority_fee_per_gas: 2,
+        },
+        &chain.gas,
+        profile,
+        PublicAssetId::Native,
+        PublicActionGasLimitStrategy::NativeShieldPrepared {
+            reviewed_gas_limit: 700_000,
+        },
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn native_shield_estimates_only_through_endpoints_that_simulate_its_delegation() {
+    let simulates = json!({"result": FixedBytes::<32>::ZERO});
+    let ignores = json!({"result": "0x"});
+    let received = |requests: &Mutex<Vec<serde_json::Value>>, method: &str| {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request["method"] == method)
+    };
+    // The test broker keeps configured order, so the endpoint that ignores the authorization is
+    // probed first and the estimate comes from the failover.
+    for profile in [
+        PublicShieldTransactionProfile::Railoxide,
+        PublicShieldTransactionProfile::Railway,
+    ] {
+        let (incapable, incapable_server, incapable_requests) =
+            delegation_endpoint(32_075, ignores.clone(), ignores.clone()).await;
+        let (capable, capable_server, capable_requests) =
+            delegation_endpoint(32_075, simulates.clone(), simulates.clone()).await;
+        let preflight = match native_shield_preflight(vec![incapable, capable], profile).await {
+            Ok(preflight) => preflight,
+            Err(error) => panic!("{profile:?}: {:#}", error.into_report()),
+        };
+        // The estimate of 32,075 only checks the shield; the reviewed limit is signed.
+        assert_eq!(preflight.gas_limit, 700_000, "{profile:?}");
+        assert!(received(&incapable_requests, "eth_call"), "{profile:?}");
+        assert!(
+            received(&capable_requests, "eth_estimateGas"),
+            "{profile:?}"
+        );
+        assert!(
+            !received(&incapable_requests, "eth_estimateGas"),
+            "{profile:?}"
+        );
+        for request in incapable_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .chain(capable_requests.lock().unwrap().iter())
+            .filter(|request| {
+                matches!(
+                    request["method"].as_str(),
+                    Some("eth_call" | "eth_estimateGas")
+                )
+            })
+        {
+            for fee in ["maxFeePerGas", "maxPriorityFeePerGas", "gasPrice"] {
+                assert!(request["params"][0].get(fee).is_none(), "{request}");
+            }
+        }
+        incapable_server.abort();
+        capable_server.abort();
+    }
+}
+
+#[tokio::test]
+async fn native_shield_estimate_failure_names_the_settings_only_for_a_delegation_check() {
+    // No endpoint simulates the delegation, so no estimate is taken.
+    let ignores = json!({"result": "0x"});
+    let (first, first_server, first_requests) =
+        delegation_endpoint(32_075, ignores.clone(), ignores.clone()).await;
+    let (second, second_server, second_requests) =
+        delegation_endpoint(32_075, ignores.clone(), ignores).await;
+    let Err(error) = native_shield_preflight(
+        vec![first, second],
+        PublicShieldTransactionProfile::Railoxide,
+    )
+    .await
+    else {
+        panic!("no endpoint simulates the delegation");
+    };
+    let error = report_chain_string(&error.into_report());
+    assert!(
+        error.contains("Check EIP-7702 support in Settings > Chains"),
+        "{error}"
+    );
+    for requests in [first_requests, second_requests] {
+        let requests = requests.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request["method"] != "eth_estimateGas")
+        );
+    }
+    first_server.abort();
+    second_server.abort();
+
+    // A reverted simulation gets no endpoint advice.
+    let (reverting, reverting_server, _) = delegation_endpoint(
+        32_075,
+        json!({"result": FixedBytes::<32>::ZERO}),
+        json!({"error": {"code": 3, "message": "execution reverted", "data": "0x"}}),
+    )
+    .await;
+    let Err(error) =
+        native_shield_preflight(vec![reverting], PublicShieldTransactionProfile::Railoxide).await
+    else {
+        panic!("the simulation reverts");
+    };
+    let error = report_chain_string(&error.into_report());
+    assert!(error.contains("execution reverted"), "{error}");
+    assert!(!error.contains("Settings > Chains"), "{error}");
+    reverting_server.abort();
+}
+
+#[tokio::test]
+async fn native_shield_stops_at_the_first_estimate_above_its_reviewed_limit() {
+    let probe = json!({"result": FixedBytes::<32>::ZERO});
+    let throttled = json!({"error": {"code": -32005, "message": "limit exceeded"}});
+    let (first, first_server, first_requests) =
+        delegation_endpoint(710_000, probe.clone(), throttled.clone()).await;
+    let (second, second_server, second_requests) =
+        delegation_endpoint(710_000, probe, throttled).await;
+    // Whichever endpoint is asked first, its over-limit estimate ends the attempt before its
+    // simulation or another endpoint can be asked.
+    match native_shield_preflight(
+        vec![first, second],
+        PublicShieldTransactionProfile::Railoxide,
+    )
+    .await
+    {
+        Err(PublicActionPreflightError::GasAboveReviewedLimit {
+            required_gas_units: 710_000,
+            reviewed_gas_units: 700_000,
+        }) => {}
+        Ok(_) => panic!("the estimate exceeds the reviewed limit"),
+        Err(error) => panic!("{:#}", error.into_report()),
+    }
+    let first_requests = first_requests.lock().unwrap();
+    let second_requests = second_requests.lock().unwrap();
+    let requests: Vec<_> = first_requests
+        .iter()
+        .chain(second_requests.iter())
+        .collect();
+    let estimates = requests
+        .iter()
+        .filter(|request| request["method"] == "eth_estimateGas")
+        .count();
+    let simulated = requests.iter().any(|request| {
+        request["method"] == "eth_call" && request["params"][0].get("gas").is_some()
+    });
+    assert_eq!(estimates, 1);
+    assert!(!simulated);
+    first_server.abort();
+    second_server.abort();
 }
 
 #[tokio::test]

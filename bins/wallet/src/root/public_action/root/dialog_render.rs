@@ -94,6 +94,7 @@ impl WalletRoot {
                 self.public_form.gas_fee(mode).refreshing
             }
         };
+        let cost_label = self.public_action_missing_cost_label(mode, gas_pending, cx);
         let fee_ready = fee_display.expected_gas_cost.is_some();
         let unwrap_gas_error = selected_asset
             .filter(|_| mode == PublicActionMode::Unwrap)
@@ -193,7 +194,7 @@ impl WalletRoot {
                         &self.public_form.shield_gas_fee,
                         disabled || self.public_form.shielding,
                     ))
-                    .child(render_public_action_fee_estimate(&fee_display, gas_pending))
+                    .child(render_public_action_fee_estimate(&fee_display, cost_label))
                     .child(
                         app_button(
                             "wallet-public-shield",
@@ -445,7 +446,7 @@ impl WalletRoot {
                             &self.public_form.send_gas_fee,
                             disabled || self.public_form.sending,
                         ))
-                        .child(render_public_action_fee_estimate(&fee_display, gas_pending))
+                        .child(render_public_action_fee_estimate(&fee_display, cost_label))
                         .child(
                             app_button(
                                 "wallet-public-send",
@@ -493,7 +494,7 @@ impl WalletRoot {
                         self.public_form.gas_fee(mode),
                         disabled || self.public_form.sending,
                     ))
-                    .child(render_public_action_fee_estimate(&fee_display, gas_pending))
+                    .child(render_public_action_fee_estimate(&fee_display, cost_label))
                     .child(
                         app_button(
                             button_id,

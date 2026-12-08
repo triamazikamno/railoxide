@@ -124,6 +124,42 @@ fn public_action_failed_step_retry_kind_distinguishes_gas_from_signing_cancel() 
 }
 
 #[test]
+fn pending_public_action_step_shows_its_message_until_it_has_a_transaction() {
+    let checking = PublicActionStepState {
+        step: PublicActionProgressStep::Shield,
+        status: PublicActionStepStatus::Pending,
+        tx_hash: None,
+        message: Some(Arc::from("Checking the stealth account")),
+        interval: None,
+    };
+    assert_eq!(
+        public_action_step_state_detail(&checking, false, None),
+        "Checking the stealth account"
+    );
+    // The step session's first pending update carries no message, which clears it.
+    let estimating = PublicActionStepState {
+        message: None,
+        ..checking.clone()
+    };
+    assert_eq!(
+        public_action_step_state_detail(&estimating, false, None),
+        "Broadcasting and waiting for confirmation."
+    );
+    let submitted = PublicActionStepState {
+        tx_hash: Some(Arc::from("0x1234")),
+        ..checking
+    };
+    assert_eq!(
+        public_action_step_state_detail(&submitted, false, Some("Handed off.")),
+        "Handed off."
+    );
+    assert_eq!(
+        public_action_step_state_detail(&submitted, false, None),
+        "Broadcasted and waiting for confirmation."
+    );
+}
+
+#[test]
 fn public_action_discard_attempt_only_shows_for_active_failed_steps() {
     let failed = PublicActionStepState {
         step: PublicActionProgressStep::Wrap,

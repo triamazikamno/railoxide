@@ -12,6 +12,7 @@ use crate::root::private_broadcaster::{
 use crate::root::public_action::{
     PublicActionGasRetryKind, public_action_discard_attempt_available,
     public_action_error_retry_kind, public_action_step_detail_for_context, public_action_step_id,
+    public_action_step_state_detail,
 };
 use wallet_ops::{
     DesktopSelfBroadcastResult, SelfBroadcastAttemptInfo, SelfBroadcastReceipt,

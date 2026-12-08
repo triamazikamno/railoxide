@@ -200,3 +200,50 @@ async fn a_failed_endpoint_sits_out_and_a_verified_one_is_not_rechecked() {
     failing_server.abort();
     serving_server.abort();
 }
+
+#[tokio::test]
+async fn an_account_read_falls_through_to_an_endpoint_admitted_during_the_read() {
+    use serde_json::{Value, json};
+    let mut chain =
+        crate::settings::build_effective_chain_configs(&crate::settings::WalletSettings::default())
+            .unwrap()
+            .get(1)
+            .cloned()
+            .unwrap();
+    let mut block = alloy::rpc::types::Block::<alloy::rpc::types::Transaction>::default();
+    block.header.inner.number = 50;
+    block.header.hash = B256::repeat_byte(50);
+    let head = format!("0x{:x}", 50 + chain.finality_depth);
+    // The read's first snapshot holds only the failing endpoint.
+    let (route, servers) = crate::rpc_broker::tests::spawn_late_admission_rpc_mocks(Arc::new(
+        move |request: Value| {
+            let result = match request["method"].as_str().unwrap() {
+                "eth_chainId" => json!("0x1"),
+                "eth_blockNumber" => json!(head),
+                "eth_getBlockByNumber" => serde_json::to_value(&block).unwrap(),
+                "eth_getCode" => json!("0x"),
+                "eth_getStorageAt" => json!(B256::ZERO),
+                method => panic!("unexpected RPC method {method}"),
+            };
+            json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+        },
+    ))
+    .await;
+    chain.rpc_route = crate::RpcChainRoute::new(1, route).with_identity_verification();
+    let client = OperationHttpClient::for_tests(
+        reqwest::Client::new(),
+        crate::OperationNetworkIsolation::Unavailable(crate::WalletNetworkMode::Direct),
+    );
+    let http = HttpContext::direct_for_tests();
+    let endpoints =
+        ObservationEndpoints::new(&chain, &http, crate::RpcTrafficClass::Sensitive, &client)
+            .unwrap();
+    let read = read_executor_account(&endpoints, &chain, Address::repeat_byte(1), None)
+        .await
+        .unwrap();
+    assert_eq!(read.block, BlockNumHash::new(50, B256::repeat_byte(50)));
+
+    for server in servers {
+        server.abort();
+    }
+}

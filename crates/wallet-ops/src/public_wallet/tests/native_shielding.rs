@@ -312,6 +312,42 @@ async fn native_preparation_estimates_the_full_request() {
 }
 
 #[tokio::test]
+async fn native_preparation_names_the_settings_when_no_endpoint_simulates_the_delegation() {
+    // An endpoint that ignores the authorization simulates an empty account.
+    let responder: crate::rpc_broker::tests::RpcResponder = Arc::new(|request: Value| {
+        let result = if request["method"] == "eth_call" {
+            json!("0x")
+        } else {
+            json!("0x1")
+        };
+        json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+    });
+    let (url, server) =
+        crate::rpc_broker::tests::spawn_rpc_mock(responder, Arc::default(), Arc::default()).await;
+    let mut chain = default_effective_chain(1);
+    chain.rpc_route = RpcChainRoute::new(1, vec![url]);
+    let http = HttpContext::direct_for_tests();
+    let error = prepare_native_shield(
+        1,
+        &chain,
+        PublicShieldTransactionProfile::Railway,
+        NativeShieldPayer::Software,
+        Address::repeat_byte(0x11),
+        test_shield_recipient(),
+        U256::from(5_000_u64),
+        &http,
+        &http.operation_http_client().await.unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Check EIP-7702 support in Settings > Chains"),
+        "{error:#}"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn native_quote_route_follows_the_profile_and_asset() {
     let (url, server, methods) = logged_fee_endpoint(56, 60_000_000, None, None).await;
     let mut chain = default_effective_chain(56);
@@ -392,7 +428,6 @@ fn prepared_native_shield_needs_a_base_fee() {
             public_action_uses_legacy_envelope(1, profile, PublicAssetId::Native, quote);
         let prepared = PublicActionGasLimitStrategy::NativeShieldPrepared {
             reviewed_gas_limit: 100_000,
-            profile,
         };
         assert_eq!(
             super::submission::ensure_native_shield_envelope(prepared, legacy_envelope).is_err(),
@@ -454,32 +489,32 @@ fn native_shield_is_delivered_only_with_its_shield_event() {
 }
 
 #[test]
-fn native_shield_signing_gas_limit_follows_the_profile_buffer() {
+fn native_shield_signs_its_reviewed_gas_limit() {
+    use super::submission::{PublicActionPreflightError, native_shield_signing_gas_limit};
     use PublicShieldTransactionProfile::{Railoxide, Railway};
 
     const BUFFER: u64 = 30_000;
-    // One prepared raw estimate of 1_000_000: Mimic's 120%, or Railoxide's chain buffer.
-    for (profile, reviewed, below) in [
-        (Railway, 1_200_000, 1_080_000),
-        (Railoxide, 1_030_000, 930_000),
-    ] {
+    // One prepared raw estimate of 1_000_000 reviews Mimic's 120%, or Railoxide's chain buffer.
+    for (profile, reviewed) in [(Railway, 1_200_000), (Railoxide, 1_030_000)] {
         assert_eq!(
             super::gas::native_shield_gas_limit(profile, 1_000_000, BUFFER),
             reviewed
         );
-        for (raw, signed) in [
-            (900_000, Some(below)),
-            // The final estimate is slightly above the prepared one.
-            (1_000_012, Some(reviewed)),
-            (reviewed, Some(reviewed)),
-            (reviewed + 1, None),
-        ] {
-            assert_eq!(
-                super::submission::native_shield_signing_gas_limit(profile, BUFFER, raw, reviewed)
-                    .ok(),
-                signed,
-                "{profile:?} raw estimate {raw}"
-            );
-        }
     }
+    // A final estimate far below the prepared one doesn't lower the signed limit.
+    assert_eq!(
+        native_shield_signing_gas_limit(32_075, 700_000).unwrap(),
+        700_000
+    );
+    assert_eq!(
+        native_shield_signing_gas_limit(700_000, 700_000).unwrap(),
+        700_000
+    );
+    assert!(matches!(
+        native_shield_signing_gas_limit(700_001, 700_000),
+        Err(PublicActionPreflightError::GasAboveReviewedLimit {
+            required_gas_units: 700_001,
+            reviewed_gas_units: 700_000,
+        })
+    ));
 }

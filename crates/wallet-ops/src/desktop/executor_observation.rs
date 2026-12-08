@@ -346,7 +346,8 @@ pub(super) async fn read_executor_account(
     address: Address,
     requested: Option<u64>,
 ) -> Result<ExecutorAccountRead> {
-    for provider in endpoints.providers().await {
+    let mut attempts = endpoints.attempts();
+    while let Some(provider) = attempts.next().await {
         let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
         match trace_step(
             "account_rpc",
@@ -373,7 +374,8 @@ pub(super) async fn read_executor_account_at_latest(
     chain: &EffectiveChainConfig,
     address: Address,
 ) -> Result<ExecutorAccountRead> {
-    for provider in endpoints.providers().await {
+    let mut attempts = endpoints.attempts();
+    while let Some(provider) = attempts.next().await {
         let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
         let read = trace_step("latest_account_rpc", async {
             let block = trace_step("latest_account_block", async {
@@ -494,7 +496,8 @@ pub(super) async fn read_executor_asset_balance(
     address: Address,
     asset: crate::ExecutorAsset,
 ) -> Result<(U256, alloy::eips::BlockNumHash)> {
-    for provider in endpoints.providers().await {
+    let mut attempts = endpoints.attempts();
+    while let Some(provider) = attempts.next().await {
         let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
         let read = trace_step("asset_balance_rpc", async {
             let block = confirmed_block_at_provider(&provider.provider, chain, None).await?;

@@ -144,26 +144,20 @@ pub(in crate::public_wallet) fn reviewed_signing_gas_limit(
     Ok(gas_limit)
 }
 
-/// A native shield signs its profile's buffer over its final raw estimate, at most its
-/// reviewed limit. The final shield key can move the estimate slightly from the prepared one,
-/// so only a raw estimate above the reviewed limit is refused.
-pub(in crate::public_wallet) fn native_shield_signing_gas_limit(
-    profile: PublicShieldTransactionProfile,
-    gas_limit_buffer: u64,
+/// A native shield signs its reviewed limit, the prepared raw estimate plus the profile's
+/// buffer. The final raw estimate can only refuse the shield, when it exceeds that limit; a
+/// lower one never lowers the signed limit.
+pub(in crate::public_wallet) const fn native_shield_signing_gas_limit(
     raw_gas_limit: u64,
     reviewed_gas_limit: u64,
-) -> Result<u64> {
+) -> std::result::Result<u64, PublicActionPreflightError> {
     if raw_gas_limit > reviewed_gas_limit {
-        return Err(eyre!(
-            "native shield gas estimate {raw_gas_limit} exceeds its reviewed signing limit {reviewed_gas_limit}; prepare and review the shield again"
-        ));
+        return Err(PublicActionPreflightError::GasAboveReviewedLimit {
+            required_gas_units: raw_gas_limit,
+            reviewed_gas_units: reviewed_gas_limit,
+        });
     }
-    let gas_limit = crate::public_wallet::gas::native_shield_gas_limit(
-        profile,
-        raw_gas_limit,
-        gas_limit_buffer,
-    );
-    Ok(gas_limit.min(reviewed_gas_limit))
+    Ok(reviewed_gas_limit)
 }
 
 /// A prepared native shield is type 4, which a network without a base fee can't carry.

@@ -335,7 +335,8 @@ impl ExecutorOwner {
         client: &OperationHttpClient,
     ) -> Result<bool> {
         let endpoints = self.observation_endpoints(client)?;
-        for provider in endpoints.providers().await {
+        let mut attempts = endpoints.attempts();
+        while let Some(provider) = attempts.next().await {
             let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
             match trace_step(
                 "swap_orders_closed_rpc",
@@ -409,7 +410,8 @@ async fn observe_swap_orders(
     sync: Option<&WalletCurrentSnapshot>,
 ) -> Result<SwapObserved> {
     let railgun = chain.require_railgun()?.deployment.contract;
-    for provider in endpoints.providers().await {
+    let mut attempts = endpoints.attempts();
+    while let Some(provider) = attempts.next().await {
         let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = provider.index);
         match trace_step(
             "swap_facts_rpc",

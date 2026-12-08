@@ -133,12 +133,11 @@ pub enum PublicShieldApprovalMode {
 pub(super) enum PublicActionGasLimitStrategy {
     ChainBuffer,
     RailwayEstimate120,
-    /// The profile's buffer over the final raw estimate of a prepared native shield, signed at
-    /// most at its reviewed limit and refused only when the raw estimate itself exceeds that
-    /// limit.
+    /// A prepared native shield's reviewed limit, its prepared raw estimate plus the profile's
+    /// buffer. The final raw estimate only refuses the shield when it exceeds that limit and
+    /// never lowers it.
     NativeShieldPrepared {
         reviewed_gas_limit: u64,
-        profile: PublicShieldTransactionProfile,
     },
     /// A model-priced action's limit as its fee was reviewed. Railoxide signs exactly that limit
     /// over a raw estimate within it; Mimic Railway signs its unclamped 120% of the raw

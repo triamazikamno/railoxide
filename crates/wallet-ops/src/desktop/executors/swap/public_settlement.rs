@@ -282,7 +282,8 @@ impl ExecutorOwner {
             crate::RpcTrafficClass::Sensitive,
             client,
         )?;
-        for endpoint in endpoints.providers().await {
+        let mut attempts = endpoints.attempts();
+        while let Some(endpoint) = attempts.next().await {
             let span = tracing::debug_span!(target: "executor_observation", "endpoint", rpc_index = endpoint.index);
             let result = trace_step(
                 "public_swap_order",

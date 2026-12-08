@@ -138,6 +138,63 @@ async fn pending_observations_release_activity_and_never_overwrite_concurrent_ch
 }
 
 #[tokio::test]
+async fn settled_reuse_falls_through_to_an_endpoint_admitted_during_the_read() {
+    let fixture = Fixture::start().await;
+    fixture.record_attempt(1, 20);
+    let logs = settlement_logs(&fixture, 1, 20);
+    {
+        let mut chain = fixture.chain.lock().unwrap();
+        chain.head = 16;
+        chain.add_addressed_transaction(15, fixture.settlement, Bytes::new(), logs);
+    }
+    fixture
+        .owner
+        .observe_swap_settlement(
+            fixture.operation,
+            uid(1, 20),
+            15,
+            crate::OperationHttpClient::direct_for_tests(),
+        )
+        .await
+        .unwrap();
+    fixture.chain.lock().unwrap().nonces.push((15, 3));
+    // The refresh starts with only the failing endpoint admitted.
+    let served = fixture.chain.clone();
+    let (route, servers) =
+        crate::rpc_broker::tests::spawn_late_admission_rpc_mocks(Arc::new(move |request| {
+            served.lock().unwrap().respond(&request)
+        }))
+        .await;
+    let mut config = fixture.config.clone();
+    config.rpc_route = crate::RpcChainRoute::new(1, route).with_identity_verification();
+    let owner = ExecutorOwner::new(
+        1,
+        fixture.db.clone(),
+        fixture.view.clone(),
+        config,
+        HttpContext::direct_for_tests(),
+    )
+    .unwrap();
+    let reused = owner
+        .reuse_swap_account(
+            fixture.operation,
+            15,
+            SwapAccountRole::Source,
+            SwapAccountUse::New,
+            crate::OperationHttpClient::direct_for_tests(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reused.expected_pre_hook_nonce(), U256::from(3));
+
+    for server in servers {
+        server.abort();
+    }
+    owner.shutdown().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn settlement_receipts_confirm_at_safety_depth_without_account_queries() {
     let fixture = Fixture::start().await;
     fixture.record_attempt(1, 20);

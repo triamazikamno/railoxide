@@ -63,6 +63,12 @@ pub(super) async fn submit_stealth_native_shield(
     } else {
         Some(signer)
     };
+    progress(public_action_progress_update(
+        PublicActionProgressStep::Shield,
+        PublicActionProgressStatus::Pending,
+        None,
+        Some("Checking the stealth account".to_owned()),
+    ));
     let issued = owner
         .issue_native_shield(
             operation,
@@ -119,7 +125,6 @@ pub(super) async fn submit_stealth_native_shield(
                 request.asset,
                 PublicActionGasLimitStrategy::NativeShieldPrepared {
                     reviewed_gas_limit: preparation.gas_limit(),
-                    profile: request.profile,
                 },
                 &signer,
                 "public-shield",
