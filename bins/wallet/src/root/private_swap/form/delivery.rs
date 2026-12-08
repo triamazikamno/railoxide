@@ -67,16 +67,32 @@ impl PrivateSwapsView {
             .map_err(|_| unavailable())?
             .deployment
             .contract;
-        // The zero address is rejected first, so it stands in for an unknown executor.
+        // A new swap's account is unknown until it's reserved, and a reused one may receive.
         let executor = form
             .operation
+            .filter(|_| !self.form_source_reused(form))
             .and_then(|operation| self.record(operation))
-            .and_then(ExecutorRecord::address)
-            .unwrap_or(Address::ZERO);
+            .and_then(ExecutorRecord::address);
         profile
             .check_receiver(railgun, executor, receiver)
             .map_err(|rejection| receiver_problem(receiver_rejection_message(rejection)))?;
         Ok(SwapDelivery::External { receiver })
+    }
+
+    /// Whether the swap's source use reuses an existing account, which may then receive its
+    /// own swap: the explicit selection for a new swap, or the record's use for a started one,
+    /// which is a prepared draft's saved use, or the retried or sped-up order's use.
+    fn form_source_reused(&self, form: &SwapForm) -> bool {
+        if form.reuse_account {
+            return true;
+        }
+        let Some(record) = form.operation.and_then(|operation| self.record(operation)) else {
+            return false;
+        };
+        form.reuse_use
+            .or_else(|| crate::root::private_swap::model::record_latest_use(record))
+            .and_then(|swap_use| record.swap_use(swap_use))
+            .is_some_and(|swap_use| !swap_use.is_fresh())
     }
 
     /// A Bridge delivery that shields to the wallet on `network`, which Across alone can do. A

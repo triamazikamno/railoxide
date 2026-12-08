@@ -380,6 +380,57 @@ fn blocked_shield_rescue_rejects_mismatched_gas_payer() {
 }
 
 #[test]
+fn refund_gas_is_an_upper_bound_without_relay_adapt_and_funding_adds_half_again() {
+    use railgun_wallet::tx::{GasEstimateMode, RailgunGasModel};
+
+    let shape = |uses_relay_adapt| ApproximateTransactionShape {
+        transaction_count: 1,
+        input_count: 1,
+        private_output_count: 0,
+        public_output_count: 1,
+        max_receiver_amount: U256::ZERO,
+        relay_call_count: usize::from(uses_relay_adapt),
+        uses_relay_adapt,
+        unwrap_count: 0,
+        executor: false,
+    };
+    let gas = |chain_id, uses_relay_adapt| {
+        approximate_public_broadcaster_gas(
+            RailgunGasModel::for_chain(chain_id),
+            GasEstimateMode::UpperBound,
+            shape(uses_relay_adapt),
+        )
+    };
+    let buffer = 50_000;
+    assert_eq!(
+        crate::blocked_shield_refund_gas_limit(1, buffer),
+        gas(1, false) + buffer
+    );
+    assert!(gas(1, true) > gas(1, false));
+    let arbitrum = gas(42_161, false);
+    assert!(crate::blocked_shield_refund_gas_limit(42_161, buffer) > arbitrum + buffer);
+
+    let readiness = |balance: u64| crate::BlockedShieldRefundGasReadiness {
+        balance: U256::from(balance),
+        estimate: U256::from(101),
+        quote: SelfBroadcastGasFeeQuote {
+            observed_fee_model: None,
+            rpc_gas_price: 1,
+            current_base_fee_per_gas: None,
+            suggested_max_fee_per_gas: 1,
+            suggested_max_priority_fee_per_gas: 1,
+        },
+    };
+    // ⌈1.5 × 101⌉ = 152.
+    assert_eq!(readiness(100).funding_target(), U256::from(52));
+    assert!(!readiness(100).is_ready());
+    assert_eq!(readiness(151).funding_target(), U256::ONE);
+    assert!(readiness(151).is_ready());
+    assert_eq!(readiness(152).funding_target(), U256::ZERO);
+    assert_eq!(readiness(500).funding_target(), U256::ZERO);
+}
+
+#[test]
 fn normal_spend_selection_excludes_shield_blocked_utxos() {
     let token = address(0x11);
     let blocked = blocked_shield_utxo(token, 5, 0, 1);

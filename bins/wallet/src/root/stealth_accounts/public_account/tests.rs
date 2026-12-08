@@ -6,10 +6,12 @@ use gpui::{
     TestAppContext, VisualTestContext, WeakEntity, Window, div,
 };
 use gpui_component::{Root, WindowExt};
+use ui::dialog::WalletDialogExt as _;
 use wallet_ops::{
-    BlockedShieldRescueBlocker, BlockedShieldRescueInfo, BlockedShieldRescueUtxoId,
-    BroadcasterFeePolicy, DesktopWalletSyncStartPolicy, PoiReadSource, PublicTransactionTracker,
-    TokenAnchorRateCache, ViewWalletChainSessionRequest, WalletSession, WalletSessionStore,
+    BlockedShieldRefundGasReadiness, BlockedShieldRescueBlocker, BlockedShieldRescueInfo,
+    BlockedShieldRescueUtxoId, BroadcasterFeePolicy, DesktopWalletSyncStartPolicy, PoiReadSource,
+    PublicTransactionTracker, SelfBroadcastGasFeeQuote, TokenAnchorRateCache, UtxoOutput,
+    UtxoPpoiState, ViewWalletChainSessionRequest, WalletSession, WalletSessionStore,
     settings::{
         EffectiveTokenRegistry, WalletSettings, WalletUiState, build_effective_chain_configs,
     },
@@ -24,8 +26,14 @@ use zeroize::Zeroizing;
 use crate::root::{
     ChainUtxoState, SpendAuthorizationLifetime, VaultState, WalletAppOptions,
     WalletMaintenanceController, WalletRoot, WalletRootDependencies, WalletStartupReady, WalletTab,
-    spend_authorization::SpendAuthorizationIntent, stealth_accounts::StealthAccountsView,
-    utxo::BlockedShieldRescueRowState,
+    public_action::PublicActionStepStatus,
+    spend_authorization::SpendAuthorizationIntent,
+    stealth_accounts::StealthAccountsView,
+    utxo::{
+        BlockedShieldRefundGasCheck, BlockedShieldRefundGasState, BlockedShieldRefundProgress,
+        BlockedShieldRefundRegistration, BlockedShieldRescueRowState,
+        blocked_shield_refund_action_available,
+    },
 };
 
 const PASSWORD: &str = "public registration test password";
@@ -1407,7 +1415,8 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
     std::fs::remove_dir_all(path).unwrap();
 }
 
-/// The blocked Shield whose refund dialog the tests here open. The wallet holds no such UTXO.
+/// The blocked Shield whose refund dialog the tests here open. The wallet lists it only once
+/// `hold_refund_utxo` adds it.
 const REFUND_UTXO: BlockedShieldRescueUtxoId = BlockedShieldRescueUtxoId {
     tree: 0,
     position: 0,
@@ -1446,7 +1455,8 @@ fn set_refund_row_state(
     });
 }
 
-/// Open the refund dialog of the blocked Shield in the row state `state`, and draw it.
+/// Open the refund dialog of the blocked Shield in the row state `state`, as Refund does, and
+/// draw it.
 fn open_refund_dialog(
     root: &Entity<WalletRoot>,
     state: BlockedShieldRescueRowState,
@@ -1455,35 +1465,86 @@ fn open_refund_dialog(
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
             root.blocked_shield_rescue_rows.insert(REFUND_UTXO, state);
+            root.blocked_shield_refund_return = Some(REFUND_UTXO);
             WalletRoot::open_blocked_shield_refund_dialog(REFUND_UTXO, window, cx);
         });
         window.draw(cx).clear(cx);
     });
 }
 
-/// Click the action of an unavailable refund in the refund dialog, where it was last drawn.
-fn click_refund_action(cx: &mut VisualTestContext) {
-    let action = cx
-        .debug_bounds("wallet-blocked-shield-refund-unavailable-action")
-        .expect("the dialog offers its action");
-    cx.simulate_click(action.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+/// Record the refund to the Public account `account` as in flight, as authorized submission
+/// does, and draw.
+fn record_refund_in_flight(root: &Entity<WalletRoot>, account: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.capture_blocked_shield_refund_closing(REFUND_UTXO, account, cx);
+            root.blocked_shield_refunds_in_flight.insert(REFUND_UTXO);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
 }
 
-/// Open Public must end on the account list with the inactive origin in sight, whatever the
-/// Public tab and the dialog stack held when it was clicked.
-#[gpui::test]
-fn refund_open_public_shows_the_inactive_origin(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let entered = runtime.enter();
-    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
-    let (root, panel) = (&fixture.root, &fixture.panel);
-    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
-    // Stealth accounts covers a Public list whose search keeps only the active account.
-    let account = |label: &str, status, order: u8| PublicAccountMetadata {
+/// The mark and status of the refund dialog's Refund step, as it is drawn now.
+fn refund_step(
+    root: &Entity<WalletRoot>,
+    cx: &VisualTestContext,
+) -> (PublicActionStepStatus, String) {
+    let step = root
+        .read_with(cx, |root, cx| {
+            root.blocked_shield_refund_dialog_steps(REFUND_UTXO, cx)
+        })
+        .refund_step;
+    (step.mark, step.status)
+}
+
+/// Add `chain_id` as an enabled public-only chain, so no chain load starts, with a loaded
+/// snapshot that doesn't list the refund's Shield.
+fn add_ready_chain(root: &mut WalletRoot, session: &Arc<WalletSession>, chain_id: u64) {
+    let mut other = root.effective_chain_configs.get(1).unwrap().clone();
+    other.chain_id = chain_id;
+    other.railgun = None;
+    other.rpc_route = wallet_ops::RpcChainRoute::new(chain_id, Vec::<reqwest::Url>::new());
+    root.effective_chain_configs = root
+        .effective_chain_configs
+        .values()
+        .cloned()
+        .chain([other])
+        .collect();
+    let observation = session.observation_rx.borrow().clone();
+    root.chain_states.insert(
+        chain_id,
+        ChainUtxoState::Ready {
+            snapshot: observation.snapshot,
+            session: session.clone(),
+            observer_token: root
+                .wallet_sync_lifecycle
+                .prepare_startup(chain_id)
+                .observer_token,
+            sync_tip: *session.sync_tip_rx.borrow(),
+            poi_refreshing: false,
+            ppoi_workflow_status: observation.ppoi_workflow_status,
+        },
+    );
+}
+
+/// Click the control `selector` of the refund dialog, where it was last drawn, and draw.
+fn click_refund_control(selector: &'static str, cx: &mut VisualTestContext) {
+    let control = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("the dialog shows {selector}"));
+    cx.simulate_click(control.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// A saved Public account with the address `Address::repeat_byte(order)`.
+fn refund_public_account(
+    label: &str,
+    status: PublicAccountStatus,
+    order: u8,
+) -> PublicAccountMetadata {
+    PublicAccountMetadata {
         public_account_uuid: label.into(),
         address: alloy::primitives::Address::repeat_byte(order),
         label: Some(label.into()),
@@ -1495,7 +1556,313 @@ fn refund_open_public_shows_the_inactive_origin(cx: &mut TestAppContext) {
         hardware_descriptor: None,
         status,
         display_order: order.into(),
+    }
+}
+
+/// The row state of a blocked Shield whose origin lookup found the active `account`.
+fn eligible_refund(account: &PublicAccountMetadata) -> BlockedShieldRescueRowState {
+    BlockedShieldRescueRowState::from_lookup(
+        BlockedShieldRescueInfo {
+            eligible: true,
+            disabled_reason: None,
+            origin_address: Some(account.address.to_string()),
+            public_account_uuid: Some(account.public_account_uuid.clone()),
+            public_account_label: account.label.clone(),
+        },
+        None,
+    )
+}
+
+/// List the blocked Shield in the wallet's UTXOs, so its row offers Refund.
+fn hold_refund_utxo(root: &Entity<WalletRoot>, cx: &mut VisualTestContext) {
+    let zero = format!("0x{}", "0".repeat(64));
+    root.update(cx, |root, _| {
+        let Some(ChainUtxoState::Ready { snapshot, .. }) = root.chain_states.get_mut(&1) else {
+            panic!("ready fixture");
+        };
+        let mut output = (**snapshot).clone();
+        output.utxos.push(UtxoOutput {
+            tree: REFUND_UTXO.tree,
+            position: REFUND_UTXO.position,
+            token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48".into(),
+            value: "1250000000".into(),
+            commitment_kind: "Shield".into(),
+            activity_classification: "Blocked Shield".into(),
+            blocked_shield_rescue: Some(BlockedShieldRescueInfo {
+                disabled_reason: Some(
+                    "Source transaction origin has not been resolved yet.".into(),
+                ),
+                ..refund_info(false)
+            }),
+            commitment: zero.clone(),
+            npk: zero.clone(),
+            blinded_commitment: zero,
+            poi_statuses: BTreeMap::from([("d".repeat(64), "ShieldBlocked".into())]),
+            ppoi_state: UtxoPpoiState::ShieldBlocked,
+            ppoi_last_submission_at: None,
+            poi_spendable: false,
+            source_tx_hash: format!("0x{}", "1".repeat(64)),
+            source_block_number: 1,
+            source_block_timestamp: 1_700_000_000,
+            is_spent: false,
+            pending_new: false,
+            pending_spent: false,
+            local_pending_spent: false,
+            spent_tx_hash: None,
+            spent_block_number: None,
+            spent_block_timestamp: None,
+        });
+        *snapshot = Arc::new(output);
+    });
+}
+
+/// Press Refund on the blocked Shield's row, and draw.
+fn press_refund(root: &Entity<WalletRoot>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            let row = root
+                .active_blocked_shield_rescue_display_row(REFUND_UTXO)
+                .expect("the wallet lists the Shield");
+            root.begin_blocked_shield_refund(&row, window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// Store `state` as the result of the blocked Shield's gas check, and draw.
+fn set_refund_gas(
+    root: &Entity<WalletRoot>,
+    state: BlockedShieldRefundGasState,
+    cx: &mut VisualTestContext,
+) {
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.blocked_shield_refund_gas.insert(REFUND_UTXO, state);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// A completed gas check that read `balance` against `estimate`, in wei.
+fn checked_gas(balance: u64, estimate: u64) -> BlockedShieldRefundGasState {
+    BlockedShieldRefundGasState::Checked(BlockedShieldRefundGasCheck {
+        readiness: BlockedShieldRefundGasReadiness {
+            balance: alloy::primitives::U256::from(balance),
+            estimate: alloy::primitives::U256::from(estimate),
+            quote: SelfBroadcastGasFeeQuote {
+                observed_fee_model: None,
+                rpc_gas_price: 1,
+                current_base_fee_per_gas: None,
+                suggested_max_fee_per_gas: 1,
+                suggested_max_priority_fee_per_gas: 1,
+            },
+        },
+        checked_at: std::time::SystemTime::UNIX_EPOCH,
+    })
+}
+
+/// How many refund gas checks have started.
+fn gas_checks_started(root: &Entity<WalletRoot>, cx: &VisualTestContext) -> u64 {
+    root.read_with(cx, |root, _| root.blocked_shield_refund_gas_generation)
+}
+
+/// Whether a spend authorization dialog is open.
+fn authorization_requested(root: &Entity<WalletRoot>, cx: &VisualTestContext) -> bool {
+    root.read_with(cx, |root, _| {
+        root.spend_authorization_attention
+            .iter()
+            .any(|lease| lease.strong_count() > 0)
+    })
+}
+
+/// Refund on an eligible row opens the guided dialog and checks gas. Spend authorization
+/// waits for Refund…, which a short balance keeps disabled. Enter is Refund…. Refund… closes
+/// "Private asset status" under the dialog too, so a cancelled authorization returns to the
+/// dialog at once.
+#[gpui::test]
+fn refund_opens_the_guided_dialog_before_authorization(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let origin = refund_public_account("spending", PublicAccountStatus::Active, 1);
+    root.update(cx, |root, _| root.public_accounts = vec![origin.clone()]);
+    hold_refund_utxo(root, cx);
+    set_refund_row_state(root, eligible_refund(&origin), cx);
+    let started = gas_checks_started(root, cx);
+    let refund_shown = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+            .is_some()
     };
+    // Refund is also offered inside "Private asset status", so the dialog stacks on it.
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.open_private_pending_status_dialog(window, cx);
+        });
+    });
+
+    press_refund(root, cx);
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+            .is_some(),
+        "Refund must open the refund dialog"
+    );
+    assert!(!authorization_requested(root, cx));
+    assert_eq!(gas_checks_started(root, cx), started + 1);
+
+    // The check finds the origin short of gas.
+    set_refund_gas(root, checked_gas(0, 10), cx);
+    assert!(
+        root.read_with(cx, |root, cx| root
+            .blocked_shield_refund_dialog_steps(REFUND_UTXO, cx))
+            .refund
+            .is_err()
+    );
+    click_refund_control("wallet-blocked-shield-refund-continue", cx);
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+            .is_some(),
+        "the refund dialog must stay"
+    );
+    assert!(!authorization_requested(root, cx));
+    let press_enter = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    press_enter(cx);
+    assert!(
+        refund_shown(cx),
+        "Enter must keep the dialog while gas is short"
+    );
+    assert!(!authorization_requested(root, cx));
+
+    // With gas, Enter still starts nothing: only Refund… requests authorization, in place of
+    // both dialogs.
+    set_refund_gas(root, checked_gas(20, 10), cx);
+    press_enter(cx);
+    assert!(refund_shown(cx), "Enter must keep the ready dialog");
+    assert!(!authorization_requested(root, cx));
+    click_refund_control("wallet-blocked-shield-refund-continue", cx);
+    assert!(authorization_requested(root, cx));
+    assert!(!refund_shown(cx));
+    assert!(!root.read_with(cx, |root, _| root.private_pending_status_dialog_open));
+
+    // Cancel closes the authorization, as its Cancel button does.
+    cx.update(|window, cx| {
+        window.close_dialog(cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        refund_shown(cx),
+        "a cancelled authorization must return to the dialog"
+    );
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// A funding dialog replaces the refund dialog and hands back to it on close. The returning
+/// dialog keeps the last gas check and reads nothing until Refresh.
+#[gpui::test]
+fn refund_dialog_returns_from_funding_with_its_last_gas_check(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let origin = refund_public_account("spending", PublicAccountStatus::Active, 1);
+    root.update(cx, |root, _| root.public_accounts = vec![origin.clone()]);
+    hold_refund_utxo(root, cx);
+    set_refund_row_state(root, eligible_refund(&origin), cx);
+    press_refund(root, cx);
+    set_refund_gas(root, checked_gas(20, 10), cx);
+    let started = gas_checks_started(root, cx);
+    let refund_shown = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+            .is_some()
+    };
+
+    // A funding form closes every dialog as it opens. The swap dialog does the same on each
+    // view change, within one update.
+    for view in ["funding form", "funding form, next view"] {
+        cx.update(|window, cx| {
+            window.close_all_dialogs(cx);
+            window.open_wallet_dialog(cx, move |dialog, _, _| dialog.child(view));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !refund_shown(cx),
+            "the refund dialog must not open over {view}"
+        );
+    }
+    assert_eq!(
+        root.read_with(cx, |root, _| root.blocked_shield_refund_return),
+        Some(REFUND_UTXO)
+    );
+
+    // The funding form closes.
+    cx.update(|window, cx| {
+        window.close_dialog(cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(refund_shown(cx), "the refund dialog must return");
+    assert_eq!(
+        gas_checks_started(root, cx),
+        started,
+        "returning reads no gas"
+    );
+    assert!(
+        root.read_with(cx, |root, cx| root
+            .blocked_shield_refund_dialog_steps(REFUND_UTXO, cx))
+            .refund
+            .is_ok(),
+        "Refund… stays as the last check left it"
+    );
+
+    // Refresh starts one check, and pressing it again while that runs starts none.
+    click_refund_control("wallet-blocked-shield-refund-refresh", cx);
+    click_refund_control("wallet-blocked-shield-refund-refresh", cx);
+    assert_eq!(gas_checks_started(root, cx), started + 1);
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Open Public must end on the account list with the inactive origin in sight, whatever the
+/// Public tab and the dialog stack held when it was clicked, and the refund dialog must not
+/// return over it. Refund after activation shows the origin in Public.
+#[gpui::test]
+fn refund_open_public_shows_the_inactive_origin(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let (root, panel) = (&fixture.root, &fixture.panel);
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    // Stealth accounts covers a Public list whose search keeps only the active account.
+    let account = refund_public_account;
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
             root.public_accounts = vec![
@@ -1526,13 +1893,16 @@ fn refund_open_public_shows_the_inactive_origin(cx: &mut TestAppContext) {
         cx,
     );
 
-    click_refund_action(cx);
+    click_refund_control("wallet-blocked-shield-refund-open-public", cx);
+    // The deferred return check has run by now.
+    cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         !cx.update(WindowExt::has_active_dialog),
         "the action must not leave a dialog over the account list"
     );
     root.read_with(cx, |root, _| {
+        assert_eq!(root.blocked_shield_refund_return, None);
         assert!(root.stealth_accounts_body().is_none());
         assert!(
             root.stealth_accounts
@@ -1545,6 +1915,24 @@ fn refund_open_public_shows_the_inactive_origin(cx: &mut TestAppContext) {
         cx.debug_bounds("public-row-savings").is_some(),
         "the Inactive section must be open and list the origin"
     );
+
+    // The user activates the account and presses Refund again, whose lookup finds it active.
+    let savings = account("savings", PublicAccountStatus::Active, 2);
+    root.update(cx, |root, _| root.public_accounts[1] = savings.clone());
+    hold_refund_utxo(root, cx);
+    set_refund_row_state(root, eligible_refund(&savings), cx);
+    press_refund(root, cx);
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-step-in-public")
+            .is_some()
+    );
+    let in_public = root
+        .read_with(cx, |root, cx| {
+            root.blocked_shield_refund_dialog_steps(REFUND_UTXO, cx)
+        })
+        .in_public
+        .expect("an active origin has an In Public step");
+    assert_eq!(in_public.mark, PublicActionStepStatus::Done);
 
     let path = fixture.close(&runtime, cx);
     drop(entered);
@@ -1567,14 +1955,13 @@ fn refund_dialog_follows_the_origin_lookup(cx: &mut TestAppContext) {
 
     open_refund_dialog(root, BlockedShieldRescueRowState::resolving(1), cx);
     assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-unavailable-action")
-            .is_none(),
-        "the origin check must not offer the action of an unavailable refund"
+        cx.debug_bounds("wallet-blocked-shield-refund-step-origin")
+            .is_some()
     );
     assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+        cx.debug_bounds("wallet-blocked-shield-refund-open-public")
             .is_none(),
-        "the origin check must not offer the refund"
+        "the origin check must not offer the action of an unavailable refund"
     );
 
     // The lookup finds an origin that can't refund yet.
@@ -1587,7 +1974,7 @@ fn refund_dialog_follows_the_origin_lookup(cx: &mut TestAppContext) {
         cx,
     );
     assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-unavailable-action")
+        cx.debug_bounds("wallet-blocked-shield-refund-open-public")
             .is_some(),
         "the open dialog must offer the action that leads to the fix"
     );
@@ -1599,15 +1986,17 @@ fn refund_dialog_follows_the_origin_lookup(cx: &mut TestAppContext) {
         cx,
     );
     assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-continue")
-            .is_some(),
-        "the open dialog must offer the refund"
-    );
-    assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-unavailable-action")
+        cx.debug_bounds("wallet-blocked-shield-refund-open-public")
             .is_none(),
         "an available refund has no fix to lead to"
     );
+    let in_public = root
+        .read_with(cx, |root, cx| {
+            root.blocked_shield_refund_dialog_steps(REFUND_UTXO, cx)
+        })
+        .in_public
+        .expect("an active origin has an In Public step");
+    assert_eq!(in_public.mark, PublicActionStepStatus::Done);
 
     let path = fixture.close(&runtime, cx);
     drop(entered);
@@ -1615,25 +2004,28 @@ fn refund_dialog_follows_the_origin_lookup(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(path).unwrap();
 }
 
-/// Show stealth account must keep the dialog while Stealth accounts is busy, and lead to the
-/// account once it is idle.
+/// Add to Public… of a stealth origin registers it from the refund dialog. Stealth accounts
+/// stays closed, the dialog stays, and the origin is looked up again in the reloaded Public
+/// accounts. Stop of a running registration leaves Add to Public available.
 #[gpui::test]
-fn refund_show_stealth_account_waits_for_stealth_accounts(cx: &mut TestAppContext) {
+fn refund_adds_a_stealth_origin_to_public_from_the_dialog(cx: &mut TestAppContext) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let entered = runtime.enter();
     let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
-    let (root, panel) = (&fixture.root, &fixture.panel);
+    let (root, panel, records) = (&fixture.root, &fixture.panel, &fixture.records);
     let operation = fixture.operations[1];
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
-    // The account list is showing, and Stealth accounts has a job running.
-    root.update(cx, WalletRoot::close_stealth_accounts);
-    panel.update(cx, |panel, cx| {
-        panel.job = Some(runtime.spawn(std::future::pending::<()>()).abort_handle());
-        cx.notify();
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.stealth_accounts.as_mut().unwrap().open = false;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
     });
+    hold_refund_utxo(root, cx);
     open_refund_dialog(
         root,
         blocked_refund(BlockedShieldRescueBlocker::OriginStealth {
@@ -1643,24 +2035,546 @@ fn refund_show_stealth_account_waits_for_stealth_accounts(cx: &mut TestAppContex
         cx,
     );
 
-    click_refund_action(cx);
-    assert!(
-        cx.update(WindowExt::has_active_dialog),
-        "the dialog must stay while its action can't be followed"
-    );
-    assert!(root.read_with(cx, |root, _| root.stealth_accounts_body().is_none()));
-    assert!(panel.read_with(cx, |panel, _| panel.expanded.is_none()));
-
-    // The job ends, and the next draw enables the action.
+    // Stop ends a running registration, which leaves Add to Public available.
+    root.update(cx, |root, cx| {
+        root.blocked_shield_refund_registration =
+            Some((REFUND_UTXO, BlockedShieldRefundRegistration::Running));
+        cx.notify();
+    });
     panel.update(cx, StealthAccountsView::stop_work);
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    click_refund_action(cx);
-    assert!(!cx.update(WindowExt::has_active_dialog));
-    assert!(root.read_with(cx, |root, _| root.stealth_accounts_body().is_some()));
     assert_eq!(
-        panel.read_with(cx, |panel, _| panel.expanded),
-        Some(operation)
+        root.read_with(cx, |root, _| root
+            .blocked_shield_refund_registration
+            .clone()),
+        None
     );
+
+    // A Stealth accounts job, such as Restore, turns Add to Public away, so the step waits.
+    let in_public_status = |cx: &VisualTestContext| {
+        root.read_with(cx, |root, cx| {
+            root.blocked_shield_refund_dialog_steps(REFUND_UTXO, cx)
+        })
+        .in_public
+        .expect("a stealth origin has an In Public step")
+        .status
+    };
+    let busy = runtime.spawn(std::future::pending::<()>());
+    panel.update(cx, |panel, cx| {
+        panel.job = Some(busy.abort_handle());
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(in_public_status(cx), "Waits for Stealth accounts to finish");
+    click_refund_control("wallet-blocked-shield-refund-add-to-public", cx);
+    assert!(
+        panel.read_with(cx, |panel, _| panel.pending_authorization.is_none()),
+        "a waiting Add to Public must start no registration"
+    );
+    busy.abort();
+    panel.update(cx, |panel, cx| {
+        panel.job = None;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(in_public_status(cx), "Not in Public yet");
+
+    click_refund_control("wallet-blocked-shield-refund-add-to-public", cx);
+    let command = panel
+        .read_with(cx, |panel, _| panel.pending_authorization.clone())
+        .expect("Add to Public… requests its authorization");
+    let generation = root.read_with(cx, |root, _| root.blocked_shield_rescue_lookup_generation);
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.finish_spend_authorization(
+                SpendAuthorizationIntent::StealthAccounts(panel.clone(), command),
+                Zeroizing::new(PASSWORD.into()),
+                SpendAuthorizationLifetime::Once,
+                window,
+                cx,
+            )
+            .unwrap();
+        });
+    });
+    let registered = || {
+        records
+            .records()
+            .unwrap()
+            .into_iter()
+            .find(|record| record.operation() == operation)
+            .and_then(|record| record.public_account_uuid().map(str::to_owned))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let uuid = loop {
+        cx.run_until_parked();
+        let finished = root.read_with(cx, |root, _| {
+            root.blocked_shield_refund_registration.is_none()
+                && root.blocked_shield_rescue_lookup_generation != generation
+        });
+        if let Some(uuid) = registered().filter(|_| finished) {
+            break uuid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "registration from the refund dialog did not finish"
+        );
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
+    };
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!root.read_with(cx, |root, _| root.stealth_accounts.as_ref().unwrap().open));
+    assert!(!cx.update(WindowExt::has_active_sheet));
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+            .is_some(),
+        "the refund dialog must stay"
+    );
+    let account = root
+        .read_with(cx, |root, _| {
+            root.public_accounts
+                .iter()
+                .find(|account| account.public_account_uuid == uuid)
+                .cloned()
+        })
+        .expect("Public accounts must be reloaded with the registered origin");
+
+    // The lookup finds the origin in Public.
+    set_refund_row_state(root, eligible_refund(&account), cx);
+    assert!(root.read_with(cx, |root, _| {
+        root.active_blocked_shield_rescue_display_row(REFUND_UTXO)
+            .and_then(|row| row.blocked_shield_rescue)
+            .is_some_and(|rescue| rescue.eligible)
+    }));
+    let in_public = root
+        .read_with(cx, |root, cx| {
+            root.blocked_shield_refund_dialog_steps(REFUND_UTXO, cx)
+        })
+        .in_public
+        .expect("an active origin has an In Public step");
+    assert_eq!(in_public.mark, PublicActionStepStatus::Done);
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Import private key… of an unknown origin leaves the refund dialog for the import, and the
+/// dialog returns when the import closes, looking the origin up again.
+#[gpui::test]
+fn refund_dialog_returns_from_import_and_looks_the_origin_up(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let imported = refund_public_account("imported", PublicAccountStatus::Active, 3);
+    hold_refund_utxo(root, cx);
+    open_refund_dialog(
+        root,
+        BlockedShieldRescueRowState::from_lookup(
+            BlockedShieldRescueInfo {
+                origin_address: Some(imported.address.to_string()),
+                ..refund_info(false)
+            },
+            Some(BlockedShieldRescueBlocker::OriginUnknown),
+        ),
+        cx,
+    );
+    let refund_shown = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("wallet-blocked-shield-refund-continue")
+            .is_some()
+    };
+
+    click_refund_control("wallet-blocked-shield-refund-import", cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !refund_shown(cx),
+        "the import must replace the refund dialog"
+    );
+    assert_eq!(
+        root.read_with(cx, |root, _| root.blocked_shield_refund_return),
+        Some(REFUND_UTXO)
+    );
+
+    // The import adds the origin, which reloads Public accounts.
+    root.update(cx, |root, cx| {
+        root.public_accounts.push(imported.clone());
+        root.invalidate_blocked_shield_rescue_rows(cx);
+    });
+    let generation = root.read_with(cx, |root, _| root.blocked_shield_rescue_lookup_generation);
+    cx.update(|window, cx| {
+        window.close_dialog(cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(refund_shown(cx), "the refund dialog must return");
+    assert_ne!(
+        root.read_with(cx, |root, _| root.blocked_shield_rescue_lookup_generation),
+        generation,
+        "the returning dialog must look the origin up again"
+    );
+
+    // The lookup finds the imported origin.
+    set_refund_row_state(root, eligible_refund(&imported), cx);
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-step-gas")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-step-in-public")
+            .is_some()
+    );
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Restore from the refund dialog can save the origin's stealth account after the origin
+/// lookup read the records. When Stealth accounts shows the record before the lookup answers
+/// that the wallet has no account, the origin is looked up once more, and only once.
+#[gpui::test]
+fn refund_looks_a_restored_stealth_origin_up_again(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let (root, panel) = (&fixture.root, &fixture.panel);
+    let operation = fixture.operations[1];
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let origin = fixture
+        .records
+        .records()
+        .unwrap()
+        .into_iter()
+        .find(|record| record.operation() == operation)
+        .and_then(|record| record.address())
+        .unwrap();
+    let unknown = || {
+        (
+            BlockedShieldRescueInfo {
+                origin_address: Some(origin.to_checksum(None)),
+                ..refund_info(false)
+            },
+            Some(BlockedShieldRescueBlocker::OriginUnknown),
+        )
+    };
+    let lookups = |cx: &VisualTestContext| {
+        root.read_with(cx, |root, _| root.blocked_shield_rescue_lookup_generation)
+    };
+    hold_refund_utxo(root, cx);
+    open_refund_dialog(root, BlockedShieldRescueRowState::resolving(u64::MAX), cx);
+
+    // Stealth accounts shows the restored record while the lookup runs.
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let started = lookups(cx);
+    // The lookup read the records before the restore.
+    root.update(cx, |root, cx| {
+        let (info, blocker) = unknown();
+        root.apply_blocked_shield_rescue_lookup(REFUND_UTXO, u64::MAX, info, blocker, cx);
+    });
+    let retry = lookups(cx);
+    assert_ne!(retry, started, "the origin must be looked up again");
+
+    // Another answer of no account, and later changes, look nothing up.
+    root.update(cx, |root, cx| {
+        let (info, blocker) = unknown();
+        root.apply_blocked_shield_rescue_lookup(REFUND_UTXO, retry, info, blocker, cx);
+    });
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(lookups(cx), retry, "the origin must be looked up only once");
+
+    // The lookup finds the restored stealth account.
+    set_refund_row_state(
+        root,
+        blocked_refund(BlockedShieldRescueBlocker::OriginStealth {
+            operation,
+            index: 1,
+        }),
+        cx,
+    );
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-step-gas")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("wallet-blocked-shield-refund-step-in-public")
+            .is_some()
+    );
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// The refund dialog shows its submission: while the refund is in flight it offers only
+/// Close, and a refused submission shows its message in the Refund step, with Refresh and
+/// Refund… offered again.
+#[gpui::test]
+fn refund_dialog_returns_after_a_refused_submission(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let origin = refund_public_account("spending", PublicAccountStatus::Active, 1);
+    root.update(cx, |root, _| root.public_accounts = vec![origin.clone()]);
+    hold_refund_utxo(root, cx);
+    open_refund_dialog(root, eligible_refund(&origin), cx);
+    set_refund_gas(root, checked_gas(20, 10), cx);
+    let shown =
+        |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).is_some();
+    assert!(shown("wallet-blocked-shield-refund-continue", cx));
+
+    record_refund_in_flight(root, "spending", cx);
+    assert!(shown("wallet-blocked-shield-refund-step-refund", cx));
+    assert!(
+        !shown("wallet-blocked-shield-refund-continue", cx),
+        "a submitted refund offers only Close"
+    );
+    assert!(!shown("wallet-blocked-shield-refund-refresh", cx));
+
+    // The receipt wait fails while the submission still watches for it, so the dialog stays
+    // frozen.
+    root.update(cx, |root, cx| {
+        root.apply_blocked_shield_refund_event(
+            REFUND_UTXO,
+            wallet_ops::SelfBroadcastSessionEvent::StepFailed {
+                stage: wallet_ops::TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+                message: "The receipt didn't arrive yet".into(),
+            },
+            cx,
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(refund_step(root, cx).0, PublicActionStepStatus::Pending);
+    assert!(
+        !shown("wallet-blocked-shield-refund-continue", cx),
+        "an uncertain broadcast offers only Close"
+    );
+
+    // Preflight refuses the refund. The origin lookup the failure starts finds the origin
+    // as before, which the row state already holds.
+    root.update(cx, |root, cx| {
+        root.blocked_shield_refunds_in_flight.remove(&REFUND_UTXO);
+        root.set_blocked_shield_refund_progress(
+            REFUND_UTXO,
+            BlockedShieldRefundProgress::Failed("Preflight refused the refund".into()),
+        );
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        refund_step(root, cx),
+        (
+            PublicActionStepStatus::Error,
+            "Preflight refused the refund".to_owned()
+        )
+    );
+    assert!(shown("wallet-blocked-shield-refund-refresh", cx));
+    assert!(
+        shown("wallet-blocked-shield-refund-continue", cx),
+        "a refusal must offer Refund… again"
+    );
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// A confirmed refund offers Open in Public, which leaves the dialog for the origin's account
+/// in Public, selected. A submitted refund doesn't offer it yet.
+#[gpui::test]
+fn confirmed_refund_opens_the_origin_in_public(cx: &mut TestAppContext) {
+    const OPEN: &str = "wallet-blocked-shield-refund-open-account";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let origin = refund_public_account("savings", PublicAccountStatus::Active, 2);
+    root.update(cx, |root, _| {
+        root.public_accounts = vec![
+            refund_public_account("spending", PublicAccountStatus::Active, 1),
+            origin.clone(),
+        ];
+    });
+    hold_refund_utxo(root, cx);
+    open_refund_dialog(root, eligible_refund(&origin), cx);
+    set_refund_gas(root, checked_gas(20, 10), cx);
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.capture_blocked_shield_refund_closing(REFUND_UTXO, "savings", cx);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(cx.debug_bounds(OPEN).is_none());
+
+    let confirmed = wallet_ops::SelfBroadcastTxOutcome::Receipt(wallet_ops::SelfBroadcastReceipt {
+        receipt: wallet_ops::TxReceiptOutput {
+            tx_hash: "0xabc".into(),
+            status: true,
+            block_number: 10,
+            gas_used: 21_000,
+            contract_address: None,
+        },
+        executor: None,
+    });
+    root.update(cx, |root, cx| {
+        root.close_blocked_shield_refund(REFUND_UTXO, &confirmed);
+        cx.notify();
+    });
+    // A kept search that matches only the other account must not move the selection there.
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.public_form
+                .search_input
+                .update(cx, |input, cx| input.replace_all("spending", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(cx, |root, _| root.public_form.search_query.clone())
+            .as_ref(),
+        "spending"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_refund_control(OPEN, cx);
+    assert!(!cx.update(WindowExt::has_active_dialog));
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.active_wallet_tab, WalletTab::Public);
+        assert_eq!(
+            root.public_form.selected_account_uuid.as_deref(),
+            Some("savings")
+        );
+    });
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// A network switch drops the refund dialog's return, so the dialog of a refund in flight
+/// doesn't reopen on the new network, and the refund keeps its in-flight guard there.
+#[gpui::test]
+fn a_network_switch_leaves_the_refund_dialog_closed(cx: &mut TestAppContext) {
+    const OTHER_CHAIN: u64 = 10;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    let origin = refund_public_account("spending", PublicAccountStatus::Active, 1);
+    root.update(cx, |root, _| root.public_accounts = vec![origin.clone()]);
+    hold_refund_utxo(root, cx);
+    open_refund_dialog(root, eligible_refund(&origin), cx);
+    set_refund_gas(root, checked_gas(20, 10), cx);
+    record_refund_in_flight(root, "spending", cx);
+    assert!(cx.update(WindowExt::has_active_dialog));
+
+    // The paired extension selects another enabled chain.
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            add_ready_chain(root, &fixture.session, OTHER_CHAIN);
+            root.apply_gateway_public_command(
+                "peer",
+                wallet_ops::gateway::GatewayPublicCommand::SelectChain {
+                    chain_id: OTHER_CHAIN,
+                },
+                window,
+                cx,
+            );
+            root.sync_utxo_table(cx);
+        });
+    });
+    // The second frame runs after any deferred reopen the first scheduled.
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    assert!(!cx.update(WindowExt::has_active_dialog));
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.last_evm_chain, OTHER_CHAIN);
+        assert_eq!(root.blocked_shield_refund_return, None);
+        assert!(root.blocked_shield_refunds_in_flight.contains(&REFUND_UTXO));
+    });
+
+    let path = fixture.close(&runtime, cx);
+    drop(entered);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Only a confirmed refund retires the row's Refund. A reverted refund, or one whose
+/// inclusion wasn't observed, offers it again.
+#[gpui::test]
+fn only_a_confirmed_refund_retires_the_rows_refund(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
+    let root = &fixture.root;
+    let origin = refund_public_account("spending", PublicAccountStatus::Active, 1);
+    root.update(cx, |root, _| {
+        root.public_accounts = vec![origin.clone()];
+        root.blocked_shield_rescue_rows
+            .insert(REFUND_UTXO, eligible_refund(&origin));
+    });
+    hold_refund_utxo(root, cx);
+    let receipt = |status| {
+        wallet_ops::SelfBroadcastTxOutcome::Receipt(wallet_ops::SelfBroadcastReceipt {
+            receipt: wallet_ops::TxReceiptOutput {
+                tx_hash: "0xabc".into(),
+                status,
+                block_number: 10,
+                gas_used: 21_000,
+                contract_address: None,
+            },
+            executor: None,
+        })
+    };
+    let unobserved = wallet_ops::SelfBroadcastTxOutcome::InclusionUnobserved {
+        tx_hash: "0xabc".into(),
+    };
+    let refund_after = |outcome: &wallet_ops::SelfBroadcastTxOutcome,
+                        cx: &mut VisualTestContext| {
+        root.update(cx, |root, _| {
+            root.close_blocked_shield_refund(REFUND_UTXO, outcome);
+            root.active_blocked_shield_rescue_display_row(REFUND_UTXO)
+                .is_some_and(|row| blocked_shield_refund_action_available(&row))
+        })
+    };
+
+    // Each failure follows a confirmation, so it must undo the submitted mark.
+    assert!(!refund_after(&receipt(true), cx));
+    assert!(refund_after(&receipt(false), cx));
+    assert!(!refund_after(&receipt(true), cx));
+    assert!(refund_after(&unobserved, cx));
 
     let path = fixture.close(&runtime, cx);
     drop(entered);

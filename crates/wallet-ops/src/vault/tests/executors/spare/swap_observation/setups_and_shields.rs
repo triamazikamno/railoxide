@@ -562,6 +562,25 @@ async fn reconciling_an_external_swap_delivers_on_its_trade_without_reading_bala
     fixture.finish().await;
 }
 
+// An External order to the account itself records its bought ERC-20 for the account's checks;
+// an order to another receiver doesn't.
+#[tokio::test]
+async fn an_external_order_to_its_own_account_records_the_bought_token() {
+    let bought = Address::repeat_byte(0x55);
+    for (receiver, recorded) in [(Address::repeat_byte(0x77), false), (EXECUTOR, true)] {
+        let fixture = Fixture::start().await;
+        fixture.record_delivery_attempt(0, 100, bought, SwapDelivery::External { receiver }, None);
+        assert_eq!(
+            fixture
+                .record()
+                .assets()
+                .contains(&ExecutorAsset::Erc20(bought)),
+            recorded
+        );
+        fixture.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn an_external_pre_hook_without_a_trade_recovers_only_the_sell_token() {
     let fixture = Fixture::start().await;

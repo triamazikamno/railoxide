@@ -1,5 +1,7 @@
 use super::*;
 
+use wallet_ops::TransactionGenerationStage;
+
 impl WalletRoot {
     pub(in crate::root) fn begin_blocked_shield_refund(
         &mut self,
@@ -13,19 +15,56 @@ impl WalletRoot {
         if self.blocked_shield_refunds_in_flight.contains(&utxo_id) {
             return;
         }
-        let Some(rescue) = row.blocked_shield_rescue.as_ref() else {
-            return;
-        };
-        if !rescue.eligible {
-            if can_start_blocked_shield_origin_resolution(row, rescue) {
-                // The dialog opens inside the click and shows the lookup until it answers.
-                self.resolve_blocked_shield_refund_authorization(utxo_id, cx);
-                Self::open_blocked_shield_refund_dialog(utxo_id, window, cx);
-            }
+        if !blocked_shield_refund_action_available(row) {
             return;
         }
+        self.forget_ended_blocked_shield_refund(utxo_id);
+        // Each press is a user action and checks gas again, on a newly isolated route.
+        if row
+            .blocked_shield_rescue
+            .as_ref()
+            .is_some_and(|rescue| rescue.eligible)
+        {
+            self.start_blocked_shield_refund_gas_check(utxo_id, cx);
+        } else {
+            // The check starts once the lookup finds an origin that can pay gas.
+            self.blocked_shield_refund_gas.remove(&utxo_id);
+            self.resolve_blocked_shield_refund_authorization(utxo_id, cx);
+        }
+        self.store_blocked_shield_refund_funding(utxo_id);
+        self.blocked_shield_refund_return = Some(utxo_id);
+        // The dialog opens inside the click and shows the lookup until it answers.
+        Self::open_blocked_shield_refund_dialog(utxo_id, window, cx);
+    }
 
-        self.open_blocked_shield_refund_authorization(utxo_id, row, rescue, window, cx);
+    /// Refund… of the refund dialog: checks again that the refund can go on, then replaces the
+    /// dialog with the refund's authorization. The return record stays, so a dismissed
+    /// authorization returns to the dialog.
+    pub(super) fn continue_blocked_shield_refund(
+        &mut self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .blocked_shield_refund_dialog_steps(utxo_id, cx)
+            .refund
+            .is_err()
+        {
+            return;
+        }
+        let Some(row) = self.active_blocked_shield_rescue_display_row(utxo_id) else {
+            return;
+        };
+        let Some(rescue) = row.blocked_shield_rescue.clone() else {
+            return;
+        };
+        self.forget_ended_blocked_shield_refund(utxo_id);
+        // Close "Private asset status" under the dialog too, so a dismissed authorization
+        // leaves the stack empty for the return. Closing it this way skips its `on_close`.
+        window.close_all_dialogs(cx);
+        self.private_pending_status_dialog_open = false;
+        self.open_blocked_shield_refund_authorization(utxo_id, &row, &rescue, window, cx);
     }
 
     fn open_blocked_shield_refund_authorization(
@@ -133,7 +172,7 @@ impl WalletRoot {
 
     /// Look up the origin of a blocked Shield. The result is stored as the row's state, which
     /// the table and the open refund dialog draw. It opens nothing.
-    fn resolve_blocked_shield_refund_authorization(
+    pub(super) fn resolve_blocked_shield_refund_authorization(
         &mut self,
         utxo_id: BlockedShieldRescueUtxoId,
         cx: &mut Context<'_, Self>,
@@ -206,23 +245,68 @@ impl WalletRoot {
                 Err(error) => (blocked_shield_rescue_error_info(error.to_string()), None),
             };
             let _ = this.update(cx, |root, cx| {
-                let accepts_result = root
-                    .blocked_shield_rescue_rows
-                    .get(&utxo_id)
-                    .is_some_and(|state| state.accepts_lookup_result(lookup_generation));
-                if !accepts_result {
-                    return;
-                }
-                root.blocked_shield_rescue_rows.insert(
+                root.apply_blocked_shield_rescue_lookup(
                     utxo_id,
-                    BlockedShieldRescueRowState::from_lookup(info, blocker),
+                    lookup_generation,
+                    info,
+                    blocker,
+                    cx,
                 );
-                root.sync_utxo_table(cx);
-                cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// Store the answer of the origin lookup `lookup_generation` of `utxo_id`, unless a newer
+    /// lookup or an invalidation replaced it.
+    pub(in crate::root) fn apply_blocked_shield_rescue_lookup(
+        &mut self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        lookup_generation: u64,
+        info: BlockedShieldRescueInfo,
+        blocker: Option<BlockedShieldRescueBlocker>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let accepts_result = self
+            .blocked_shield_rescue_rows
+            .get(&utxo_id)
+            .is_some_and(|state| state.accepts_lookup_result(lookup_generation));
+        if !accepts_result {
+            return;
+        }
+        let checks_gas =
+            self.lookup_checks_blocked_shield_refund_gas(utxo_id, &info, blocker.as_ref());
+        self.blocked_shield_rescue_rows.insert(
+            utxo_id,
+            BlockedShieldRescueRowState::from_lookup(info, blocker),
+        );
+        if checks_gas {
+            self.start_blocked_shield_refund_gas_check(utxo_id, cx);
+        }
+        self.retry_blocked_shield_refund_origin_lookup(utxo_id, cx);
+        self.sync_utxo_table(cx);
+        cx.notify();
+    }
+
+    /// Whether the origin lookup's answer starts the gas check of the open refund dialog of
+    /// `utxo_id`. An origin the wallet has an account for can pay gas, so the dialog checks it.
+    fn lookup_checks_blocked_shield_refund_gas(
+        &self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        info: &BlockedShieldRescueInfo,
+        blocker: Option<&BlockedShieldRescueBlocker>,
+    ) -> bool {
+        self.blocked_shield_refund_return == Some(utxo_id)
+            && !self.blocked_shield_refund_gas.contains_key(&utxo_id)
+            && (info.eligible
+                || matches!(
+                    blocker,
+                    Some(
+                        BlockedShieldRescueBlocker::OriginStealth { .. }
+                            | BlockedShieldRescueBlocker::OriginInactive { .. }
+                    )
+                ))
     }
 
     /// What the refund dialog of the blocked Shield `utxo_id` shows now. A Shield whose row
@@ -263,9 +347,92 @@ impl WalletRoot {
         }
     }
 
-    /// Open the refund dialog of the blocked Shield `utxo_id`. Its builder reads the
-    /// Shield's state on every frame, so the dialog shows the origin check while it runs,
-    /// then the refund it found or why there is none.
+    /// The refund dialog of the blocked Shield `utxo_id` as it is drawn now, from its dialog
+    /// state, its gas state, its refund's progress and local data. A submitted or ended
+    /// refund keeps the steps drawn when it went in flight.
+    pub(in crate::root) fn blocked_shield_refund_dialog_steps(
+        &self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        cx: &App,
+    ) -> BlockedShieldRefundSteps {
+        let record = self.blocked_shield_refund_closings.get(&utxo_id);
+        if let Some(record) = record.filter(|record| record.progress.is_submitted()) {
+            return record.steps.clone().with_progress(&record.progress);
+        }
+        let dialog = self.blocked_shield_refund_dialog_state(utxo_id);
+        let registration_wait = match &dialog {
+            BlockedShieldRefundDialogState::Unavailable {
+                blocker: Some(BlockedShieldRescueBlocker::OriginStealth { operation, .. }),
+                ..
+            } => self.stealth_public_registration_wait(*operation, cx),
+            _ => None,
+        };
+        let row = self.active_blocked_shield_rescue_display_row(utxo_id);
+        let eligible_uuid = if let BlockedShieldRefundDialogState::Available(info) = &dialog {
+            info.public_account_uuid.as_deref()
+        } else {
+            None
+        };
+        let public_stealth_index = eligible_uuid
+            .and_then(|uuid| {
+                self.public_accounts
+                    .iter()
+                    .find(|account| account.public_account_uuid == uuid)
+            })
+            .and_then(|account| {
+                if let PublicAccountSource::ExecutorDerived(source) = account.source {
+                    Some(source.index())
+                } else {
+                    None
+                }
+            });
+        let inputs = BlockedShieldRefundStepInputs {
+            dialog: &dialog,
+            gas: self.blocked_shield_refund_gas.get(&utxo_id),
+            funding: self.blocked_shield_refund_funding_options.get(&utxo_id),
+            amount: row
+                .as_ref()
+                .map(|row| format!("{} {}", row.amount, row.token)),
+            native: native_wrapped_output_labels(self.last_evm_chain)
+                .map_or("native currency", |(native, _)| native),
+            public_stealth_index,
+            row_qualifies: row
+                .as_ref()
+                .is_some_and(blocked_shield_refund_action_available),
+            refund_in_flight: self.blocked_shield_refunds_in_flight.contains(&utxo_id),
+            progress: record.map_or(BlockedShieldRefundProgress::Idle, |record| {
+                record.progress.clone()
+            }),
+            registration_wait,
+            stealth_accounts_busy: self.stealth_accounts_job_running(cx),
+            registration: self
+                .blocked_shield_refund_registration
+                .as_ref()
+                .filter(|(registering, _)| *registering == utxo_id)
+                .map(|(_, registration)| registration),
+            has_stealth_accounts: self.stealth_session().is_some(),
+        };
+        // The debug UI fixture's synthesized Shield has no row; the fixture stands in for it.
+        #[cfg(debug_assertions)]
+        let inputs = crate::root::private_swap::ui_fixture_refund_step_inputs(utxo_id, inputs);
+        blocked_shield_refund_steps(&inputs)
+    }
+
+    /// Drop a device's PIN prompt when the dialog of `utxo_id` is left. Only the Shield whose
+    /// refund is in flight owns the prompt, so another Shield's dialog leaves it alone.
+    pub(super) fn drop_blocked_shield_refund_pin_prompt(
+        &mut self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.blocked_shield_refunds_in_flight.contains(&utxo_id) {
+            self.clear_trezor_pin_matrix_prompt(cx);
+        }
+    }
+
+    /// Open the refund dialog of the blocked Shield `utxo_id`. Its builder derives the steps
+    /// on every frame, so the dialog follows the origin lookup, the gas check and the refund's
+    /// submission.
     pub(in crate::root) fn open_blocked_shield_refund_dialog(
         utxo_id: BlockedShieldRescueUtxoId,
         window: &mut Window,
@@ -274,143 +441,109 @@ impl WalletRoot {
         let root = cx.entity();
         window.open_wallet_dialog(cx, move |dialog, window, cx| {
             // The dialog layer is drawn outside the root's lease, so the root can be read.
-            let wallet = root.read(cx);
-            let state = wallet.blocked_shield_refund_dialog_state(utxo_id);
-            let (title, content, footer) = match state {
-                BlockedShieldRefundDialogState::Checking => (
-                    "Checking origin",
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Spinner::new()
-                                .icon(IconName::LoaderCircle)
-                                .color(rgb(theme::TEXT_MUTED).into())
-                                .with_size(px(14.0)),
-                        )
-                        .child(
-                            app_text(
-                                "Reading the Shield transaction to find the account that made it.",
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal(),
-                        ),
-                    blocked_shield_refund_close_button().into_any_element(),
-                ),
-                BlockedShieldRefundDialogState::Available(info) => {
-                    let message = if let Some(label) = &info.public_account_label {
-                        format!("The refund goes back to \"{label}\", which pays the gas.")
-                    } else {
-                        "The refund goes back to the account that made the Shield, which pays \
-                         the gas."
-                            .to_owned()
-                    };
-                    (
-                        "Refund available",
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(app_text(message).whitespace_normal())
-                            .when_some(info.origin_address, |this, address| {
-                                this.child(blocked_shield_refund_origin_row(address))
-                            }),
-                        blocked_shield_refund_available_footer(&root, utxo_id),
-                    )
-                }
-                BlockedShieldRefundDialogState::Unavailable { info, blocker } => {
-                    let BlockedShieldRefundGuidance { title, fix, action } =
-                        blocked_shield_refund_guidance(
-                            blocker.as_ref(),
-                            wallet.stealth_session().is_some(),
-                            native_wrapped_output_labels(wallet.last_evm_chain)
-                                .map(|(native, _)| native),
-                        );
-                    let message = info
-                        .disabled_reason
-                        .unwrap_or_else(|| "Blocked Shield refund is unavailable.".to_owned());
-                    (
-                        title,
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(app_text(message).whitespace_normal())
-                            .when_some(fix, |this, fix| {
-                                this.child(app_text(fix).whitespace_normal())
-                            })
-                            .when_some(info.origin_address, |this, address| {
-                                this.child(blocked_shield_refund_origin_row(address))
-                            }),
-                        blocked_shield_refund_unavailable_footer(&root, action, cx),
-                    )
-                }
-            };
-            dialog
-                .w((window.viewport_size().width * 0.92).min(window.rem_size() * 30.0))
+            let steps = root
+                .read(cx)
+                .blocked_shield_refund_dialog_steps(utxo_id, cx);
+            let content = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(app_text(steps.summary.clone()).whitespace_normal())
+                .when_some(steps.origin_address.clone(), |this, address| {
+                    this.child(blocked_shield_refund_origin_row(address))
+                })
+                .child(blocked_shield_refund_stepper(&root, utxo_id, &steps));
+            // The device prompt belongs to the refund in flight, not to another Shield's dialog.
+            #[cfg(feature = "hardware")]
+            let content = content.when_some(
+                root.read(cx)
+                    .hardware_profile_unlock
+                    .trezor_pin_matrix_prompt
+                    .as_ref()
+                    .filter(|_| {
+                        root.read(cx)
+                            .blocked_shield_refunds_in_flight
+                            .contains(&utxo_id)
+                    }),
+                |this, prompt| {
+                    this.child(crate::root::vault_ui::render_trezor_pin_matrix_prompt(
+                        &root, prompt,
+                    ))
+                },
+            );
+            blocked_shield_refund_dialog_keys(dialog, &root, utxo_id)
+                .w((window.viewport_size().width * 0.92).min(window.rem_size() * 34.0))
                 .max_h(dialog_max_height(window))
-                .title(app_strong_text(title))
+                .title(app_strong_text("Refund blocked Shield"))
                 .child(content)
-                .footer(footer)
+                .footer(blocked_shield_refund_footer(
+                    &root,
+                    utxo_id,
+                    steps.commit.then_some(steps.refund),
+                    steps.refunded(),
+                ))
         });
     }
 
-    /// Whether `action` of the refund dialog can be followed now. A stealth account can't be
-    /// shown while Stealth accounts is busy.
-    pub(super) fn can_follow_blocked_shield_refund_action(
-        &self,
-        action: BlockedShieldRefundAction,
-        cx: &App,
-    ) -> bool {
-        match action {
-            BlockedShieldRefundAction::OpenStealthAccounts
-            | BlockedShieldRefundAction::OpenPublic => true,
-            BlockedShieldRefundAction::ShowStealthAccount(operation) => {
-                self.stealth_session().is_some_and(|session| {
-                    let target = StealthAccountTarget::new(&session, operation);
-                    self.can_open_stealth_account(&target, cx)
-                })
-            }
-        }
-    }
-
-    /// Go where `action` of the refund dialog leads. The dialog has closed.
-    pub(super) fn follow_blocked_shield_refund_action(
+    /// Open Public of the refund dialog: leaves the refund flow for Public's inactive
+    /// accounts.
+    pub(super) fn open_public_for_blocked_shield_refund(
         &mut self,
-        action: BlockedShieldRefundAction,
+        utxo_id: BlockedShieldRescueUtxoId,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        match action {
-            BlockedShieldRefundAction::OpenStealthAccounts => {
-                self.select_wallet_tab(WalletTab::Public, cx);
-                // Stealth accounts owns focus, rather than the ordinary account search.
-                self.focus_public_account_search_on_render = false;
-                self.open_stealth_accounts(window, cx);
-            }
-            BlockedShieldRefundAction::ShowStealthAccount(operation) => {
-                if let Some(session) = self.stealth_session() {
-                    let target = StealthAccountTarget::new(&session, operation);
-                    self.open_stealth_account(&target, window, cx);
-                }
-            }
-            BlockedShieldRefundAction::OpenPublic => {
-                self.select_wallet_tab(WalletTab::Public, cx);
-                // Put the inactive origin in sight. Stealth accounts may be open in place of
-                // the account list, a kept search may filter the origin out, and the list
-                // opens on its Active section.
-                self.close_stealth_accounts(cx);
-                self.public_form
-                    .search_input
-                    .update(cx, |input, cx| input.replace_all("", window, cx));
-                self.set_public_account_section_open(PublicAccountStatus::Inactive, window, cx);
-            }
+        self.leave_blocked_shield_refund_for_public(utxo_id, window, cx);
+        self.set_public_account_section_open(PublicAccountStatus::Inactive, window, cx);
+    }
+
+    /// Open in Public of a confirmed refund: leaves the dialog for the origin's account in
+    /// Public, selected, where the refunded tokens are.
+    pub(super) fn open_refunded_public_account(
+        &mut self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let account = self
+            .blocked_shield_refund_closings
+            .get(&utxo_id)
+            .and_then(|closing| closing.public_account_uuid.clone());
+        self.leave_blocked_shield_refund_for_public(utxo_id, window, cx);
+        if let Some(account) = account {
+            self.set_public_selected_balance(
+                account.into(),
+                wallet_ops::PublicAssetId::Native,
+                window,
+                cx,
+            );
         }
+        self.set_public_account_section_open(PublicAccountStatus::Active, window, cx);
+    }
+
+    /// Leave the refund dialog of `utxo_id` for Public's account list. The return record goes
+    /// first, so the dialog doesn't reopen over the list.
+    fn leave_blocked_shield_refund_for_public(
+        &mut self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.forget_blocked_shield_refund_return(utxo_id);
+        // Close every dialog, so nothing stays over the account list. This dialog opened
+        // inside a Refund click, over nothing or over "Private asset status", and a dialog
+        // opened since covers this button until it is dismissed.
+        window.close_all_dialogs(cx);
+        self.select_wallet_tab(WalletTab::Public, cx);
+        // Put the origin in sight. Stealth accounts may be open in place of the account list,
+        // and a kept search may filter the origin out. The caller opens the origin's section.
+        self.close_stealth_accounts(cx);
+        self.public_form
+            .search_input
+            .update(cx, |input, cx| input.replace_all("", window, cx));
+        // The input's Change event lands after the caller reconciles the selection.
+        self.public_form.search_query = Arc::from("");
     }
 
     pub(in crate::root) fn submit_blocked_shield_refund_authorized(
@@ -511,6 +644,7 @@ impl WalletRoot {
                 return;
             }
         };
+        self.capture_blocked_shield_refund_closing(utxo_id, &public_account_uuid, cx);
         self.blocked_shield_refunds_in_flight.insert(utxo_id);
         self.sync_utxo_table(cx);
         let http = self.http.clone();
@@ -523,7 +657,10 @@ impl WalletRoot {
         let trezor_pin_matrix_provider = None;
         let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
         Self::watch_blocked_shield_refund_events(utxo_id, event_rx, window, cx);
-        Self::show_blocked_shield_refund_progress_dialog(utxo_id, window, cx);
+        // The refund dialog shows the submission. Its return record keeps it over the
+        // closed authorization until the user closes it.
+        self.blocked_shield_refund_return = Some(utxo_id);
+        Self::open_blocked_shield_refund_dialog(utxo_id, window, cx);
         let request = BlockedShieldRescueSelfBroadcastRequest {
             transaction_tracking: Some(transaction_tracking),
             chain_id: self.last_evm_chain,
@@ -552,13 +689,8 @@ impl WalletRoot {
             let _ = this.update(cx, |root, cx| {
                 root.blocked_shield_refunds_in_flight.remove(&utxo_id);
                 match result {
-                    Ok(Ok(_result)) => {
-                        root.blocked_shield_rescue_rows.insert(
-                            utxo_id,
-                            BlockedShieldRescueRowState::from_info(
-                                blocked_shield_rescue_submitted_info(),
-                            ),
-                        );
+                    Ok(Ok(result)) => {
+                        root.close_blocked_shield_refund(utxo_id, &result.tx);
                     }
                     Ok(Err(error)) => {
                         let message = error.to_string();
@@ -579,12 +711,18 @@ impl WalletRoot {
                             %message,
                             "blocked Shield refund submission failed"
                         );
+                        root.fail_blocked_shield_refund(utxo_id, message, cx);
                     }
                     Err(error) => {
                         tracing::warn!(
                             target: LOG_TARGET,
                             %error,
                             "blocked Shield refund task failed"
+                        );
+                        root.fail_blocked_shield_refund(
+                            utxo_id,
+                            "The refund task stopped before it finished.".to_owned(),
+                            cx,
                         );
                     }
                 }
@@ -605,128 +743,84 @@ impl WalletRoot {
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = event_rx.recv().await {
                 let _ = this.update_in(cx, |root, _window, cx| {
-                    if !root.blocked_shield_refunds_in_flight.contains(&utxo_id) {
-                        return;
-                    }
-                    match event {
-                        SelfBroadcastSessionEvent::HardwareProfileSessionRefreshed { session } => {
-                            #[cfg(feature = "hardware")]
-                            root.refresh_active_hardware_profile_session(session, cx);
-                            #[cfg(not(feature = "hardware"))]
-                            let _ = session;
-                        }
-                        SelfBroadcastSessionEvent::StepFailed { message, .. }
-                        | SelfBroadcastSessionEvent::AttemptRejected { message, .. } => {
-                            root.discard_active_trezor_session_if_stale(&message, cx);
-                            root.blocked_shield_rescue_rows.insert(
-                                utxo_id,
-                                BlockedShieldRescueRowState::from_info(
-                                    blocked_shield_rescue_error_info(message),
-                                ),
-                            );
-                        }
-                        SelfBroadcastSessionEvent::PendingOutputPoiProofsRequired { .. }
-                        | SelfBroadcastSessionEvent::AttemptSubmitted(_) => {}
-                    }
-                    cx.notify();
+                    root.apply_blocked_shield_refund_event(utxo_id, event, cx);
                 });
             }
         })
         .detach();
     }
 
-    fn show_blocked_shield_refund_progress_dialog(
+    /// Show `event` of the in-flight refund of `utxo_id` in its dialog and row.
+    pub(in crate::root) fn apply_blocked_shield_refund_event(
+        &mut self,
         utxo_id: BlockedShieldRescueUtxoId,
-        window: &mut Window,
+        event: SelfBroadcastSessionEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        let root = cx.entity();
-        let dialog_width = (window.viewport_size().width * 0.92).min(px(460.0));
-        let dialog_max_height = dialog_max_height(window);
-        let content_width = secondary_dialog_content_width(dialog_width);
-        window.open_wallet_dialog(cx, move |dialog, _window, cx| {
-            let close_root = root.clone();
-            let content_root = root.clone();
-            dialog
-                .w(dialog_width)
-                .max_h(dialog_max_height)
-                .title(app_strong_text("Blocked Shield refund"))
-                .on_close(move |_event, _window, cx| {
-                    close_root.update(cx, |root, cx| {
-                        root.clear_trezor_pin_matrix_prompt(cx);
-                    });
-                })
-                .child(
-                    content_root
-                        .read(cx)
-                        .render_blocked_shield_refund_progress_dialog_content(
-                            &content_root,
-                            utxo_id,
-                            content_width,
-                        ),
-                )
-        });
+        if !self.blocked_shield_refunds_in_flight.contains(&utxo_id) {
+            return;
+        }
+        match event {
+            SelfBroadcastSessionEvent::HardwareProfileSessionRefreshed { session } => {
+                #[cfg(feature = "hardware")]
+                self.refresh_active_hardware_profile_session(session, cx);
+                #[cfg(not(feature = "hardware"))]
+                let _ = session;
+            }
+            // The transaction may still be mined, so the steps stay frozen and the row
+            // keeps its in-flight state while the submission watches for the receipt.
+            SelfBroadcastSessionEvent::StepFailed {
+                stage: TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+                message,
+            } => {
+                self.discard_active_trezor_session_if_stale(&message, cx);
+                self.set_blocked_shield_refund_progress(
+                    utxo_id,
+                    BlockedShieldRefundProgress::Uncertain(message),
+                );
+            }
+            SelfBroadcastSessionEvent::StepFailed { message, .. }
+            | SelfBroadcastSessionEvent::AttemptRejected { message, .. } => {
+                self.discard_active_trezor_session_if_stale(&message, cx);
+                self.blocked_shield_rescue_rows.insert(
+                    utxo_id,
+                    BlockedShieldRescueRowState::from_info(blocked_shield_rescue_error_info(
+                        message.clone(),
+                    )),
+                );
+                self.set_blocked_shield_refund_progress(
+                    utxo_id,
+                    BlockedShieldRefundProgress::Failed(message),
+                );
+            }
+            SelfBroadcastSessionEvent::AttemptSubmitted(info) => {
+                self.set_blocked_shield_refund_progress(
+                    utxo_id,
+                    BlockedShieldRefundProgress::Submitted {
+                        tx_hash: info.tx_hash,
+                    },
+                );
+            }
+            SelfBroadcastSessionEvent::PendingOutputPoiProofsRequired { .. } => {}
+        }
+        cx.notify();
     }
 
-    fn render_blocked_shield_refund_progress_dialog_content(
-        &self,
-        root: &Entity<Self>,
+    /// End the refund of `utxo_id` on the failure `message`, which the Refund step shows. An
+    /// open refund flow looks the origin up again, so the other steps leave the error the row
+    /// shows. Gas is read again only on Refresh.
+    fn fail_blocked_shield_refund(
+        &mut self,
         utxo_id: BlockedShieldRescueUtxoId,
-        content_width: Pixels,
-    ) -> gpui::Div {
-        let in_flight = self.blocked_shield_refunds_in_flight.contains(&utxo_id);
-        let status = self
-            .blocked_shield_rescue_rows
-            .get(&utxo_id)
-            .and_then(|state| state.info().disabled_reason.as_deref())
-            .map_or_else(
-                || {
-                    if in_flight {
-                        "Submitting the blocked Shield refund. Keep this window open for hardware prompts."
-                    } else {
-                        "No blocked Shield refund is currently in progress."
-                    }
-                    .to_owned()
-                },
-                ToOwned::to_owned,
-            );
-        let content = div()
-            .w(content_width)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(app_muted_text(status).whitespace_normal())
-            .when(in_flight, |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Spinner::new()
-                                .icon(IconName::LoaderCircle)
-                                .color(rgb(theme::TEXT_MUTED).into())
-                                .with_size(px(14.0)),
-                        )
-                        .child(app_muted_shimmer_text(
-                            "Waiting for self-broadcast confirmation...",
-                        )),
-                )
-            });
-        #[cfg(feature = "hardware")]
-        let mut content = content;
-        #[cfg(feature = "hardware")]
-        if let Some(prompt) = self
-            .hardware_profile_unlock
-            .trezor_pin_matrix_prompt
-            .as_ref()
-        {
-            content = content.child(crate::root::vault_ui::render_trezor_pin_matrix_prompt(
-                root, prompt,
-            ));
+        message: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_blocked_shield_refund_progress(
+            utxo_id,
+            BlockedShieldRefundProgress::Failed(message),
+        );
+        if self.blocked_shield_refund_return == Some(utxo_id) {
+            self.resolve_blocked_shield_refund_authorization(utxo_id, cx);
         }
-        #[cfg(not(feature = "hardware"))]
-        let _ = root;
-        content
     }
 }

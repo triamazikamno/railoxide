@@ -167,9 +167,17 @@ impl StealthAccountsView {
     }
 
     pub(super) fn needs_attention(&self, record: &ExecutorRecord) -> bool {
-        self.status(record).needs_attention()
-            || self.holding(record.operation())
-            || swap_needs_recovery(&self.owner, record)
+        self.visibility(record).attention
+    }
+
+    fn visibility(&self, record: &ExecutorRecord) -> AccountVisibility {
+        let status = self.status(record);
+        account_visibility(
+            record,
+            status.needs_attention() || swap_needs_recovery(&self.owner, record),
+            status.unresolved(),
+            self.holding(record.operation()),
+        )
     }
 
     fn swap_purpose(&self, record: &ExecutorRecord, cx: &App) -> Option<String> {
@@ -238,17 +246,7 @@ impl StealthAccountsView {
             self.filter,
             self.show_hidden,
             &search,
-            |record| {
-                let status = self.status(record);
-                let holding = self.holding(record.operation());
-                AccountVisibility {
-                    attention: status.needs_attention()
-                        || holding
-                        || swap_needs_recovery(&self.owner, record),
-                    unresolved: status.unresolved(),
-                    holding,
-                }
-            },
+            |record| self.visibility(record),
             |record| {
                 self.assets_for(record)
                     .into_iter()
@@ -1355,6 +1353,21 @@ struct AccountVisibility {
     attention: bool,
     unresolved: bool,
     holding: bool,
+}
+
+/// One attention result per account, for the summary count and the table filters. A balance
+/// on an account added to Public is expected there, so it counts only toward Holding balance.
+fn account_visibility(
+    record: &ExecutorRecord,
+    work_needs_attention: bool,
+    unresolved: bool,
+    holding: bool,
+) -> AccountVisibility {
+    AccountVisibility {
+        attention: work_needs_attention || (holding && record.public_account_uuid().is_none()),
+        unresolved,
+        holding,
+    }
 }
 
 fn visible_accounts(

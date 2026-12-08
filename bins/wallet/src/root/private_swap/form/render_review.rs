@@ -382,6 +382,7 @@ impl PrivateSwapsView {
                         .flex()
                         .flex_col()
                         .gap_1()
+                        .children(self.render_own_account_receiver(form))
                         .children(problem)
                         .children(native),
                 ),
@@ -389,6 +390,26 @@ impl PrivateSwapsView {
         .when(form.bridged(), |rows| {
             rows.children(self.render_bridge_rows(form, editable && !locked, cx))
         })
+    }
+
+    /// The line under the receiver that names a reused account receiving its own swap as the
+    /// swap's account. `None` for any other receiver.
+    fn render_own_account_receiver(&self, form: &SwapForm) -> Option<gpui::Div> {
+        let Ok(SwapDelivery::External { receiver }) = &form.delivery else {
+            return None;
+        };
+        form.operation
+            .filter(|_| form.reuse_account)
+            .and_then(|operation| self.record(operation))
+            .filter(|record| record.address() == Some(*receiver))
+            .map(|record| {
+                app_muted_text(format!(
+                    "Stealth account #{} · this swap's account",
+                    record.index()
+                ))
+                .debug_selector(|| "swap-receiver-own-account".into())
+                .text_xs()
+            })
     }
 
     /// Whether Across pays `token` on the form's network as its native asset: the network's

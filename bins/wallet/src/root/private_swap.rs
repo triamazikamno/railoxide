@@ -78,10 +78,14 @@ pub(super) use ui_fixture::holds_delivery as ui_fixture_holds_delivery;
 pub(super) use ui_fixture::holds_send_review as ui_fixture_holds_send_review;
 pub(super) use ui_fixture::locked_sell_value as ui_fixture_locked_sell_value;
 pub(super) use ui_fixture::refund_dialog_state as ui_fixture_refund_dialog_state;
+#[cfg(debug_assertions)]
+pub(super) use ui_fixture::refund_step_inputs as ui_fixture_refund_step_inputs;
 pub(super) use ui_fixture::send_asset as ui_fixture_send_asset;
 pub(super) use ui_fixture::setup_swap_token as ui_fixture_setup_swap_token;
 pub(super) use ui_fixture::shows_utxos as ui_fixture_shows_utxos;
 pub(super) use ui_fixture::stealth_accounts as ui_fixture_stealth_accounts;
+#[cfg(debug_assertions)]
+pub(super) use ui_fixture::stops_unshield as ui_fixture_stops_unshield;
 pub(super) use ui_fixture::tor_rotation as ui_fixture_tor_rotation;
 pub(super) use ui_fixture::unshield_asset as ui_fixture_unshield_asset;
 #[cfg(debug_assertions)]
@@ -177,6 +181,10 @@ mod ui_fixture {
         None
     }
 
+    pub(super) const fn refund_sell_asset(_chain_id: u64) -> Option<crate::root::UnshieldAsset> {
+        None
+    }
+
     pub(in crate::root) const fn locked_sell_value(
         _token: alloy::primitives::Address,
         _wrapped_native: Option<alloy::primitives::Address>,
@@ -200,6 +208,12 @@ mod ui_fixture {
         false
     }
 
+    pub(super) const fn refund_swap_record(
+        _operation: super::ExecutorOperationId,
+    ) -> Option<&'static super::ExecutorRecord> {
+        None
+    }
+
     pub(super) const fn setup_fee(_decimals: u8) -> Option<alloy::primitives::U256> {
         None
     }
@@ -219,8 +233,8 @@ use model::{
     swap_private_delivery,
 };
 pub(super) use model::{
-    SwapStage, swap_account_status, swap_delivery, swap_pair_label, swap_recovery_token,
-    swap_sell_amount, swap_stage, swap_tokens,
+    SwapStage, SwapUseWait, registration_swap_wait, swap_account_status, swap_delivery,
+    swap_pair_label, swap_recovery_token, swap_sell_amount, swap_stage, swap_tokens,
 };
 use setup_progress::SetupProgress;
 

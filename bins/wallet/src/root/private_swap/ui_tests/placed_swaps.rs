@@ -160,29 +160,83 @@ pub(super) fn placed_order(
     broadcaster_core::contracts::cow::OrderUid,
     wallet_ops::vault::ExecutorNonceObservation,
 ) {
+    if placed.speeds_up.is_none() {
+        pending_setup(executors, operation);
+        executors
+            .record_account_read(operation, placed_observation())
+            .unwrap();
+    }
+    let first = wallet_ops::vault::SwapUseId::first(operation);
+    placed_order_in_use(executors, operation, first, delivery, placed, edit)
+}
+
+/// The confirmed read of the account that [`placed_order`] signs its hooks against.
+fn placed_observation() -> wallet_ops::vault::ExecutorNonceObservation {
     use alloy::eips::BlockNumHash;
+    use alloy::primitives::B256;
+    wallet_ops::vault::ExecutorNonceObservation::new(
+        BlockNumHash::new(30, B256::repeat_byte(30)),
+        U256::ONE,
+    )
+}
+
+/// `operation`'s stealth account set up and read as [`placed_order`] leaves it, its first use
+/// cancelled before any order, and claimed by a new use that reuses it with `approval`.
+/// Returns that use, which [`placed_order_in_use`] places orders for.
+pub(super) fn reused_account_use(
+    executors: &ExecutorStore,
+    operation: ExecutorOperationId,
+    approval: SwapApproval,
+) -> wallet_ops::vault::SwapUseId {
+    use wallet_ops::vault::{SwapAccountChoice, SwapPairClaim, SwapUseId};
+    let setup = pending_setup(executors, operation);
+    executors
+        .record_account_read(operation, placed_observation())
+        .unwrap();
+    executors
+        .cancel_swap_use(operation, SwapUseId::first(operation))
+        .unwrap();
+    let id = SwapUseId::random().unwrap();
+    executors
+        .claim_swap_pair(SwapPairClaim {
+            id,
+            source: SwapAccountChoice::Existing(operation),
+            delegate: setup.delegate(),
+            purpose_summary: None,
+            assets: Vec::new(),
+            approval,
+            destination: None,
+        })
+        .unwrap();
+    id
+}
+
+/// [`placed_order`] for the swap use `use_id` of an account already set up and read.
+pub(super) fn placed_order_in_use(
+    executors: &ExecutorStore,
+    operation: ExecutorOperationId,
+    use_id: wallet_ops::vault::SwapUseId,
+    delivery: wallet_ops::vault::SwapDelivery,
+    placed: PlacedOrder,
+    edit: impl FnOnce(&mut wallet_ops::vault::SwapApprovedBounds),
+) -> (
+    broadcaster_core::contracts::cow::OrderUid,
+    wallet_ops::vault::ExecutorNonceObservation,
+) {
     use alloy::primitives::{B256, Bytes};
     use broadcaster_core::contracts::cow::OrderUid;
     use wallet_ops::vault::{
         AcrossOrderTerms, BridgeOrderTerms, BridgeProvider, ExecutorInputIdentity,
-        ExecutorNonceObservation, ExecutorPayloadContext, ExecutorPayloadPurpose,
-        IssuedExecutorPayload, NearIntentsOrderTerms, SwapAttempt, SwapDelivery, SwapProof,
-        SwapRecipient, SwapTerms,
+        ExecutorPayloadContext, ExecutorPayloadPurpose, IssuedExecutorPayload,
+        NearIntentsOrderTerms, SwapAttempt, SwapDelivery, SwapProof, SwapRecipient, SwapTerms,
     };
-    let observed =
-        ExecutorNonceObservation::new(BlockNumHash::new(30, B256::repeat_byte(30)), U256::ONE);
-    let setup = if placed.speeds_up.is_some() {
-        executors
-            .records()
-            .unwrap()
-            .into_iter()
-            .find(|record| record.operation() == operation)
-            .unwrap()
-    } else {
-        let setup = pending_setup(executors, operation);
-        executors.record_account_read(operation, observed).unwrap();
-        setup
-    };
+    let observed = placed_observation();
+    let setup = executors
+        .records()
+        .unwrap()
+        .into_iter()
+        .find(|record| record.operation() == operation)
+        .unwrap();
     let setup_hash = setup.issued()[0].hash();
     let input: ExecutorInputIdentity = serde_json::from_value(serde_json::json!({
         "tree": 4, "position": 16198, "commitment": "0x2"
@@ -271,7 +325,7 @@ pub(super) fn placed_order(
         .record_swap_attempt(
             operation,
             SwapAttempt {
-                use_id: wallet_ops::vault::SwapUseId::first(operation),
+                use_id,
                 terms: SwapTerms::new(
                     Address::repeat_byte(1),
                     Address::repeat_byte(2),

@@ -126,6 +126,7 @@ async fn swap_fork_external_settlement_pays_the_receiver_and_completes_on_the_tr
     let fork = ForkChain::start().await;
     let mut wallet = Wallet::open(&fork);
     let receiver = Address::repeat_byte(0x77);
+    let mut ended = None;
     // An ERC-20 buy, then a native buy that the settlement pays from its ETH balance.
     for buy in [USDC, Address::ZERO] {
         wallet.pair = (buy, SwapDelivery::External { receiver });
@@ -175,7 +176,55 @@ async fn swap_fork_external_settlement_pays_the_receiver_and_completes_on_the_tr
                 .and_then(|observation| observation.transaction_hash),
             Some(receipt.transaction_hash)
         );
+        ended = Some((swap.operation, swap.executor));
     }
+
+    // A new use that reuses the last swap's account buys native for the account itself.
+    let (operation, executor) = ended.unwrap();
+    let to_itself = SwapDelivery::External { receiver: executor };
+    let swap_use = SwapUseId::random().unwrap();
+    let authorization = password();
+    prepare_swap_pair(
+        &wallet.owner,
+        None,
+        SwapPairPreparation {
+            use_id: swap_use,
+            source: SwapAccountChoice::Existing(operation),
+            destination: None,
+            approval: setup_approval(wallet.weth(), Address::ZERO, to_itself.clone()),
+            candidate: None,
+            destination_candidate: None,
+            authorization: &authorization,
+            destination_authorization: None,
+            client: crate::OperationHttpClient::direct_for_tests(),
+        },
+    )
+    .await
+    .unwrap();
+    let confirmed = fork.block_number().await - wallet.chain.finality_depth;
+    let delegated = wallet
+        .owner
+        .reuse_swap_account(
+            operation,
+            confirmed,
+            SwapAccountRole::Source,
+            SwapAccountUse::Claimed(swap_use),
+            crate::OperationHttpClient::direct_for_tests(),
+        )
+        .await
+        .unwrap()
+        .delegated()
+        .expect("the reused account is confirmed as delegated");
+    wallet.pair = (Address::ZERO, to_itself);
+    wallet.swap_use = Some(swap_use);
+    let swap = wallet.swap_from(&fork, delegated).await;
+    assert_eq!(swap.order.receiver, executor);
+    let before = fork.native_balance(executor).await;
+    let receipt = fork
+        .settle(&swap.order, swap.signature.clone(), &swap.hooks.pre, &[])
+        .await;
+    assert!(receipt.status(), "the solver pays the account itself");
+    assert!(fork.native_balance(executor).await >= before + swap.order.buyAmount);
     wallet.finish().await;
 }
 

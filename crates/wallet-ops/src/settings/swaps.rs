@@ -566,16 +566,17 @@ impl SwapProfile {
 
     /// Check an External delivery receiver against the swap's own addresses: its `executor`,
     /// the chain's Railgun proxy `railgun`, and this profile's `CoW` contracts. Any other address,
-    /// including another of the wallet's accounts, is accepted.
+    /// including another of the wallet's accounts, is accepted. `executor` is `None` when the
+    /// swap's source use reuses an existing account, which may receive its own swap.
     pub fn check_receiver(
         &self,
         railgun: Address,
-        executor: Address,
+        executor: Option<Address>,
         receiver: Address,
     ) -> Result<(), SwapReceiverRejection> {
         let rejection = if receiver == Address::ZERO {
             SwapReceiverRejection::ZeroAddress
-        } else if receiver == executor {
+        } else if Some(receiver) == executor {
             SwapReceiverRejection::Executor
         } else if receiver == railgun {
             SwapReceiverRejection::Railgun

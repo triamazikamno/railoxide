@@ -96,6 +96,8 @@ impl PrivateSwapsView {
             form.back_to_detail = Some(operation);
             form.reuse_use = prepared_use;
         }
+        // The saved use decides whether the account may receive its own swap.
+        self.refresh_form_delivery(cx);
     }
 
     /// Open the swap form on a speed-up of `operation`'s open order: a second order with a
@@ -815,6 +817,7 @@ impl PrivateSwapsView {
             error: None,
             back_to_detail: None,
             speed_up: None,
+            refund_gas_target: None,
             details_open: false,
             settings_open: false,
             gas_help_open: false,

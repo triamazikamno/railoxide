@@ -1,9 +1,95 @@
 use super::*;
 use alloy::rpc::types::Log;
 use eyre::eyre;
+use railgun_wallet::tx::{GasEstimateMode, RailgunGasModel};
 
 use crate::block_observer::resolve_source_transaction_by_block;
 use crate::desktop::executors::Transfer;
+
+/// Whether an origin's native balance covers a refund's gas, read at one point in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockedShieldRefundGasReadiness {
+    /// The origin's native balance, in wei.
+    pub balance: U256,
+    /// The refund's gas limit at the quote's max fee per gas, in wei.
+    pub estimate: U256,
+    pub quote: SelfBroadcastGasFeeQuote,
+}
+
+impl BlockedShieldRefundGasReadiness {
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.balance >= self.estimate
+    }
+
+    /// What to add so the balance reaches ⌈1.5 × estimate⌉, a margin for fee movement before
+    /// the refund. Zero once the balance covers it.
+    #[must_use]
+    pub fn funding_target(&self) -> U256 {
+        let target = self
+            .estimate
+            .saturating_mul(U256::from(3))
+            .saturating_add(U256::ONE)
+            / U256::from(2);
+        target.saturating_sub(self.balance)
+    }
+}
+
+/// Gas limit of a refund: one `transact` with one input and one unshield, without change,
+/// `RelayAdapt` or unwrap, as an upper bound plus the chain's buffer and, on Arbitrum One, the
+/// data gas allowance. The submission preflight's estimate stays authoritative.
+pub(crate) const fn blocked_shield_refund_gas_limit(chain_id: u64, gas_limit_buffer: u64) -> u64 {
+    let execution_gas = approximate_public_broadcaster_gas(
+        RailgunGasModel::for_chain(chain_id),
+        GasEstimateMode::UpperBound,
+        ApproximateTransactionShape {
+            transaction_count: 1,
+            input_count: 1,
+            private_output_count: 0,
+            public_output_count: 1,
+            max_receiver_amount: U256::ZERO,
+            relay_call_count: 0,
+            uses_relay_adapt: false,
+            unwrap_count: 0,
+            executor: false,
+        },
+    );
+    execution_gas
+        .saturating_add(gas_limit_buffer)
+        .saturating_add(arbitrum_data_gas_allowance(chain_id, execution_gas))
+}
+
+/// Reads `origin`'s native balance and a fee quote, both on `client`'s route, and prices a
+/// refund's gas against them. The chain is verified before the address is sent, and the
+/// balance read comes before the quote. Nothing here feeds Stealth accounts observations.
+///
+/// # Errors
+///
+/// Returns an error when the chain has no Sensitive endpoint, or the balance read or the fee
+/// quote fails.
+pub async fn check_blocked_shield_refund_gas(
+    http: &HttpContext,
+    effective_chain: &settings::EffectiveChainConfig,
+    origin: Address,
+    client: &OperationHttpClient,
+) -> Result<BlockedShieldRefundGasReadiness> {
+    let chain = effective_desktop_chain_config(effective_chain.chain_id, effective_chain)?;
+    let (balance, _) = check_native_balance_on(http, effective_chain, origin, client).await?;
+    let route = chain
+        .rpc_route
+        .for_class(RpcTrafficClass::Sensitive)?
+        .isolated(client.clone());
+    let quote = self_broadcast_gas_fee_quote_from_route(http, &route)
+        .await
+        .wrap_err("fetch refund gas price")?;
+    let gas_limit =
+        blocked_shield_refund_gas_limit(effective_chain.chain_id, chain.gas.gas_limit_buffer);
+    Ok(BlockedShieldRefundGasReadiness {
+        balance,
+        estimate: U256::from(gas_limit) * U256::from(quote.suggested_max_fee_per_gas),
+        quote,
+    })
+}
 
 pub(super) struct PreparedBlockedShieldRescuePlan {
     pub(super) plan: UnshieldPlan,

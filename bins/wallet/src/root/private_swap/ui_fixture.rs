@@ -68,15 +68,37 @@
 //!   Account #8 holds one executed operation, and account #9 a settled native shield to a
 //!   0zk address, which is hidden until Show hidden. The wallet holds none, so Check
 //!   balances and the other actions fail.
-//! - `refund:<case>` opens the refund dialog of a synthesized blocked Shield in place of
-//!   Stealth accounts, the first time they are opened. Later openings show Stealth accounts,
-//!   so the dialog's own actions lead there. `checking` holds the dialog on its origin
-//!   check. `available` is a refund that goes back to a Public account labelled Savings, and
-//!   its Refund… only closes the dialog. The other cases can't be refunded: the origin of
-//!   `unknown` is an account the wallet doesn't hold, that of `stealth` is account #7 of the
-//!   `accounts` mode, whose accounts Stealth accounts then shows, and that of `inactive`
-//!   is an inactive Public account labelled Savings. `unresolved` is a Shield transaction
-//!   that couldn't be read, which has no origin.
+//! - `refund:<case>` opens the refund dialog of a synthesized blocked Shield of 1,250.00 USDC
+//!   in place of Stealth accounts, the first time they are opened. Later openings show
+//!   Stealth accounts, so the dialog's own actions lead there. `checking` holds the dialog on
+//!   its origin check. `available` goes back to an active Public account labelled Savings
+//!   whose gas isn't checked. The origin of `unknown` is an account the wallet doesn't hold,
+//!   with its three ways to add it. That of `stealth` is account #7 of the `accounts` mode,
+//!   outside Public with its gas unchecked, and every case below with a stealth origin uses
+//!   that account too, so Stealth accounts then shows the `accounts` mode's accounts. That
+//!   of `inactive` is an inactive Public account labelled Savings, with Open Public.
+//!   `unresolved` is a Shield transaction that couldn't be read, which has no origin.
+//!   The cases with a checked Gas step show a check at 09:58 today that needs about 0.0006
+//!   ETH. `unshield`, `swap` and `external` are the stealth origin outside Public with no
+//!   ETH, short of a 0.0009 target: `unshield` offers Unshield 0.0009 ETH…, `swap` offers
+//!   Swap for 0.0009 ETH… that reuses the account, and `external` offers only Refresh.
+//!   `swap-new` is Savings with 0.0001 ETH, offering a swap with a new stealth account for
+//!   0.0008, and `public-unshield` is Savings with 0.0001 offering Unshield 0.0008 ETH….
+//!   `add-to-public` is the stealth origin with 0.0009 ETH and Add to Public…, and
+//!   `swap-unsettled` that origin with 0.0016 ETH while Add to Public… waits for the swap on
+//!   the account. `ready` is the stealth origin in Public with 0.0009 ETH, so every step is
+//!   done and Refund… is enabled. `submitting`, `confirmed`, `reverted` and `unobserved` show
+//!   the steps of `ready` as they were when a refund to account #7 went in, with only Close:
+//!   the Refund step waits for confirmation of a stand-in transaction hash, or is closed on a
+//!   successful receipt, on a reverted receipt, or without observed inclusion.
+//!   Refresh and Refund… do nothing, and neither does Add to Public…, so nothing is read or
+//!   authorized for the synthesized Shield. The fund button opens the funding form through
+//!   the wallet's own prefill: the Unshield form of the `unshield` mode's stand-in 1.0 WETH,
+//!   or the swap form, which on a wallet without private funds sells a stand-in 8,400 of
+//!   the network's USDC. The swap form of `swap` reuses account #7, whose synthesized record
+//!   stands in where the wallet's store doesn't hold it. The network's private session must
+//!   be started for either form. Closing a form doesn't bring the dialog back. Approving
+//!   either form stops at the review, so a funded wallet spends nothing.
 //! - `utxos` shows nine synthesized rows in the UTXO table of the UTXOs tab in place of the
 //!   wallet's own, on any network and whatever its sync state. Each shows another form of a
 //!   cell: an output received at 3 of its 12 finality blocks, a pending spend at 7 of 12, a
@@ -237,6 +259,11 @@
 //!   unconfirmed. Retry setup… opens the retry dialog of the swap's own account, which on a
 //!   wallet without private funds has no broadcaster to pay, as in the other `setup:` states.
 //!   The detail's other actions do nothing.
+//! - `self-delivered` opens the swap dialog, in place of a Public account's form, on the detail
+//!   of a synthesized swap of 0.05 WETH for USDC on Ethereum delivered to a Public address that
+//!   is its own stealth account #4, as a reused account may receive its own swap. Its one
+//!   order's verified trade paid the account 101.31 USDC, so the delivery step names the
+//!   account and says the proceeds are held there. The detail's actions do nothing.
 //! - `reported:<state>` opens the swap dialog, in place of a Public account's form, on the
 //!   detail of a synthesized swap of 0.05 WETH for USDC on Ethereum whose one order is open on
 //!   its record while the orderbook reports it filled for 101.31 USDC. Nothing of the fill is
@@ -616,6 +643,7 @@ mod grammar;
 mod non_evm_records;
 mod queries;
 mod setup_records;
+mod single_order_records;
 mod swap_records;
 
 pub(in crate::root) use account_records::*;
@@ -624,6 +652,8 @@ use grammar::*;
 pub(super) use non_evm_records::*;
 pub(in crate::root) use queries::*;
 pub(super) use setup_records::*;
+#[allow(clippy::wildcard_imports)]
+use single_order_records::*;
 #[allow(clippy::wildcard_imports)]
 use swap_records::*;
 
@@ -634,12 +664,13 @@ pub(in crate::root) use amount_hints::{
 };
 #[cfg(feature = "hardware")]
 pub(in crate::root) use wallet_stand_ins::hardware_unlock_warning;
-pub(super) use wallet_stand_ins::max_asset;
 pub(in crate::root) use wallet_stand_ins::{
     fill_logs, hardware_derive, holds_delivery, holds_send_review, locked_sell_value, send_asset,
-    setup_swap_token, shows_utxos, sponsored_signer_accounts, sponsored_signers, tor_rotation,
-    tron, unshield_asset, update_check, utxo_finality_context, utxo_rows, walletconnect_request,
+    setup_swap_token, shows_utxos, sponsored_signer_accounts, sponsored_signers, stops_unshield,
+    tor_rotation, tron, unshield_asset, update_check, utxo_finality_context, utxo_rows,
+    walletconnect_request,
 };
+pub(super) use wallet_stand_ins::{max_asset, refund_sell_asset};
 
 /// Keeps the tracing target of the moved methods at this module's path.
 const LOG_TARGET: &str = module_path!();
@@ -681,6 +712,7 @@ enum Mode {
     SpeedUp(SpeedUp),
     Setup(Setup),
     SetupUnderOrder(SetupUnderOrder),
+    SelfDelivered,
     Reported(Reported),
     Cancelled(Cancelled),
     BroadcasterProgress(BroadcasterProgress),
@@ -935,7 +967,8 @@ enum Fee {
 }
 
 /// What the refund dialog of a `refund:` mode shows: the origin check, an available refund,
-/// or why the blocked Shield can't be refunded.
+/// why the blocked Shield can't be refunded, a step of the guided refund, or a submitted
+/// refund.
 #[derive(Clone, Copy, Debug)]
 enum Refund {
     Checking,
@@ -944,6 +977,29 @@ enum Refund {
     Stealth,
     Inactive,
     Unresolved,
+    /// A stealth origin outside Public, short of gas, which private WETH can fund.
+    Unshield,
+    /// A stealth origin outside Public, short of gas, which a swap reusing it can fund.
+    Swap,
+    /// A Public origin short of gas, which a swap with a new stealth account can fund.
+    SwapNew,
+    /// A stealth origin outside Public, short of gas, with nothing private to fund it.
+    External,
+    /// A stealth origin outside Public with gas, ready for Add to Public.
+    AddToPublic,
+    /// A stealth origin outside Public with gas, whose Add to Public waits for its swap.
+    SwapUnsettled,
+    /// A stealth origin in Public with gas: every step is done.
+    Ready,
+    /// A Public origin short of gas, which private WETH can fund.
+    PublicUnshield,
+    /// A refund from the `ready` state that waits for confirmation.
+    Submitting,
+    /// The closing state after a refund from the `ready` state: a successful receipt, a
+    /// reverted one, or no observed inclusion.
+    Confirmed,
+    Reverted,
+    Unobserved,
 }
 
 /// Where a reviewed swap is held.

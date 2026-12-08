@@ -20,6 +20,15 @@ impl WalletRoot {
         self.blocked_shield_refunds_in_flight.clear();
         self.blocked_shield_rescue_lookup_generation =
             self.blocked_shield_rescue_lookup_generation.wrapping_add(1);
+        self.blocked_shield_refund_gas.clear();
+        self.blocked_shield_refund_funding_options.clear();
+        self.blocked_shield_refund_gas_generation =
+            self.blocked_shield_refund_gas_generation.wrapping_add(1);
+        self.blocked_shield_refund_return = None;
+        self.blocked_shield_refund_origin_retry = None;
+        self.blocked_shield_refund_origin_restored.clear();
+        self.blocked_shield_refund_registration = None;
+        self.blocked_shield_refund_closings.clear();
         self.pending_ppoi_validation_toast = None;
         self.pool.forget_wallet_data();
         // The next wallet opens on the same tab, unless its chain can't show it.

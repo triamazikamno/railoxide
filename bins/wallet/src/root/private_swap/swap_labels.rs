@@ -73,7 +73,7 @@ impl PrivateSwapsView {
             let bridge = self.bridge_labels(record, &pending.delivery, pending.buy, None, None, cx);
             return SwapLabels {
                 pair: bridge_pair_label(&labels, bridge.as_ref()),
-                receiver: self.receiver_name(&pending.delivery, cx),
+                receiver: self.receiver_name(record, &pending.delivery, cx),
                 minimum: Some(self.token_amount(pending.buy, pending.private_minimum, cx)),
                 bridge,
                 ..labels
@@ -89,6 +89,7 @@ impl PrivateSwapsView {
                 fill_hint: None,
                 received: None,
                 receiver: None,
+                held_in_account: false,
                 minimum: None,
                 uncovered_gas: None,
                 order: None,
@@ -120,7 +121,7 @@ impl PrivateSwapsView {
         let bridge = self.bridge_labels(record, &delivery, buy, None, approved, cx);
         SwapLabels {
             pair: bridge_pair_label(&labels, bridge.as_ref()),
-            receiver: self.receiver_name(&delivery, cx),
+            receiver: self.receiver_name(record, &delivery, cx),
             minimum: model::swap_private_minimum(record)
                 .map(|minimum| self.token_amount(buy, minimum, cx)),
             bridge,
@@ -260,7 +261,8 @@ impl PrivateSwapsView {
             lapsed: valid_to.is_some_and(|valid_to| valid_to < now_unix()),
             fill_hint,
             received,
-            receiver: order.and_then(|order| self.receiver_name(&order.delivery(), cx)),
+            receiver: order.and_then(|order| self.receiver_name(record, &order.delivery(), cx)),
+            held_in_account: order.is_some_and(|order| held_in_account(record, &order.delivery())),
             minimum: order.map(|order| self.token_amount(buy, order.bounds().private_minimum, cx)),
             uncovered_gas: order
                 .and_then(|order| {
@@ -585,15 +587,29 @@ impl PrivateSwapsView {
         ]
     }
 
-    /// How swaps name a Public address receiver: the wallet's label for it, or its short
-    /// address. `None` for a swap back to the private balance.
-    pub(super) fn receiver_name(&self, delivery: &SwapDelivery, cx: &gpui::App) -> Option<String> {
+    /// How swaps name a Public address receiver: the swap's own stealth account, which a
+    /// reused account may be, the wallet's label for it, or its short address. `None` for a
+    /// swap back to the private balance.
+    pub(super) fn receiver_name(
+        &self,
+        record: &ExecutorRecord,
+        delivery: &SwapDelivery,
+        cx: &gpui::App,
+    ) -> Option<String> {
         let &SwapDelivery::External { receiver } = delivery else {
             return None;
         };
+        if record.address() == Some(receiver) {
+            return Some(format!("stealth account #{}", record.index()));
+        }
         Some(
             self.receiver_label(receiver, cx)
                 .map_or_else(|| short_receiver(receiver), |(label, _)| label),
         )
     }
+}
+
+/// Whether `delivery` pays the swap's own reused account, which then holds the proceeds.
+pub(super) fn held_in_account(record: &ExecutorRecord, delivery: &SwapDelivery) -> bool {
+    matches!(delivery, SwapDelivery::External { receiver } if record.address() == Some(*receiver))
 }

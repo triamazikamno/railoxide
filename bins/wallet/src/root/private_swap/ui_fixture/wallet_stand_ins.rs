@@ -3,7 +3,7 @@ use super::*;
 
 /// 1.0 of `chain_id`'s wrapped native token `wrapped_native`, which stands in for a private
 /// asset the wallet doesn't hold.
-fn stand_in_asset(chain_id: u64, wrapped_native: Address) -> crate::root::UnshieldAsset {
+pub(super) fn stand_in_asset(chain_id: u64, wrapped_native: Address) -> crate::root::UnshieldAsset {
     let amount = U256::from(10).pow(U256::from(18));
     crate::root::UnshieldAsset {
         chain_id,
@@ -40,6 +40,28 @@ pub(in crate::root::private_swap) fn max_asset(
         max_batched,
         icon_path: token_icon_asset_path(chain_id, &wrapped_native).map(WalletIconSource::embedded),
         ..stand_in_asset(chain_id, wrapped_native)
+    })
+}
+
+/// The stand-in Sell asset of a `refund:swap` or `refund:swap-new` mode's funding swap: 8,400
+/// of `chain_id`'s USDC. `None` in every other mode and on a network that lists no USDC.
+pub(in crate::root::private_swap) fn refund_sell_asset(
+    chain_id: u64,
+) -> Option<crate::root::UnshieldAsset> {
+    if !matches!(mode(), Some(Mode::Refund(Refund::Swap | Refund::SwapNew))) {
+        return None;
+    }
+    let usdc = known_tokens_for_chain(chain_id).find(|token| token.symbol == "USDC")?;
+    let total = U256::from(8_400_u64) * U256::from(10).pow(U256::from(usdc.decimals));
+    Some(crate::root::UnshieldAsset {
+        chain_id,
+        token: usdc.token,
+        label: usdc.symbol.to_owned(),
+        decimals: Some(usdc.decimals),
+        total,
+        poi_verified_total: total,
+        max_batched: total,
+        icon_path: token_icon_asset_path(chain_id, &usdc.token).map(WalletIconSource::embedded),
     })
 }
 
@@ -161,6 +183,13 @@ pub(in crate::root) fn sponsored_signer_accounts(
 /// account preparation, proof generation or submission.
 pub(in crate::root) fn holds_delivery() -> bool {
     matches!(mode(), Some(Mode::Delivery(_) | Mode::Hints(_)))
+}
+
+/// Whether an approved Unshield stops before executor account preparation, proof generation
+/// or submission: a held form, or a `refund:` mode's funding form, which stays live to show
+/// its estimates and would otherwise spend a funded wallet's notes.
+pub(in crate::root) fn stops_unshield() -> bool {
+    holds_delivery() || matches!(mode(), Some(Mode::Refund(_)))
 }
 
 /// The token the Private tab's Swap offers in a `setup:`, `retry-review`, `native-buy` or `max:`

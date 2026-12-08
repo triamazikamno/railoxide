@@ -66,6 +66,7 @@ impl PrivateSwapsView {
                     .flatten(),
             )
             .child(self.render_account_row(form, mode, terms_editable, cx))
+            .children(self.render_refund_gas_target(form, review, cx))
             .children(review.map(|review| {
                 self.render_details(
                     form,

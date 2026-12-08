@@ -83,6 +83,8 @@ mod quotes;
 mod receivers;
 #[path = "ui_tests/refunds_and_deliveries.rs"]
 mod refunds_and_deliveries;
+#[path = "ui_tests/registration_waits.rs"]
+mod registration_waits;
 #[path = "ui_tests/setup_inclusion.rs"]
 mod setup_inclusion;
 #[path = "ui_tests/setup_retries.rs"]

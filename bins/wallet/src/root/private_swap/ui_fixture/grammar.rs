@@ -27,6 +27,7 @@ fn parse_keyword(value: &str) -> Option<Mode> {
         "retry-review" => Mode::RetryReview,
         "quote-error" => Mode::QuoteError,
         "native-buy" => Mode::NativeBuy,
+        "self-delivered" => Mode::SelfDelivered,
         "speed-up-review" => Mode::SpeedUp(SpeedUp::Review),
         _ => return None,
     })
@@ -280,6 +281,18 @@ fn refund_case(case: &str) -> Option<Refund> {
         "stealth" => Refund::Stealth,
         "inactive" => Refund::Inactive,
         "unresolved" => Refund::Unresolved,
+        "unshield" => Refund::Unshield,
+        "swap" => Refund::Swap,
+        "swap-new" => Refund::SwapNew,
+        "external" => Refund::External,
+        "add-to-public" => Refund::AddToPublic,
+        "swap-unsettled" => Refund::SwapUnsettled,
+        "ready" => Refund::Ready,
+        "public-unshield" => Refund::PublicUnshield,
+        "submitting" => Refund::Submitting,
+        "confirmed" => Refund::Confirmed,
+        "reverted" => Refund::Reverted,
+        "unobserved" => Refund::Unobserved,
         _ => return None,
     })
 }

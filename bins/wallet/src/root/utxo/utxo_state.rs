@@ -216,12 +216,6 @@ impl WalletRoot {
     }
 
     fn prune_blocked_shield_rescue_rows(&mut self, snapshot: &ListUtxosOutput) {
-        let current_ids: BTreeSet<_> = snapshot
-            .utxos
-            .iter()
-            .filter(|row| row.blocked_shield_rescue.is_some())
-            .filter_map(blocked_shield_rescue_utxo_id_from_output)
-            .collect();
         let active_ids: BTreeSet<_> = snapshot
             .utxos
             .iter()
@@ -229,8 +223,20 @@ impl WalletRoot {
             .collect();
         self.blocked_shield_rescue_rows
             .retain(|utxo_id, _| active_ids.contains(utxo_id));
-        self.blocked_shield_refunds_in_flight
-            .retain(|utxo_id| current_ids.contains(utxo_id));
+        let keeps_refund_state = |utxo_id: &BlockedShieldRescueUtxoId| {
+            // The debug UI fixture's synthesized Shield is never in the snapshot.
+            #[cfg(debug_assertions)]
+            if crate::root::private_swap::ui_fixture_refund_dialog_state(*utxo_id).is_some() {
+                return true;
+            }
+            active_ids.contains(utxo_id)
+        };
+        self.blocked_shield_refund_gas
+            .retain(|utxo_id, _| keeps_refund_state(utxo_id));
+        self.blocked_shield_refund_funding_options
+            .retain(|utxo_id, _| keeps_refund_state(utxo_id));
+        self.blocked_shield_refund_origin_restored
+            .retain(keeps_refund_state);
     }
 
     pub(in crate::root) fn invalidate_blocked_shield_rescue_rows(
@@ -254,7 +260,7 @@ impl WalletRoot {
 
     /// The display row of the active blocked Shield `utxo_id`, with its row state and an
     /// in-flight refund applied, as the table shows it.
-    pub(super) fn active_blocked_shield_rescue_display_row(
+    pub(in crate::root) fn active_blocked_shield_rescue_display_row(
         &self,
         utxo_id: BlockedShieldRescueUtxoId,
     ) -> Option<UtxoDisplayRow> {

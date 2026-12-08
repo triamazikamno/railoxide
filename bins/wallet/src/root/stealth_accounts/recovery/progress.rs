@@ -415,6 +415,9 @@ impl StealthAccountsView {
         self.finish_recovery_progress();
         self.invalidate_recovery();
         self.job_revision = self.job_revision.wrapping_add(1);
+        let _ = self.root.update(cx, |root, cx| {
+            root.stop_blocked_shield_refund_registration(cx);
+        });
         let message = "Local work stopped. Saved accounts and signed transactions remain. Incomplete checks are unknown.";
         self.coverage = Some(message.into());
         if let Some(progress) = &mut self.recovery.dialog {

@@ -176,7 +176,11 @@ use ui_helpers::{
     dialog_content_max_height, dialog_max_height, labeled_field, rgb_with_alpha,
     secondary_dialog_content_width, token_label_row,
 };
-use utxo::{BlockedShieldRescueRowState, UtxoDelegate, should_focus_utxo_table};
+use utxo::{
+    BlockedShieldRefundClosing, BlockedShieldRefundFundingState, BlockedShieldRefundGasState,
+    BlockedShieldRefundRegistration, BlockedShieldRescueRowState, UtxoDelegate,
+    should_focus_utxo_table,
+};
 use vault::{
     PassphraseOpenUi, PendingSoftwareProfileOpen, VaultState, WalletOption, WalletSetupMode,
     vault_error_kind,
@@ -533,6 +537,31 @@ pub(crate) struct WalletRoot {
     blocked_shield_rescue_lookup_generation: u64,
     blocked_shield_rescue_rows: BTreeMap<BlockedShieldRescueUtxoId, BlockedShieldRescueRowState>,
     blocked_shield_refunds_in_flight: BTreeSet<BlockedShieldRescueUtxoId>,
+    /// The refund gas readiness of each blocked Shield's origin that a refund dialog checked.
+    /// It outlives the rows' invalidation, since a Shield's origin doesn't change.
+    blocked_shield_refund_gas: BTreeMap<BlockedShieldRescueUtxoId, BlockedShieldRefundGasState>,
+    /// Bumped by every started refund gas check, so a stale result is dropped.
+    blocked_shield_refund_gas_generation: u64,
+    /// The private funding each blocked Shield's Gas step offers, kept beside its gas check
+    /// so the refund dialog reads no executor records while it draws.
+    blocked_shield_refund_funding_options:
+        BTreeMap<BlockedShieldRescueUtxoId, BlockedShieldRefundFundingState>,
+    /// The blocked Shield whose refund flow is open. Its dialog reopens when the dialog stack
+    /// empties, so the funding dialogs it opens return to it.
+    blocked_shield_refund_return: Option<BlockedShieldRescueUtxoId>,
+    /// The open refund whose origin lookup was running when Stealth accounts changed. If that
+    /// lookup finds no account, the origin is looked up once more.
+    blocked_shield_refund_origin_retry: Option<BlockedShieldRescueUtxoId>,
+    /// The blocked Shields whose origin was looked up again because Stealth accounts gained a
+    /// record at it, which happens once per Shield and session.
+    blocked_shield_refund_origin_restored: BTreeSet<BlockedShieldRescueUtxoId>,
+    /// Add to Public started from the refund dialog of a blocked Shield, while it runs or
+    /// after it failed.
+    blocked_shield_refund_registration:
+        Option<(BlockedShieldRescueUtxoId, BlockedShieldRefundRegistration)>,
+    /// Each submitted refund's progress, with the refund dialog's steps as they were drawn
+    /// when it went in flight.
+    blocked_shield_refund_closings: BTreeMap<BlockedShieldRescueUtxoId, BlockedShieldRefundClosing>,
     /// Notes stealth-account operations lock on the selected chain, as of the last UTXO
     /// table sync. Rendering reads this instead of decrypting executor records.
     executor_locked_note_count: usize,
@@ -870,6 +899,14 @@ impl WalletRoot {
             blocked_shield_rescue_lookup_generation: 0,
             blocked_shield_rescue_rows: BTreeMap::new(),
             blocked_shield_refunds_in_flight: BTreeSet::new(),
+            blocked_shield_refund_gas: BTreeMap::new(),
+            blocked_shield_refund_gas_generation: 0,
+            blocked_shield_refund_funding_options: BTreeMap::new(),
+            blocked_shield_refund_return: None,
+            blocked_shield_refund_origin_retry: None,
+            blocked_shield_refund_origin_restored: BTreeSet::new(),
+            blocked_shield_refund_registration: None,
+            blocked_shield_refund_closings: BTreeMap::new(),
             executor_locked_note_count: 0,
             locked_note_amounts: None,
             utxo_table,

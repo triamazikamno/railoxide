@@ -375,18 +375,28 @@ fn external_steps(steps: Vec<SwapStep>, receiver: &str, labels: &SwapLabels) -> 
             if step.status == Done {
                 step.transaction = labels.settlement_transaction;
             }
-            step.detail = match (&labels.received, &labels.minimum) {
-                (Some(received), _) if step.status == Done => {
-                    format!("{} → {received} · Finalized", labels.sell)
-                }
-                (_, Some(minimum)) if step.status != Done && step.detail.is_empty() => {
-                    format!("At least {minimum}")
-                }
-                _ => step.detail,
-            };
+            step.detail = delivered_detail(step.status, step.detail, labels);
             step
         })
         .collect()
+}
+
+/// The detail of a Public address swap's delivered step: what it traded once done, or the least
+/// the receiver gets while the order can fill.
+fn delivered_detail(status: PublicActionStepStatus, detail: String, labels: &SwapLabels) -> String {
+    use PublicActionStepStatus::Done;
+    match (&labels.received, &labels.minimum) {
+        (Some(received), _) if status == Done && labels.held_in_account => {
+            format!("{} → {received} · held in this account", labels.sell)
+        }
+        (Some(received), _) if status == Done => {
+            format!("{} → {received} · Finalized", labels.sell)
+        }
+        (_, Some(minimum)) if status != Done && detail.is_empty() => {
+            format!("At least {minimum}")
+        }
+        _ => detail,
+    }
 }
 
 /// A private Bridge swap's account step with one sub-step per network, each naming its stealth

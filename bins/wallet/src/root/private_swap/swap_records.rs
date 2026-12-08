@@ -401,5 +401,7 @@ impl PrivateSwapsView {
         self.records
             .iter()
             .find(|record| record.operation() == operation)
+            // Debug UI fixture: the account a `refund:swap` form reuses isn't in the store.
+            .or_else(|| ui_fixture::refund_swap_record(operation))
     }
 }

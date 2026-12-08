@@ -62,6 +62,7 @@ pub(in crate::root::private_swap) fn holds_swaps() -> bool {
                 | Mode::SpeedUp(_)
                 | Mode::Setup(_)
                 | Mode::SetupUnderOrder(_)
+                | Mode::SelfDelivered
                 | Mode::Reported(_)
                 | Mode::Cancelled(_)
                 | Mode::NonEvm(..)
@@ -87,12 +88,17 @@ pub(in crate::root::private_swap) fn reported_head() -> Option<u64> {
 }
 
 /// What approving the review of a `retry-review`, speed-up, `setup:fee-token` or
-/// `setup:retired` mode ends in, in place of placing its order or sending its setup. `None` in
-/// every other mode.
+/// `setup:retired` mode, or of a `refund:` mode's funding swap, ends in, in place of placing
+/// its order or sending its setup. `None` in every other mode.
 pub(in crate::root::private_swap) fn review_refusal() -> Option<&'static str> {
     matches!(
         mode(),
-        Some(Mode::RetryReview | Mode::SpeedUp(_) | Mode::Setup(Setup::FeeToken | Setup::Retired))
+        Some(
+            Mode::RetryReview
+                | Mode::SpeedUp(_)
+                | Mode::Setup(Setup::FeeToken | Setup::Retired)
+                | Mode::Refund(_)
+        )
     )
     .then_some("Fixture: this mode stops at the review. Nothing was sent.")
 }

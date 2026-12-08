@@ -108,6 +108,30 @@ impl PrivateSwapsView {
         })
     }
 
+    /// Where the outcome card says the bought token is in `state`, under its received amount.
+    pub(in crate::root::private_swap) fn outcome_destination(
+        &self,
+        record: &ExecutorRecord,
+        delivery: &SwapDelivery,
+        state: SwapOrderState,
+        cx: &App,
+    ) -> String {
+        let Some(receiver) = self.receiver_name(record, delivery, cx) else {
+            return match state {
+                SwapOrderState::Done => "in your private balance",
+                SwapOrderState::NotDelivered => "in the stealth account",
+                _ => "arriving",
+            }
+            .to_owned();
+        };
+        // The trade paid the receiver in the same settlement.
+        if crate::root::private_swap::swap_labels::held_in_account(record, delivery) {
+            format!("delivered to {receiver} · held in this account")
+        } else {
+            format!("delivered to {receiver}")
+        }
+    }
+
     /// What a traded order sold and delivered, from its approved bounds and canonical
     /// observations: the amounts, the price, the result against the minimum and the fees, then
     /// the order's details, collapsed. Rows without recorded data are left out. A Bridge
@@ -143,18 +167,7 @@ impl PrivateSwapsView {
             .received_privately
             .map(|(private, _)| private)
             .or_else(|| outcome.trade.map(|trade| trade.buy_amount));
-        let destination = self.receiver_name(&order.delivery(), cx).map_or_else(
-            || {
-                match state {
-                    SwapOrderState::Done => "in your private balance",
-                    SwapOrderState::NotDelivered => "in the stealth account",
-                    _ => "arriving",
-                }
-                .to_owned()
-            },
-            // The trade paid the receiver in the same settlement.
-            |receiver| format!("delivered to {receiver}"),
-        );
+        let destination = self.outcome_destination(record, &order.delivery(), state, cx);
         let with_usd_prefix = |usd: Option<String>, note: &str| {
             usd.map_or_else(|| note.to_owned(), |usd| format!("{usd} {note}"))
         };

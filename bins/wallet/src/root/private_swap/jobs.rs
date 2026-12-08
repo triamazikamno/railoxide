@@ -9,6 +9,14 @@ impl PrivateSwapsView {
             .is_some_and(|job| job.operation == operation && job.kind == SwapJobKind::Setup)
     }
 
+    /// Whether this view's order job runs for the swap `operation`. It keeps running after
+    /// the swap dialog closes.
+    pub(in crate::root) fn runs_order_job(&self, operation: ExecutorOperationId) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.operation == operation && job.kind == SwapJobKind::Order)
+    }
+
     /// Whether `side`'s setup, sent by the running setup job of the swap `operation`, still
     /// waits for a broadcaster's answer after the re-sends that offer to send it again. Its job
     /// sends the swap's setups together and stops as one, so this holds only while no setup of

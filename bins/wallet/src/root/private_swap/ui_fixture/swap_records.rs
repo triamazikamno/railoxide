@@ -495,7 +495,7 @@ pub(super) fn staged_swap_record(
 }
 
 /// [`staged_swap_record`] as the JSON a stored record has.
-fn staged_swap_json(
+pub(super) fn staged_swap_json(
     orders: &[serde_json::Value],
     nonce: u8,
     signed: u64,
@@ -527,49 +527,4 @@ fn staged_swap_json(
             "orders": orders,
         },
     }))
-}
-
-/// The record of a `setup:` mode's swap of 0.05 WETH for USDC back to the private balance,
-/// whose one order was placed on its own setup while that setup was included: the setup at
-/// nonce 0, which the record's confirmed nonce read leaves unresolved, and the order's hooks at
-/// nonces 1 and 2. The order was signed five minutes ago, or with `expired` 25 minutes ago, past
-/// its 20-minute validity, and ended at its expiry with its pre-hook never run.
-pub(super) fn staged_setup_under_order(expired: bool) -> Option<ExecutorRecord> {
-    let signed = now_unix().saturating_sub(if expired { 1_500 } else { 300 });
-    let observations = if expired {
-        let observation = SwapObservation {
-            block: BlockNumHash::new(SWAP_ORIGIN_BLOCK + 1_600, keccak256("expired")),
-            transaction_hash: None,
-        };
-        SwapOrderObservations {
-            pre_hook_dead: Some(SwapPreHookDeath {
-                cause: SwapPreHookDeathCause::Expired,
-                observation,
-            }),
-            expired: Some(observation),
-            ..Default::default()
-        }
-    } else {
-        SwapOrderObservations::default()
-    };
-    let mut order = staged_order(
-        0,
-        signed,
-        RETRY,
-        0xa1,
-        &serde_json::to_value(observations).ok()?,
-    )?;
-    order["delivery"] = serde_json::to_value(SwapDelivery::Reshield).ok()?;
-    order["bridge"] = serde_json::Value::Null;
-    order["bounds"]["destination_minimum"] = serde_json::Value::Null;
-    let mut record = staged_swap_json(&[order], 0, signed)?;
-    // The account was last read at nonce 0, below the setup's inclusion.
-    record["nonce_observation"] = serde_json::to_value(ExecutorNonceObservation::new(
-        BlockNumHash::new(SWAP_ORIGIN_BLOCK + 1_500, keccak256("observed")),
-        U256::ZERO,
-    ))
-    .ok()?;
-    // The approval saved with the swap, which keeps the fee limit of a setup sent again.
-    record["swap_approval"] = serde_json::to_value(staged_setup_approval(None)?).ok()?;
-    serde_json::from_value(record).ok()
 }

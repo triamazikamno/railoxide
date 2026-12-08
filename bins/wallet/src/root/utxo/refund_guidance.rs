@@ -1,75 +1,8 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// The title, fix and action the refund dialog shows for the `blocker` of an unavailable
-/// refund. `stealth_accounts` says whether the selected chain has Stealth accounts to open, and
-/// `native` is the symbol of its native currency.
-pub(super) fn blocked_shield_refund_guidance(
-    blocker: Option<&BlockedShieldRescueBlocker>,
-    stealth_accounts: bool,
-    native: Option<&str>,
-) -> BlockedShieldRefundGuidance {
-    match blocker {
-        None => BlockedShieldRefundGuidance {
-            title: "Refund unavailable",
-            fix: None,
-            action: None,
-        },
-        Some(BlockedShieldRescueBlocker::OriginUnknown) if stealth_accounts => {
-            BlockedShieldRefundGuidance {
-                title: "Origin account missing",
-                fix: Some(
-                    "A blocked Shield is refunded to the account that made it, and that account \
-                     pays the gas. If it was one of your stealth accounts, restore it in Stealth \
-                     accounts. Otherwise add it to Public."
-                        .into(),
-                ),
-                action: Some((
-                    "Open Stealth accounts",
-                    BlockedShieldRefundAction::OpenStealthAccounts,
-                )),
-            }
-        }
-        Some(BlockedShieldRescueBlocker::OriginUnknown) => BlockedShieldRefundGuidance {
-            title: "Origin account missing",
-            fix: Some(
-                "A blocked Shield is refunded to the account that made it, and that account pays \
-                 the gas. Add it to Public, then refund."
-                    .into(),
-            ),
-            action: None,
-        },
-        Some(BlockedShieldRescueBlocker::OriginStealth { operation, .. }) => {
-            BlockedShieldRefundGuidance {
-                title: "Stealth account not in Public",
-                fix: Some(
-                    format!(
-                        "Add it to Public, send it {} for gas, then refund.",
-                        native.unwrap_or("native currency")
-                    )
-                    .into(),
-                ),
-                action: Some((
-                    "Show stealth account",
-                    BlockedShieldRefundAction::ShowStealthAccount(*operation),
-                )),
-            }
-        }
-        Some(BlockedShieldRescueBlocker::OriginInactive { .. }) => BlockedShieldRefundGuidance {
-            title: "Origin account inactive",
-            fix: Some("Activate it, then refund.".into()),
-            action: Some(("Open Public", BlockedShieldRefundAction::OpenPublic)),
-        },
-    }
-}
-
-/// The Close button of the refund dialog.
-pub(super) fn blocked_shield_refund_close_button() -> Button {
-    app_button("wallet-blocked-shield-refund-unavailable-close", "Close")
-        .on_click(|_, window, cx| window.close_dialog(cx))
-}
-
-/// The "Origin account" row of the refund dialog: the address beside its copy button.
+/// The "Origin account" row of the refund dialog: the address beside its copy button. The
+/// copy button is the Gas step's Copy address, for funding the origin from outside the wallet.
 pub(super) fn blocked_shield_refund_origin_row(address: String) -> gpui::Div {
     div()
         .flex()
@@ -95,71 +28,389 @@ pub(super) fn blocked_shield_refund_origin_row(address: String) -> gpui::Div {
         )
 }
 
-/// The footer of the refund dialog for an available refund: Close beside the button that
-/// goes on to the refund's authorization.
-pub(super) fn blocked_shield_refund_available_footer(
+/// The steps of the refund dialog of the blocked Shield `utxo_id` on the app's stepper:
+/// Origin with the ways to add an origin the wallet has no account for, Gas, In Public and
+/// Refund.
+pub(super) fn blocked_shield_refund_stepper(
     root: &Entity<WalletRoot>,
     utxo_id: BlockedShieldRescueUtxoId,
+    steps: &BlockedShieldRefundSteps,
+) -> gpui::Div {
+    const ORIGIN: &str = "wallet-blocked-shield-refund-step-origin";
+    const GAS: &str = "wallet-blocked-shield-refund-step-gas";
+    const IN_PUBLIC: &str = "wallet-blocked-shield-refund-step-in-public";
+    const REFUND: &str = "wallet-blocked-shield-refund-step-refund";
+    let options = steps
+        .origin_options
+        .iter()
+        .map(|option| blocked_shield_refund_origin_option(root, *option).into_any_element())
+        .collect::<Vec<_>>();
+    let mut rows = [
+        Some((ORIGIN, "Origin", &steps.origin, options)),
+        steps
+            .gas
+            .as_ref()
+            .map(|step| (GAS, "Gas", step, Vec::new())),
+        steps
+            .in_public
+            .as_ref()
+            .map(|step| (IN_PUBLIC, "In Public", step, Vec::new())),
+        Some((REFUND, "Refund", &steps.refund_step, Vec::new())),
+    ]
+    .into_iter()
+    .flatten()
+    .peekable();
+    let mut stepper = app_stepper_container().w_full();
+    while let Some((selector, title, step, options)) = rows.next() {
+        let is_last = rows.peek().is_none();
+        let color = public_action_step_color(step.mark);
+        // A failed submission's message can be copied. A reverted or unobserved refund names
+        // its transaction instead.
+        let error_copy_id = (selector == REFUND
+            && step.mark == PublicActionStepStatus::Error
+            && step.action.is_none())
+        .then(|| SharedString::from("wallet-blocked-shield-refund-error-copy"));
+        let body = ui::private_submission::progress_step_body(
+            title.to_owned(),
+            step.status.clone(),
+            error_copy_id,
+            color,
+            blocked_shield_refund_step_controls(root, utxo_id, step, options),
+        );
+        let body =
+            with_trailing_refresh(root, utxo_id, step, body).when(!is_last, gpui::Styled::pb_3);
+        stepper = stepper.child(
+            app_step_row(
+                render_public_action_step_marker(step.mark, color),
+                body,
+                is_last,
+                color,
+                px(32.0),
+                None,
+            )
+            .debug_selector(move || selector.to_owned()),
+        );
+    }
+    stepper
+}
+
+/// What sits under a step's status: its hint, then its action and the `options` it offers.
+fn blocked_shield_refund_step_controls(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+    step: &BlockedShieldRefundStep,
+    options: Vec<gpui::AnyElement>,
+) -> Option<gpui::AnyElement> {
+    let hint = step
+        .hint
+        .clone()
+        .map(|hint| app_muted_text(hint).whitespace_normal().into_any_element());
+    let action = step
+        .action
+        .clone()
+        .map(|action| blocked_shield_refund_step_action(root, utxo_id, action));
+    let controls = hint
+        .into_iter()
+        .chain(action)
+        .chain(options)
+        .collect::<Vec<_>>();
+    if controls.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .children(controls)
+            .into_any_element(),
+    )
+}
+
+/// The `body` of `step` with the step's unlabeled Refresh at its trailing edge, where a stock
+/// step shows its outcome. Only a Gas step that offers funding has one, since the funding
+/// button takes the labeled Refresh's place.
+fn with_trailing_refresh(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+    step: &BlockedShieldRefundStep,
+    body: gpui::Div,
+) -> gpui::Div {
+    let Some(BlockedShieldRefundStepAction::Fund {
+        running, checked, ..
+    }) = &step.action
+    else {
+        return body;
+    };
+    let refresh = refresh_action(root, utxo_id, false, *running, Some(checked.as_str()));
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(body)
+        .child(div().flex_none().child(refresh))
+}
+
+/// The control of a step `action` under the step's status, in the refund dialog of the blocked
+/// Shield `utxo_id`.
+fn blocked_shield_refund_step_action(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+    action: BlockedShieldRefundStepAction,
 ) -> gpui::AnyElement {
-    let root = root.clone();
-    DialogFooter::new()
-        .child(blocked_shield_refund_close_button().ghost())
+    match action {
+        BlockedShieldRefundStepAction::Refresh { running, checked } => {
+            refresh_action(root, utxo_id, true, running, checked.as_deref())
+        }
+        BlockedShieldRefundStepAction::Fund {
+            label,
+            funding,
+            alternative,
+            ..
+        } => fund_action(root, utxo_id, label, funding, alternative),
+        BlockedShieldRefundStepAction::OpenPublic => open_public_action(root, utxo_id),
+        BlockedShieldRefundStepAction::AddToPublic { waits, running, .. } => {
+            add_to_public_action(root, utxo_id, waits, running)
+        }
+        BlockedShieldRefundStepAction::Transaction { hash } => transaction_action(hash),
+    }
+}
+
+/// The submitted refund transaction `hash`, short, with its copy button.
+fn transaction_action(hash: String) -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(app_muted_text("Transaction"))
+        .child(app_text(short_hash(&hash)).font_family(APP_MONO_FONT_FAMILY))
         .child(
-            app_button("wallet-blocked-shield-refund-continue", "Refund…")
-                .primary()
-                .debug_selector(|| "wallet-blocked-shield-refund-continue".into())
-                .on_click(move |_, window, cx| {
-                    root.update(cx, |root, cx| {
-                        window.close_dialog(cx);
-                        // The row is read again, so the refund goes on only while the row
-                        // still offers it.
-                        if let Some(row) = root.active_blocked_shield_rescue_display_row(utxo_id) {
-                            root.begin_blocked_shield_refund(&row, window, cx);
-                        }
-                    });
-                }),
+            clipboard_with_toast("wallet-blocked-shield-refund-tx-hash", hash)
+                .tooltip("Copy transaction hash"),
         )
         .into_any_element()
 }
 
-/// The footer of the refund dialog for an unavailable refund: Close alone, or Close beside
-/// the `action` that leads to the fix. The action is disabled while it can't be followed.
-pub(super) fn blocked_shield_refund_unavailable_footer(
+/// Refresh of the Gas step, labeled while it is the step's only action. Its tooltip says when
+/// the last check completed, `checked`.
+fn refresh_action(
     root: &Entity<WalletRoot>,
-    action: Option<(&'static str, BlockedShieldRefundAction)>,
-    cx: &App,
+    utxo_id: BlockedShieldRescueUtxoId,
+    labeled: bool,
+    running: bool,
+    checked: Option<&str>,
 ) -> gpui::AnyElement {
-    let close = blocked_shield_refund_close_button();
-    let Some((label, action)) = action else {
-        return close.into_any_element();
-    };
-    let available = root
-        .read(cx)
-        .can_follow_blocked_shield_refund_action(action, cx);
+    const REFRESH: &str = "wallet-blocked-shield-refund-refresh";
     let root = root.clone();
-    DialogFooter::new()
-        .child(close.ghost())
+    let refresh = move |_: &mut Window, cx: &mut App| {
+        root.update(cx, |root, cx| {
+            root.refresh_blocked_shield_refund_gas(utxo_id, cx);
+        });
+    };
+    let last_checked = checked.map(|time| format!("Last checked {time}"));
+    let button = if labeled {
+        let button = app_button(REFRESH, "Refresh")
+            .small()
+            .outline()
+            .icon(Icon::empty().path(icons::refresh_ccw_icon_path()))
+            .loading(running)
+            .disabled(running)
+            .on_click(move |_, window, cx| refresh(window, cx));
+        match last_checked {
+            Some(last_checked) => button.tooltip(last_checked),
+            None => button,
+        }
+    } else {
+        let tooltip = checked.map_or_else(
+            || "Check balance again".to_owned(),
+            |time| format!("Check balance again · last checked {time}"),
+        );
+        app_refresh_button(REFRESH, tooltip, running, true, refresh)
+    };
+    button
+        .debug_selector(|| REFRESH.to_owned())
+        .into_any_element()
+}
+
+/// The button that opens the funding form `label` names, as the step drew `funding`, then the
+/// `alternative` to the button.
+fn fund_action(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+    label: String,
+    funding: BlockedShieldRefundFunding,
+    alternative: String,
+) -> gpui::AnyElement {
+    const FUND: &str = "wallet-blocked-shield-refund-fund";
+    let fund_root = root.clone();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
         .child(
-            app_button("wallet-blocked-shield-refund-unavailable-action", label)
-                .primary()
-                .disabled(!available)
-                .debug_selector(|| "wallet-blocked-shield-refund-unavailable-action".into())
+            app_button(FUND, label)
+                .small()
+                .outline()
+                .debug_selector(|| FUND.to_owned())
                 .on_click(move |_, window, cx| {
-                    root.update(cx, |root, cx| {
-                        // The dialog stays open while the action can't be followed, so its
-                        // guidance isn't lost.
-                        if !root.can_follow_blocked_shield_refund_action(action, cx) {
-                            return;
-                        }
-                        // Close every dialog, so nothing opens underneath one. This dialog
-                        // opened inside a Refund click, over nothing or over "Private asset
-                        // status". A dialog opened since covers this button until it is
-                        // dismissed, so no other dialog is open now.
-                        window.close_all_dialogs(cx);
-                        root.follow_blocked_shield_refund_action(action, window, cx);
+                    fund_root.update(cx, |root, cx| {
+                        root.open_blocked_shield_refund_funding(utxo_id, funding, window, cx);
                     });
                 }),
         )
+        .child(app_muted_text(alternative))
+        .into_any_element()
+}
+
+fn open_public_action(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+) -> gpui::AnyElement {
+    let root = root.clone();
+    app_button("wallet-blocked-shield-refund-open-public", "Open Public")
+        .small()
+        .outline()
+        .debug_selector(|| "wallet-blocked-shield-refund-open-public".to_owned())
+        .on_click(move |_, window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_public_for_blocked_shield_refund(utxo_id, window, cx);
+            });
+        })
+        .into_any_element()
+}
+
+/// Add to Public…, disabled with what it `waits` for as its tooltip.
+fn add_to_public_action(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+    waits: Option<String>,
+    running: bool,
+) -> gpui::AnyElement {
+    const ADD: &str = "wallet-blocked-shield-refund-add-to-public";
+    let root = root.clone();
+    let button = app_button(ADD, "Add to Public…")
+        .small()
+        .outline()
+        .loading(running)
+        .disabled(running || waits.is_some())
+        .debug_selector(|| ADD.to_owned())
+        .on_click(move |_, window, cx| {
+            root.update(cx, |root, cx| {
+                root.add_blocked_shield_refund_origin_to_public(utxo_id, window, cx);
+            });
+        });
+    match waits {
+        Some(reason) => button.tooltip(reason),
+        None => button,
+    }
+    .into_any_element()
+}
+
+/// A way to add an origin the wallet has no account for, in the Origin step: the kind of
+/// account it fits and the situation, over the button of the app's own command.
+fn blocked_shield_refund_origin_option(
+    root: &Entity<WalletRoot>,
+    option: BlockedShieldRefundOriginOption,
+) -> gpui::Div {
+    let [title, situation, label, selector] = option.labels();
+    let root = root.clone();
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(app_text(title))
+        .child(app_muted_text(situation).whitespace_normal())
+        .child(
+            app_button(selector, label)
+                .small()
+                .outline()
+                .debug_selector(move || selector.to_owned())
+                .on_click(move |_, window, cx| {
+                    root.update(cx, |root, cx| {
+                        root.open_blocked_shield_refund_origin_option(option, window, cx);
+                    });
+                }),
+        )
+}
+
+/// Enter and dismissal of the refund dialog of the blocked Shield `utxo_id`. Enter does
+/// nothing, as in the spend review: the dialog's Confirm runs before a focused Close or
+/// Refresh sees the key, so Enter there must not start a refund. A dismissal ends the refund
+/// flow and drops a device's PIN prompt.
+pub(super) fn blocked_shield_refund_dialog_keys(
+    dialog: gpui_component::dialog::Dialog,
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+) -> gpui_component::dialog::Dialog {
+    let close_root = root.clone();
+    dialog
+        .on_ok(|_, _, _| false)
+        .on_close(move |_event, _window, cx| {
+            close_root.update(cx, |root, cx| {
+                root.forget_blocked_shield_refund_return(utxo_id);
+                root.drop_blocked_shield_refund_pin_prompt(utxo_id, cx);
+            });
+        })
+}
+
+/// The footer of the refund dialog of the blocked Shield `utxo_id`: Close, beside Refund…
+/// while `refund` is `Some`, or beside Open in Public once the Shield is `refunded`. Refund…
+/// says what it still needs while that is `Err`.
+pub(super) fn blocked_shield_refund_footer(
+    root: &Entity<WalletRoot>,
+    utxo_id: BlockedShieldRescueUtxoId,
+    refund: Option<Result<(), &'static str>>,
+    refunded: bool,
+) -> gpui::AnyElement {
+    const OPEN: &str = "wallet-blocked-shield-refund-open-account";
+    let close_root = root.clone();
+    let refund_root = root.clone();
+    let open_root = root.clone();
+    let open_button = refunded.then(|| {
+        app_button(OPEN, "Open in Public")
+            .primary()
+            .debug_selector(|| OPEN.to_owned())
+            .on_click(move |_, window, cx| {
+                open_root.update(cx, |root, cx| {
+                    root.open_refunded_public_account(utxo_id, window, cx);
+                });
+            })
+    });
+    let continue_button = refund.map(|refund| {
+        let button = app_button("wallet-blocked-shield-refund-continue", "Refund…")
+            .primary()
+            .disabled(refund.is_err())
+            .debug_selector(|| "wallet-blocked-shield-refund-continue".into())
+            .on_click(move |_, window, cx| {
+                refund_root.update(cx, |root, cx| {
+                    root.continue_blocked_shield_refund(utxo_id, window, cx);
+                });
+            });
+        match refund {
+            Ok(()) => button,
+            Err(reason) => button.tooltip(reason),
+        }
+    });
+    DialogFooter::new()
+        .child(
+            app_button("wallet-blocked-shield-refund-close", "Close")
+                .ghost()
+                .debug_selector(|| "wallet-blocked-shield-refund-close".into())
+                .on_click(move |_, window, cx| {
+                    close_root.update(cx, |root, cx| {
+                        root.forget_blocked_shield_refund_return(utxo_id);
+                        root.drop_blocked_shield_refund_pin_prompt(utxo_id, cx);
+                    });
+                    window.close_dialog(cx);
+                }),
+        )
+        .children(continue_button)
+        .children(open_button)
         .into_any_element()
 }
 

@@ -560,9 +560,9 @@ impl PrivateSwapsView {
         self.open_ui_fixture_new_swap(WETH, USDC, window, cx);
     }
 
-    /// In a `retry-review`, `quote-error`, `split:`, speed-up, `setup:`, `reported:` or
-    /// `cancelled:` mode, show the synthesized private swap in place of the Public account form
-    /// that was asked for. `true` when such a mode is on.
+    /// In a `retry-review`, `quote-error`, `split:`, speed-up, `setup:`, `self-delivered`,
+    /// `reported:` or `cancelled:` mode, show the synthesized private swap in place of the
+    /// Public account form that was asked for. `true` when such a mode is on.
     pub(in crate::root::private_swap) fn open_ui_fixture_swap(
         &mut self,
         window: &mut Window,
@@ -577,6 +577,7 @@ impl PrivateSwapsView {
                 | Mode::SpeedUp(SpeedUp::Review)
                 | Mode::Setup(_)
                 | Mode::SetupUnderOrder(_)
+                | Mode::SelfDelivered
                 | Mode::Reported(_)
                 | Mode::Cancelled(_)
                 | Mode::NonEvm(..),
@@ -593,9 +594,14 @@ impl PrivateSwapsView {
             self.open_ui_fixture_setup(setup, window, cx);
             return true;
         }
-        if let Some(Mode::SetupUnderOrder(under_order)) = mode() {
-            let Some(record) = staged_setup_under_order(under_order == SetupUnderOrder::Expired)
-            else {
+        if let Some(staged @ (Mode::SetupUnderOrder(_) | Mode::SelfDelivered)) = mode() {
+            let record = match staged {
+                Mode::SetupUnderOrder(under_order) => {
+                    staged_setup_under_order(under_order == SetupUnderOrder::Expired)
+                }
+                _ => staged_self_delivered(),
+            };
+            let Some(record) = record else {
                 tracing::warn!(target: LOG_TARGET, "the debug UI fixture couldn't synthesize its swap record");
                 return true;
             };

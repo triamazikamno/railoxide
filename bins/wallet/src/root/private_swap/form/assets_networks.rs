@@ -21,11 +21,15 @@ impl PrivateSwapsView {
             .effective_chain_configs
             .get(self.origin_chain_id)
             .and_then(|chain| chain.wrapped_native_token);
-        // Debug UI fixture: a `max:` mode sells a stand-in when the wallet holds nothing to swap.
+        // Debug UI fixture: a `max:` or refund swap mode sells a stand-in when the wallet holds
+        // nothing to swap.
         let fixture_assets = || {
             wrapped
                 .and_then(|wrapped| {
                     crate::root::private_swap::ui_fixture::max_asset(self.origin_chain_id, wrapped)
+                })
+                .or_else(|| {
+                    crate::root::private_swap::ui_fixture::refund_sell_asset(self.origin_chain_id)
                 })
                 .map_or_else(Vec::new, |asset| vec![asset])
         };

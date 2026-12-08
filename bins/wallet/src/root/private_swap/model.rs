@@ -209,6 +209,8 @@ pub(in crate::root) struct SwapLabels {
     /// A Public address swap's receiver: its Public account or address-book label, or its
     /// short address. `None` for a swap back to the private balance or to another network.
     pub(in crate::root) receiver: Option<String>,
+    /// That receiver is the swap's own stealth account, which holds the proceeds.
+    pub(in crate::root) held_in_account: bool,
     /// "0.3787 ETH", the least the receiver gets while the order can fill.
     pub(in crate::root) minimum: Option<String>,
     /// "$4.42", the latest order's gas estimate beyond the gas it allowed, which no solver

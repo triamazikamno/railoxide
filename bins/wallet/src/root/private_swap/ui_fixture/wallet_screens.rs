@@ -2,19 +2,108 @@
 use super::*;
 
 impl WalletRoot {
-    /// In a `refund:` mode, open the refund dialog of its blocked Shield in place of Stealth
-    /// accounts, the first time they are opened. `true` when the dialog opened.
+    /// In a `refund:` mode, open the refund dialog of its blocked Shield, with the case's gas
+    /// check and funding, and the progress of its submitted refund, in place of Stealth
+    /// accounts, the first time they are opened. `true` when a dialog opened.
     pub(in crate::root) fn open_ui_fixture_refund_dialog(
+        &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         static OPENED: AtomicBool = AtomicBool::new(false);
-        // Without a state there is no dialog to open: another mode, or `refund:stealth`
-        // without its staged accounts.
+        let Some(refund) = refund_for(REFUND_UTXO) else {
+            return false;
+        };
+        // Without a state there is no dialog to open: a stealth-origin case without its
+        // staged accounts.
         if refund_dialog_state(REFUND_UTXO).is_none() || OPENED.swap(true, Ordering::Relaxed) {
             return false;
         }
+        if let Some(gas) = refund_gas(refund) {
+            if let Some(funding) = refund_funding(refund, &gas) {
+                self.blocked_shield_refund_funding_options
+                    .insert(REFUND_UTXO, funding);
+            }
+            self.blocked_shield_refund_gas.insert(REFUND_UTXO, gas);
+        }
+        // A submitted refund keeps the steps as drawn now, with every step done.
+        if let (Some(tx_hash), Some((_, index, _))) = (refund.tx_hash(), refund_stealth_origin()) {
+            self.record_ui_fixture_blocked_shield_refund(
+                REFUND_UTXO,
+                REFUND_AMOUNT,
+                index,
+                tx_hash,
+                refund.closing().as_ref(),
+                cx,
+            );
+        }
         Self::open_blocked_shield_refund_dialog(REFUND_UTXO, window, cx);
+        true
+    }
+
+    /// The fund button of a `refund:` mode's dialog: open the funding form its case offers
+    /// through the real prefill, the Unshield form with the `unshield` mode's stand-in asset
+    /// or the swap form. `true` when `utxo_id` is the mode's blocked Shield. A swap form that
+    /// can't open says why in the Gas step, as the real entry does.
+    pub(in crate::root) fn open_ui_fixture_refund_funding(
+        &mut self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        use crate::root::utxo::BlockedShieldRefundFunding;
+        let Some(info) = refund_dialog_state(utxo_id).and_then(|state| match state {
+            BlockedShieldRefundDialogState::Available(info)
+            | BlockedShieldRefundDialogState::Unavailable { info, .. } => Some(info),
+            BlockedShieldRefundDialogState::Checking => None,
+        }) else {
+            return refund_for(utxo_id).is_some();
+        };
+        let origin = info
+            .origin_address
+            .and_then(|origin| origin.parse::<Address>().ok());
+        let funding = self
+            .blocked_shield_refund_funding_options
+            .get(&utxo_id)
+            .map(|state| state.funding);
+        let (Some(origin), Some(funding)) = (origin, funding) else {
+            return true;
+        };
+        match funding {
+            BlockedShieldRefundFunding::Unshield { target } => {
+                let chain_id = self.last_evm_chain;
+                if let Some(wrapped) = self
+                    .effective_chain_configs
+                    .get(chain_id)
+                    .and_then(|chain| chain.wrapped_native_token)
+                {
+                    let asset = super::wallet_stand_ins::stand_in_asset(chain_id, wrapped);
+                    self.open_funding_unshield_form(asset, origin, target, window, cx);
+                }
+            }
+            BlockedShieldRefundFunding::Swap { target, reuse } => {
+                let Some(view) = self.private_swaps_view() else {
+                    return true;
+                };
+                let root = cx.entity().downgrade();
+                window.defer(cx, move |window, cx| {
+                    let reuse = reuse.map(|(operation, _)| operation);
+                    let opened = view.update(cx, |view, cx| {
+                        view.open_refund_gas_form(origin, target, reuse, window, cx)
+                    });
+                    if let Err(reason) = opened {
+                        let _ = root.update(cx, |root, cx| {
+                            if let Some(state) =
+                                root.blocked_shield_refund_funding_options.get_mut(&utxo_id)
+                            {
+                                state.failure = Some(reason);
+                            }
+                            cx.notify();
+                        });
+                    }
+                });
+            }
+        }
         true
     }
 

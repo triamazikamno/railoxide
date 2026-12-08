@@ -182,6 +182,40 @@ impl WalletRoot {
         cx.notify();
     }
 
+    /// Open the Unshield form of the wrapped native `asset` so that `recipient` receives
+    /// `amount` of native: unwrapped, with the fee added to the amount. The user can change
+    /// any of it before review.
+    pub(in crate::root) fn open_funding_unshield_form(
+        &mut self,
+        asset: UnshieldAsset,
+        recipient: Address,
+        amount: U256,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = UnshieldAssetKey::from_asset(&asset);
+        let decimals = asset.decimals;
+        self.open_unshield_form(asset, window, cx);
+        self.set_unshield_unwrap(key, true, cx);
+        self.set_unshield_fee_mode(key, FeeHandlingMode::AddToAmount, window, cx);
+        let Some(form) = self.unshield_forms.get_mut(&key) else {
+            return;
+        };
+        let recipient = recipient.to_checksum(None);
+        // `set_value` emits no change, so the form's change handling runs below.
+        form.recipient_input.update(cx, |input, cx| {
+            input.set_value(recipient.clone(), window, cx);
+        });
+        form.amount_input.update(cx, |input, cx| {
+            input.set_value(format_unshield_amount_input(amount, decimals), window, cx);
+        });
+        form.recipient_value = recipient.into();
+        self.clear_unshield_form_text_edit_state(key, cx);
+        self.refresh_unshield_native_top_up_state(key, cx);
+        self.debounce_public_broadcaster_cost_estimate(DeliveryFormKind::Unshield, key, cx);
+        self.debounce_sponsored_funding_estimate(DeliveryFormKind::Unshield, key, cx);
+    }
+
     fn default_unshield_unwrap(&self, asset: &UnshieldAsset) -> bool {
         self.unwrap_unshields_by_default
             && is_effective_wrapped_native_token(

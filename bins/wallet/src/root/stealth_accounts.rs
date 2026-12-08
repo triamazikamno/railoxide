@@ -68,9 +68,16 @@ pub(super) struct StealthAuthorization {
 
 #[derive(Clone)]
 enum StealthAction {
-    Discover { range: Range<u32> },
+    Discover {
+        range: Range<u32>,
+    },
     Recover(RecoveryAuthorization),
-    AddToPublic { operation: ExecutorOperationId },
+    /// `refund` names the blocked Shield whose refund dialog asked, which gets the result in
+    /// place of this view.
+    AddToPublic {
+        operation: ExecutorOperationId,
+        refund: Option<wallet_ops::BlockedShieldRescueUtxoId>,
+    },
 }
 
 impl StealthAuthorization {
@@ -78,7 +85,7 @@ impl StealthAuthorization {
         use wallet_ops::HardwareExecutorAction;
         match &self.action {
             StealthAction::Discover { range } => HardwareExecutorAction::Restore(range.clone()),
-            StealthAction::AddToPublic { operation } => {
+            StealthAction::AddToPublic { operation, .. } => {
                 HardwareExecutorAction::Register(*operation)
             }
             StealthAction::Recover(recovery) => match recovery {
@@ -208,6 +215,24 @@ impl WalletRoot {
         cx.notify();
     }
 
+    /// Open Stealth accounts on the Public tab with its Restore… dialog, as its menu does.
+    pub(super) fn open_stealth_accounts_restore(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.select_wallet_tab(super::WalletTab::Public, cx);
+        self.open_stealth_accounts(window, cx);
+        if let Some(panel) = &self.stealth_accounts {
+            let view = panel.view.clone();
+            // Runs after the opening that open_stealth_accounts deferred, so the dialog keeps
+            // the focus.
+            window.defer(cx, move |window, cx| {
+                view.update(cx, |view, cx| view.open_restore(window, cx));
+            });
+        }
+    }
+
     /// Reveal `target` and open its recovery for `asset`, as the account menu's Recover… does.
     /// `checked` is the caller's own balance check of `asset` and its block, which recovery
     /// offers like one made here. With `return_focus`, the caller's dialog keeps focus if
@@ -329,7 +354,11 @@ impl WalletRoot {
         let view = cx.new(|cx| {
             StealthAccountsView::new(root, Arc::clone(&session), owner, runtime, window, cx)
         });
-        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.observe(&view, |root, _, cx| {
+            root.recheck_blocked_shield_refund_origin(cx);
+            cx.notify();
+        })
+        .detach();
         self.stealth_accounts = Some(StealthAccountsPanel {
             session,
             view,
@@ -361,6 +390,8 @@ impl WalletRoot {
                 view.pages = view::AccountPages::default();
                 cx.notify();
             });
+            // The aborted job can't finish a refund's Add to Public any more.
+            self.blocked_shield_refund_registration = None;
         }
     }
 
@@ -372,7 +403,7 @@ impl WalletRoot {
         // Debug UI fixture: a `refund:` mode opens its dialog in place of the first opening.
         #[cfg(debug_assertions)]
         {
-            if Self::open_ui_fixture_refund_dialog(window, cx) {
+            if self.open_ui_fixture_refund_dialog(window, cx) {
                 return;
             }
         }
@@ -414,6 +445,22 @@ impl WalletRoot {
         }
         self.focus_public_account_search_on_render = true;
         cx.notify();
+    }
+
+    /// Whether Stealth accounts holds a record at `address`, as its view last loaded them.
+    pub(in crate::root) fn stealth_accounts_hold_address(
+        &self,
+        address: Address,
+        cx: &gpui::App,
+    ) -> bool {
+        self.stealth_accounts.as_ref().is_some_and(|panel| {
+            panel
+                .view
+                .read(cx)
+                .records
+                .iter()
+                .any(|record| record.address() == Some(address))
+        })
     }
 }
 
@@ -720,8 +767,8 @@ impl StealthAccountsView {
         if !self.session_is_current(cx) {
             return;
         }
-        if let StealthAction::AddToPublic { operation } = command.action {
-            self.continue_public_registration(operation, authorization, window, cx);
+        if let StealthAction::AddToPublic { operation, refund } = command.action {
+            self.continue_public_registration(operation, refund, authorization, window, cx);
             return;
         }
         let StealthAction::Discover { range } = command.action.clone() else {

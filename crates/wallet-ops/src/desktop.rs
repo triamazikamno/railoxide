@@ -62,7 +62,7 @@ pub use executors::*;
 pub use fee_mode::*;
 pub use generation_progress::*;
 pub use local_cache::*;
-pub use native_balance::check_native_balance;
+pub use native_balance::{check_native_balance, check_native_balance_on};
 pub use private_plan::*;
 pub use private_tx::*;
 pub use prover_cache::*;

@@ -197,9 +197,13 @@ impl ExecutorOwner {
             }
         }
         if let SwapDelivery::External { receiver } = plan.delivery {
+            // A use that reuses an existing account may deliver to that account.
+            let fresh_use = record
+                .swap_use(swap_use)
+                .is_none_or(SwapUseRecord::is_fresh);
             profile.check_receiver(
                 self.chain.require_railgun()?.deployment.contract,
-                executor,
+                fresh_use.then_some(executor),
                 receiver,
             )?;
         }

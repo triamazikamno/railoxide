@@ -115,6 +115,40 @@ impl PrivateSwapsView {
         details.content(content)
     }
 
+    /// The native gas a blocked Shield's refund needs, when its refund dialog opened the form,
+    /// and whether the quote's minimum covers it. Review stays available either way.
+    pub(super) fn render_refund_gas_target(
+        &self,
+        form: &SwapForm,
+        review: Option<&Arc<SwapReview>>,
+        cx: &App,
+    ) -> Option<gpui::Div> {
+        let target = form.refund_gas_target?;
+        let amount = self.token_amount(Address::ZERO, target, cx);
+        // Only the minimum of a same-chain native payout compares with the target; wrapped
+        // native kept as a token pays no gas. A quote that fell back from the form's share has
+        // no minimum the user chose.
+        let buys_native = !form.bridged() && form.order_buy() == Some(Address::ZERO);
+        let minimum = review
+            .filter(|review| buys_native && !form.gas_share_fallback(review))
+            .map(|review| strip_review(form, review).suggested_private_minimum());
+        let value = match minimum {
+            Some(minimum) if minimum >= target => app_text(format!("{amount} · covered")),
+            Some(_) => app_text(format!("{amount} · not covered, raise the amount"))
+                .text_color(rgb(theme::WARNING)),
+            None => app_text(amount),
+        };
+        Some(
+            detail_row(
+                "Refund gas target",
+                value,
+                false,
+                Some("The native currency the blocked Shield's refund needs, with a margin for fee changes.".into()),
+            )
+            .debug_selector(|| "swap-refund-gas-target".into()),
+        )
+    }
+
     /// The details section, collapsed: its `headline`, the total `costs`, and the chevron that
     /// opens it.
     pub(super) fn details_header(

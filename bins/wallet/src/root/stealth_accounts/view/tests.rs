@@ -152,6 +152,54 @@ fn large_collection_keeps_hidden_issues_findable_and_orders_known_times_before_i
     assert_eq!(token, vec![records[4].operation()]);
 }
 
+#[test]
+fn a_balance_on_an_account_in_public_is_holding_but_not_attention() {
+    for hidden in [false, true] {
+        // Index 0 is added to Public, index 1 is not; both hold a balance and nothing else.
+        let records = [Some("savings"), None]
+            .into_iter()
+            .enumerate()
+            .map(|(index, public_account_uuid)| {
+                serde_json::from_value::<ExecutorRecord>(serde_json::json!({
+                    "version": 1, "derivation": "Railgun7702V1", "origin": "Reserved",
+                    "operation": ExecutorOperationId::random().unwrap(), "index": index,
+                    "address": Address::ZERO, "delegate": Address::ZERO,
+                    "retired": true, "hidden": hidden, "issued": [],
+                    "public_account_uuid": public_account_uuid,
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let visibility = |record: &ExecutorRecord| account_visibility(record, false, false, true);
+        let (public, unregistered) = (records[0].operation(), records[1].operation());
+        // The summary counts this same attention result.
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| visibility(record).attention)
+                .map(ExecutorRecord::operation)
+                .collect::<Vec<_>>(),
+            vec![unregistered]
+        );
+        let visible = |filter, show_hidden| {
+            visible_accounts(&records, filter, show_hidden, "", visibility, |_| {
+                String::new()
+            })
+        };
+        assert_eq!(visible(AccountFilter::Attention, true), vec![unregistered]);
+        assert_eq!(
+            visible(AccountFilter::Holding, true),
+            vec![unregistered, public]
+        );
+        assert_eq!(
+            visible(AccountFilter::All, false).contains(&public),
+            !hidden,
+            "a hidden account in Public with only a balance appears only with Show hidden"
+        );
+        assert!(visible(AccountFilter::Attention, false).contains(&unregistered));
+    }
+}
+
 struct PagedAccountsHost {
     pages: AccountPages,
     total: usize,

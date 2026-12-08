@@ -312,10 +312,14 @@ impl ExecutorStore {
             }
             // A Reshield order pays the bought token to the executor. A Bridge order's bought
             // token can end up there too: a skipped Across post-hook leaves it, and a bridge
-            // refunds to the executor. An External order pays its receiver. Earlier attempts'
-            // assets stay. The wallet's native marker is not an ERC-20 asset.
-            let bought = (matches!(delivery, SwapDelivery::Reshield) || delivery.is_bridge())
-                .then_some(terms.buy_token);
+            // refunds to the executor. An External order pays its receiver, which a reused
+            // account may be itself; that records the token for its checks, not a settlement.
+            // Earlier attempts' assets stay. The wallet's native marker is not an ERC-20 asset.
+            let to_executor = match &delivery {
+                SwapDelivery::External { receiver } => record.address == Some(*receiver),
+                _ => matches!(delivery, SwapDelivery::Reshield) || delivery.is_bridge(),
+            };
+            let bought = to_executor.then_some(terms.buy_token);
             let order = SwapOrderRecord {
                 terms: Some(terms),
                 attempt: orders.last().map_or(0, |order| order.attempt + 1),

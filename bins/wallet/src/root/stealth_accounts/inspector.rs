@@ -74,7 +74,10 @@ impl StealthAccountsView {
                     div().flex().child(
                         app_button("stealth-inspector-recover", "Recover…")
                             .debug_selector(|| "stealth-inspector-recover".into())
-                            .primary()
+                            // A balance on an account added to Public is expected there.
+                            .when(record.public_account_uuid().is_none(), |button| {
+                                button.primary()
+                            })
                             .disabled(recovery_disabled.is_some())
                             .when_some(recovery_disabled, gpui_component::button::Button::tooltip)
                             .on_click(cx.listener(move |this, _, window, cx| {

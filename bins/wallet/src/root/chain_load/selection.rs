@@ -216,7 +216,8 @@ impl WalletRoot {
         cx.notify();
     }
 
-    /// Drops the private forms and broadcaster state of the network being left.
+    /// Drops the private forms and broadcaster state of the network being left. Also drops the
+    /// refund dialog's return, since the dialog belongs to the network being left.
     fn clear_private_action_state(&mut self) {
         self.send_forms.clear();
         self.unshield_forms.clear();
@@ -224,6 +225,8 @@ impl WalletRoot {
         self.clear_private_broadcaster_progress_state();
         self.broadcaster_picker = None;
         self.local_pending_spent_clear_confirming = false;
+        self.blocked_shield_refund_return = None;
+        self.blocked_shield_refund_origin_retry = None;
     }
 
     fn show_network_in_selector(

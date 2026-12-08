@@ -396,8 +396,18 @@ impl PrivateSwapsView {
             window,
             cx,
         );
-        // Offer this account even when it can't swap now; its check explains why.
-        let items = self.swap_account_items(Some(&record), cx);
+        self.reuse_form_account(&record, window, cx);
+    }
+
+    /// Choose `record`'s account for the open form, as the explicit source selection. The
+    /// account is offered even when it can't swap now; its check explains why.
+    fn reuse_form_account(
+        &mut self,
+        record: &ExecutorRecord,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let items = self.swap_account_items(Some(record), cx);
         if let Some(select) = self
             .form
             .as_ref()
@@ -407,7 +417,95 @@ impl PrivateSwapsView {
                 select.set_items(SearchableVec::new(items), window, cx);
             });
         }
-        self.select_form_account(Some(operation), window, cx);
+        self.select_form_account(Some(record.operation()), window, cx);
+    }
+
+    /// A new swap to the native asset for `receiver`, which needs `target` wei of gas for a
+    /// blocked Shield's refund. `reuse` is the receiver's own stealth account when its record
+    /// passed source reuse admission; opening the form with it is its explicit selection.
+    /// Otherwise the swap sets up a new account. The Sell token is the first one the form
+    /// lists that it can spend, other than the wrapped native token it buys. `Err` says why
+    /// the form didn't open.
+    pub(in crate::root) fn open_refund_gas_form(
+        &mut self,
+        receiver: Address,
+        target: U256,
+        reuse: Option<ExecutorOperationId>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), &'static str> {
+        if !self.session_is_current(cx) {
+            return Err("The wallet session changed. Close this dialog and try again");
+        }
+        if self.busy() {
+            return Err("Waits for the running swap step to finish");
+        }
+        let record = match reuse {
+            Some(operation) => {
+                let record = self
+                    .private_owner()
+                    .and_then(|owner| owner.records().ok())
+                    .and_then(|records| {
+                        records
+                            .into_iter()
+                            .find(|record| record.operation() == operation)
+                    })
+                    .or_else(|| {
+                        crate::root::private_swap::ui_fixture::refund_swap_record(operation)
+                            .cloned()
+                    });
+                let Some(record) = record.filter(|record| record.address().is_some()) else {
+                    return Err("The stealth account's record is unavailable");
+                };
+                Some(record)
+            }
+            None => None,
+        };
+        let wrapped = self.wrapped_native_token(cx);
+        let Some(sell) = self
+            .sell_assets(reuse, cx)
+            .into_iter()
+            .find(|asset| Some(asset.token) != wrapped && !asset.max_batched.is_zero())
+            .map(|asset| asset.token)
+        else {
+            return Err("No private token this swap can sell is spendable now");
+        };
+        let amount = self.refund_gas_sell_amount(sell, target, cx);
+        self.open_form(
+            None,
+            sell,
+            Some(Address::ZERO),
+            amount,
+            None,
+            SwapDelivery::External { receiver },
+            window,
+            cx,
+        );
+        if let Some(form) = self.form.as_mut() {
+            form.refund_gas_target = Some(target);
+        }
+        if let Some(record) = record {
+            self.reuse_form_account(&record, window, cx);
+        }
+        Ok(())
+    }
+
+    /// The amount of `sell` worth `target` wei of native at its cached anchor rate, read
+    /// without a network request. `None` without a cached rate. Fees aren't known before a
+    /// quote, so the form's Refund gas target row says whether the minimum covers it.
+    fn refund_gas_sell_amount(&self, sell: Address, target: U256, cx: &App) -> Option<U256> {
+        let root = self.root.upgrade()?;
+        // Token base units per one whole native token.
+        let rate = root
+            .read(cx)
+            .public_broadcaster_anchor_cache
+            .cached_rate(self.origin_chain_id, sell)?;
+        let native_decimals = self.token_metadata(Address::ZERO, cx)?.decimals;
+        let wei_per_native = U256::from(10_u64).pow(U256::from(native_decimals));
+        target
+            .checked_mul(rate)
+            .map(|scaled| scaled.div_ceil(wei_per_native))
+            .filter(|amount| !amount.is_zero())
     }
 
     /// The accounts a new swap can use as its own: a new one first, then set-up accounts,

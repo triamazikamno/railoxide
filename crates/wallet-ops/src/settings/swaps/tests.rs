@@ -392,13 +392,13 @@ fn external_receivers_exclude_the_swaps_own_addresses() {
         ),
     ] {
         assert_eq!(
-            profile.check_receiver(railgun, executor, receiver),
+            profile.check_receiver(railgun, Some(executor), receiver),
             Err(rejection)
         );
     }
     // Another of the wallet's stealth accounts may receive.
     assert_eq!(
-        profile.check_receiver(railgun, executor, Address::repeat_byte(3)),
+        profile.check_receiver(railgun, Some(executor), Address::repeat_byte(3)),
         Ok(())
     );
 }

@@ -413,6 +413,7 @@ fn held_public_destination_shows_the_held_amount_and_the_recovery_action(cx: &mu
 fn retrying_an_expired_public_order_starts_a_fresh_review_and_preserves_its_history(
     cx: &mut TestAppContext,
 ) {
+    use crate::root::private_swap::{SwapUseWait, registration_swap_wait};
     use alloy::eips::BlockNumHash;
     use wallet_ops::vault::{
         AcrossOrderTerms, PublicSwapClaim, PublicSwapObservations, SwapAccountChoice,
@@ -483,6 +484,16 @@ fn retrying_an_expired_public_order_starts_a_fresh_review_and_preserves_its_hist
                     },
                 )
                 .unwrap();
+            let signed = destination_store
+                .records()
+                .unwrap()
+                .into_iter()
+                .find(|record| record.operation() == operation)
+                .unwrap();
+            assert_eq!(
+                registration_swap_wait(&signed, false),
+                Some(SwapUseWait::Unsettled)
+            );
             let old = destination_store
                 .record_public_swap_observations(
                     operation,
@@ -496,6 +507,9 @@ fn retrying_an_expired_public_order_starts_a_fresh_review_and_preserves_its_hist
                     },
                 )
                 .unwrap();
+            // The finalized expiry past the order's deadline ended the swap, so Add to Public
+            // no longer waits for it.
+            assert_eq!(registration_swap_wait(&old, false), None);
             let identity = model::SwapIdentity {
                 operation,
                 swap_use: id,

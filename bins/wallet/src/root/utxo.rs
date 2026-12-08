@@ -12,11 +12,10 @@ use gpui::{
 };
 use gpui_component::{
     Disableable, Icon, IconName, Sizable, StyledExt, WindowExt,
-    button::{Button, ButtonVariants},
+    button::ButtonVariants,
     checkbox::Checkbox,
     dialog::DialogFooter,
     input::InputState,
-    spinner::Spinner,
     table::{Column, DataTable, TableDelegate, TableState},
     tag::Tag,
     tooltip::Tooltip,
@@ -24,8 +23,7 @@ use gpui_component::{
 use railgun_ui::{format_token_amount, lookup_token, short_address, token_icon_asset_path};
 use ui::clipboard::clipboard_with_toast;
 use ui::controls::{
-    app_button, app_button_base, app_input, app_muted_shimmer_text, app_muted_text,
-    app_strong_text, app_text,
+    app_button, app_button_base, app_input, app_muted_text, app_strong_text, app_text,
 };
 use ui::dialog::WalletDialogExt as _;
 use ui::icons;
@@ -33,26 +31,30 @@ use ui::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE}
 #[cfg(feature = "hardware")]
 use wallet_ops::hardware::HardwareDeviceKind;
 use wallet_ops::{
-    BlockedShieldRescueBlocker, BlockedShieldRescueEligibilityRequest, BlockedShieldRescueInfo,
+    BlockedShieldRefundGasReadiness, BlockedShieldRescueBlocker,
+    BlockedShieldRescueEligibilityRequest, BlockedShieldRescueInfo,
     BlockedShieldRescueSelfBroadcastRequest, BlockedShieldRescueUtxoId,
     DesktopPrivateSpendAuthorization, ListUtxosOutput, SelfBroadcastGasFeeSelection,
     SelfBroadcastSessionEvent, UtxoOutput, UtxoPpoiState, WalletPpoiWorkflowStatus,
-    vault::{ExecutorOperationId, PublicAccountStatus},
+    vault::{ExecutorOperationId, PublicAccountSource, PublicAccountStatus},
 };
 
 use super::actions::{UtxoEnd, UtxoHome, UtxoPageDown, UtxoPageUp};
 use super::chain_load::ChainUtxoState;
+use super::private_swap::SwapUseWait;
+use super::public_action::{
+    PublicActionStepStatus, public_action_step_color, render_public_action_step_marker,
+};
 use super::shell::WalletTab;
 use super::sidebar::Activity;
 use super::spend_authorization::{
     HardwareSpendAuthorizationCompletion, SpendAuthorizationIntent, SpendAuthorizationSummary,
     SpendAuthorizationSummaryRow,
 };
-use super::stealth_accounts::StealthAccountTarget;
 use super::tokens::{native_wrapped_output_labels, parse_address};
 use super::{
-    SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WalletRoot, centered_message, dialog_max_height,
-    rgb_with_alpha, secondary_dialog_content_width, token_label_row,
+    SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WalletRoot, app_refresh_button, app_step_row,
+    app_stepper_container, centered_message, dialog_max_height, rgb_with_alpha, token_label_row,
 };
 
 use crate::assets::{RailgunActionIcon, WalletIconSource};
@@ -63,18 +65,31 @@ mod utxo_state;
 
 mod display_rows;
 mod ppoi_labels;
+mod refund_closing;
+mod refund_flow;
+mod refund_funding;
 mod refund_guidance;
+mod refund_origin;
+mod refund_steps;
 mod row_cells;
 mod table_delegate;
 
 pub(super) use display_rows::*;
 pub(super) use ppoi_labels::*;
+pub(super) use refund_closing::BlockedShieldRefundClosing;
+use refund_closing::BlockedShieldRefundClosingText;
+pub(super) use refund_funding::{BlockedShieldRefundFunding, BlockedShieldRefundFundingState};
 use refund_guidance::{
-    blocked_shield_refund_available_footer, blocked_shield_refund_close_button,
-    blocked_shield_refund_guidance, blocked_shield_refund_origin_row,
-    blocked_shield_refund_unavailable_footer, blocked_shield_rescue_error_info,
-    blocked_shield_rescue_in_flight_info, blocked_shield_rescue_submitted_info,
+    blocked_shield_refund_dialog_keys, blocked_shield_refund_footer,
+    blocked_shield_refund_origin_row, blocked_shield_refund_stepper,
+    blocked_shield_rescue_error_info, blocked_shield_rescue_in_flight_info,
+    blocked_shield_rescue_submitted_info,
 };
+use refund_steps::{
+    BlockedShieldRefundOriginOption, BlockedShieldRefundStep, BlockedShieldRefundStepAction,
+    BlockedShieldRefundSteps, blocked_shield_refund_steps,
+};
+pub(super) use refund_steps::{BlockedShieldRefundProgress, BlockedShieldRefundStepInputs};
 pub(super) use row_cells::*;
 pub(super) use table_delegate::*;
 
@@ -166,20 +181,51 @@ pub(super) enum BlockedShieldRefundDialogState {
     },
 }
 
-/// Where the action button of the refund dialog leads when the refund is unavailable.
-#[derive(Clone, Copy)]
-enum BlockedShieldRefundAction {
-    OpenStealthAccounts,
-    ShowStealthAccount(ExecutorOperationId),
-    OpenPublic,
+/// A completed refund gas check: what it read and when it completed.
+#[derive(Clone)]
+pub(super) struct BlockedShieldRefundGasCheck {
+    pub(super) readiness: BlockedShieldRefundGasReadiness,
+    pub(super) checked_at: SystemTime,
 }
 
-/// What the refund dialog adds to the reason a refund is unavailable: its title, how to make
-/// the refund possible, and the label and target of the action that leads there.
-struct BlockedShieldRefundGuidance {
-    title: &'static str,
-    fix: Option<SharedString>,
-    action: Option<(&'static str, BlockedShieldRefundAction)>,
+/// The refund gas readiness of a blocked Shield's origin, as the refund dialog's Gas step
+/// shows it. A missing entry has not been checked.
+#[derive(Clone)]
+pub(super) enum BlockedShieldRefundGasState {
+    /// The check of `generation` is running. `last` is the check before it, which the step
+    /// keeps showing meanwhile.
+    Checking {
+        generation: u64,
+        last: Option<BlockedShieldRefundGasCheck>,
+    },
+    Checked(BlockedShieldRefundGasCheck),
+    Failed,
+}
+
+impl BlockedShieldRefundGasState {
+    pub(super) const fn is_checking(&self) -> bool {
+        matches!(self, Self::Checking { .. })
+    }
+
+    const fn accepts_result(&self, generation: u64) -> bool {
+        matches!(self, Self::Checking { generation: running, .. } if *running == generation)
+    }
+
+    /// The last completed check, kept while a new one runs.
+    pub(super) const fn last_check(&self) -> Option<&BlockedShieldRefundGasCheck> {
+        match self {
+            Self::Checking { last, .. } => last.as_ref(),
+            Self::Checked(check) => Some(check),
+            Self::Failed => None,
+        }
+    }
+}
+
+/// Add to Public of a stealth origin, started from its blocked Shield's refund dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BlockedShieldRefundRegistration {
+    Running,
+    Failed(String),
 }
 
 #[derive(Clone)]

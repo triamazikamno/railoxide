@@ -23,9 +23,23 @@ pub async fn check_native_balance(
     address: Address,
 ) -> Result<(U256, BlockNumHash)> {
     let client = http.operation_http_client().await?;
+    check_native_balance_on(http, chain, address, &client).await
+}
+
+/// [`check_native_balance`] on `client`'s route, for a check whose other reads share it.
+///
+/// # Errors
+///
+/// Returns an error when no endpoint serves the chain or the balance read fails.
+pub async fn check_native_balance_on(
+    http: &HttpContext,
+    chain: &EffectiveChainConfig,
+    address: Address,
+    client: &crate::OperationHttpClient,
+) -> Result<(U256, BlockNumHash)> {
     // Health is the broker's, so an endpoint this check finds failing sits out the next.
     let endpoints =
-        ObservationEndpoints::new(chain, http, crate::RpcTrafficClass::Sensitive, &client)?;
+        ObservationEndpoints::new(chain, http, crate::RpcTrafficClass::Sensitive, client)?;
     let mut attempts = endpoints.attempts();
     while let Some(provider) = attempts.next().await {
         let head = async {
@@ -109,6 +123,11 @@ mod tests {
                 ("eth_getBalance", Some(balance)) => json!({"result": balance}),
                 ("eth_getBalance", None) => {
                     json!({"error": {"code": -32005, "message": "limit exceeded"}})
+                }
+                // A fee quote needs only one of its reads.
+                ("eth_gasPrice" | "eth_maxPriorityFeePerGas", _) => json!({"result": "0x64"}),
+                ("eth_feeHistory", _) => {
+                    json!({"error": {"code": -32601, "message": "method not found"}})
                 }
                 (method, _) => panic!("unexpected RPC method {method}"),
             };
@@ -210,6 +229,59 @@ mod tests {
         for task in [wrong_task, failing_task, serving_task] {
             task.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn refund_gas_readiness_reads_only_over_the_passed_client_and_hides_the_address() {
+        let address = Address::repeat_byte(7);
+        let (wrong, wrong_requests, wrong_task) = endpoint("0x2", Some("0x2a")).await;
+        let (serving, serving_requests, serving_task) = endpoint("0x1", Some("0x2a")).await;
+        let http = HttpContext::with_rpc_client_for_tests(
+            tagged_reqwest_client("shared"),
+            crate::WalletNetworkMode::Tor,
+        )
+        .with_operation_clients_for_tests(|| Err(eyre!("the readiness read opens no client")));
+        let client = crate::OperationHttpClient::for_tests(
+            tagged_reqwest_client("passed"),
+            crate::OperationNetworkIsolation::Dedicated,
+        );
+
+        let readiness = crate::check_blocked_shield_refund_gas(
+            &http,
+            &chain(vec![wrong, serving]),
+            address,
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(readiness.balance, U256::from(42));
+        assert!(!readiness.estimate.is_zero());
+        for requests in [&wrong_requests, &serving_requests] {
+            assert!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(route, _)| route.as_deref() == Some("passed")),
+                "every read goes over the passed client"
+            );
+        }
+        // The balance read comes before the quote's reads.
+        let served = methods(&serving_requests);
+        let balance_read = served.iter().position(|method| method == "eth_getBalance");
+        let fee_read = served.iter().position(|method| method == "eth_gasPrice");
+        assert!(balance_read.unwrap() < fee_read.unwrap());
+        // The wrong chain may answer fee reads, which carry no address.
+        let hex_address = alloy::primitives::hex::encode(address);
+        assert!(wrong_requests.lock().unwrap().iter().all(|(_, request)| {
+            request["method"] != "eth_getBalance"
+                && !request["params"]
+                    .to_string()
+                    .to_lowercase()
+                    .contains(&hex_address)
+        }));
+        wrong_task.abort();
+        serving_task.abort();
     }
 
     #[tokio::test]

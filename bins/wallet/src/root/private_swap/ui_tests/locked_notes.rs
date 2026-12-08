@@ -1,4 +1,5 @@
 use super::*;
+use crate::root::utxo::{BlockedShieldRefundFunding, BlockedShieldRefundFundingState};
 
 fn draw(cx: &mut gpui::VisualTestContext) {
     cx.run_until_parked();
@@ -127,6 +128,222 @@ fn releasing_a_lock_from_unshield_review_clears_the_line(cx: &mut TestAppContext
                 );
                 assert!(amount.focus_handle(cx).is_focused(window));
             });
+            runtime.block_on(session.stop()).unwrap();
+        },
+    );
+}
+
+/// Gives the session's executor owner one 5,000,000 wei note of Polygon's wrapped native token
+/// and returns it.
+fn hold_wrapped_native_note(
+    root: &Entity<WalletRoot>,
+    session: &WalletSession,
+    cx: &gpui::VisualTestContext,
+) -> [(Address, U256, B256, wallet_ops::UtxoPpoiState); 1] {
+    let wrapped = root.read_with(cx, |root, _| {
+        let chain = root.effective_chain_configs.get(137).unwrap();
+        chain.wrapped_native_token.unwrap()
+    });
+    let held = [(
+        wrapped,
+        U256::from(5_000_000),
+        B256::repeat_byte(6),
+        wallet_ops::UtxoPpoiState::Valid,
+    )];
+    session
+        .executor_owner()
+        .unwrap()
+        .swap_notes_for_tests(&held);
+    held
+}
+
+/// Makes a blocked Shield on Polygon eligible for a refund whose checked gas is short of its
+/// estimate, and returns its UTXO.
+fn blocked_shield_short_of_refund_gas(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) -> wallet_ops::BlockedShieldRescueUtxoId {
+    let utxo_id = wallet_ops::BlockedShieldRescueUtxoId {
+        tree: 0,
+        position: 1,
+        commitment: B256::repeat_byte(7),
+        blinded_commitment: B256::repeat_byte(8),
+    };
+    root.update(cx, |root, _| {
+        root.selected_network = crate::root::SelectedNetwork::Evm(137);
+        root.last_evm_chain = 137;
+        root.blocked_shield_rescue_rows.insert(
+            utxo_id,
+            crate::root::BlockedShieldRescueRowState::from_info(
+                wallet_ops::BlockedShieldRescueInfo {
+                    eligible: true,
+                    disabled_reason: None,
+                    origin_address: Some(Address::repeat_byte(0x11).to_checksum(None)),
+                    public_account_uuid: None,
+                    public_account_label: None,
+                },
+            ),
+        );
+        // No balance against a 1,000,000 wei estimate: the target is 1,500,000 wei.
+        root.blocked_shield_refund_gas.insert(
+            utxo_id,
+            crate::root::BlockedShieldRefundGasState::Checked(
+                crate::root::utxo::BlockedShieldRefundGasCheck {
+                    readiness: wallet_ops::BlockedShieldRefundGasReadiness {
+                        balance: U256::ZERO,
+                        estimate: U256::from(1_000_000),
+                        quote: wallet_ops::SelfBroadcastGasFeeQuote {
+                            observed_fee_model: None,
+                            rpc_gas_price: 1,
+                            current_base_fee_per_gas: None,
+                            suggested_max_fee_per_gas: 1,
+                            suggested_max_priority_fee_per_gas: 1,
+                        },
+                    },
+                    checked_at: std::time::SystemTime::UNIX_EPOCH,
+                },
+            ),
+        );
+    });
+    utxo_id
+}
+
+/// Reserves the `held` note for a new stealth-account operation on Polygon, through a recorded
+/// setup that spends it.
+fn reserve_in_recorded_setup(
+    root: &Entity<WalletRoot>,
+    cx: &gpui::VisualTestContext,
+    held: &[(Address, U256, B256, wallet_ops::UtxoPpoiState)],
+) {
+    let (db, view, delegate) = root.read_with(cx, |root, _| {
+        let chain = root.effective_chain_configs.get(137).unwrap();
+        (
+            root.vault_store.as_ref().unwrap().db(),
+            root.view_session.clone().unwrap(),
+            chain.accepted_executor_profile().unwrap().delegate(),
+        )
+    });
+    let executors = ExecutorStore::new(db, view, 137).unwrap();
+    let operation = ExecutorOperationId::random().unwrap();
+    executors
+        .reserve(
+            operation,
+            delegate,
+            None,
+            &[wallet_ops::ExecutorAsset::Erc20(held[0].0)],
+        )
+        .unwrap();
+    executors
+        .bind_address(operation, Address::repeat_byte(3))
+        .unwrap();
+    record_setup(
+        &executors,
+        operation,
+        delegate,
+        B256::repeat_byte(4),
+        ExecutorOwner::swap_note_identities_for_tests(held),
+    );
+}
+
+/// A blocked Shield's refund is funded by Unshield only from wrapped native notes that no
+/// executor operation reserves. The one note that covers the target offers Unshield until a
+/// stealth-account operation's recorded setup reserves it.
+#[gpui::test]
+fn refund_funding_offers_no_unshield_from_a_reserved_note(cx: &mut TestAppContext) {
+    let stubs = SwapStubs::start();
+    with_swap_view_and_store(
+        cx,
+        Some(stubs.rpc()),
+        |root, _, _, _, runtime, store, cx| {
+            root.update(cx, |root, _| enable_stub_chain(root, &stubs, 137));
+            let session = start_polygon_session(root, &stubs, runtime, store, cx);
+            let held = hold_wrapped_native_note(root, &session, cx);
+            let utxo_id = blocked_shield_short_of_refund_gas(root, cx);
+            let unshield_offered = |cx: &mut gpui::VisualTestContext| {
+                root.read_with(cx, |root, _| {
+                    matches!(
+                        root.blocked_shield_refund_funding(utxo_id),
+                        Some(BlockedShieldRefundFunding::Unshield { .. })
+                    )
+                })
+            };
+            assert!(
+                unshield_offered(cx),
+                "the unreserved note covers the target"
+            );
+            reserve_in_recorded_setup(root, cx, &held);
+            assert!(
+                !unshield_offered(cx),
+                "a note an operation reserves can't fund the refund"
+            );
+            runtime.block_on(session.stop()).unwrap();
+        },
+    );
+}
+
+/// A press on a blocked Shield refund's funding offer that the Gas step drew before the offer
+/// changed opens nothing and shows the new offer.
+#[gpui::test]
+fn refund_funding_press_on_a_stale_offer_shows_the_new_offer(cx: &mut TestAppContext) {
+    let stubs = SwapStubs::start();
+    with_swap_view_and_store(
+        cx,
+        Some(stubs.rpc()),
+        |root, _, _, _, runtime, store, cx| {
+            root.update(cx, |root, _| enable_stub_chain(root, &stubs, 137));
+            let session = start_polygon_session(root, &stubs, runtime, store, cx);
+            hold_wrapped_native_note(root, &session, cx);
+            let utxo_id = blocked_shield_short_of_refund_gas(root, cx);
+
+            // The step last drew a swap that reuses stealth account #38, and the offer is
+            // Unshield by the press. The press shows Unshield and opens no form.
+            let drawn = BlockedShieldRefundFunding::Swap {
+                target: U256::from(1_500_000),
+                reuse: Some((ExecutorOperationId::random().unwrap(), 38)),
+            };
+            let forms = root.update(cx, |root, _| {
+                root.blocked_shield_refund_funding_options.insert(
+                    utxo_id,
+                    BlockedShieldRefundFundingState {
+                        funding: drawn,
+                        failure: None,
+                    },
+                );
+                root.unshield_forms.len()
+            });
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.open_blocked_shield_refund_funding(utxo_id, drawn, window, cx);
+                });
+            });
+            draw(cx);
+            let (stored, hint, forms_after) = root.read_with(cx, |root, cx| {
+                (
+                    root.blocked_shield_refund_funding_options
+                        .get(&utxo_id)
+                        .copied(),
+                    root.blocked_shield_refund_dialog_steps(utxo_id, cx)
+                        .gas
+                        .and_then(|step| step.hint)
+                        .unwrap_or_default(),
+                    root.unshield_forms.len(),
+                )
+            });
+            assert!(
+                matches!(
+                    stored,
+                    Some(BlockedShieldRefundFundingState {
+                        funding: BlockedShieldRefundFunding::Unshield { .. },
+                        failure: None,
+                    })
+                ),
+                "the press must keep the new offer and try no form"
+            );
+            assert_eq!(forms_after, forms, "the press must open no form");
+            assert!(
+                !hint.contains("#38"),
+                "the step must drop the old offer's account: {hint}"
+            );
             runtime.block_on(session.stop()).unwrap();
         },
     );

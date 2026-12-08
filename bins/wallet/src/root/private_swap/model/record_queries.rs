@@ -216,6 +216,108 @@ pub(in crate::root) fn setup_unresolved_below(
     })
 }
 
+/// Why registering the record's account in Public would stop a swap use that is unresolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::root) enum SwapUseWait {
+    /// An order job runs for the account, or signed orders of the use, or its delivery, can
+    /// still settle.
+    Unsettled,
+    /// The use is prepared with no order. The swap's Cancel preparation… abandons it.
+    Preparation,
+}
+
+/// What registering the record's account in Public waits for, from local data only:
+/// `order_job_running` says whether the swaps view runs an order job for the account.
+/// Registration stops the active swap use, so this follows that use rather than the record's
+/// latest swap, which can be an earlier one that ended. Each of its attempts must have
+/// settled and delivered, ended by a recorded death or a finalized expiry, or left only
+/// recovery. An orderbook rejection, a cancellation that was only submitted, or an expiry the
+/// wallet's clock alone reports leaves an attempt unresolved.
+pub(in crate::root) fn registration_swap_wait(
+    record: &ExecutorRecord,
+    order_job_running: bool,
+) -> Option<SwapUseWait> {
+    use crate::root::ui_helpers::now_unix;
+    use wallet_ops::vault::SwapDestinationOutcome;
+    if order_job_running {
+        return Some(SwapUseWait::Unsettled);
+    }
+    let swap_use = record
+        .swap_use(record.active_swap_use()?)
+        .filter(|swap_use| !swap_use.is_stopped())?;
+    let delivered = |outcome: &Option<SwapDestinationOutcome>| {
+        matches!(
+            outcome,
+            Some(SwapDestinationOutcome::Shielded { .. } | SwapDestinationOutcome::Held { .. })
+        )
+    };
+    match swap_use.role() {
+        SwapUseRole::Source { .. } => {}
+        // The delivery's orders are on the origin chain's record. The outcome they reported
+        // here tells whether the account still waits for them.
+        // shortcut: a refunded delivery (`Unfilled`) waits for good, and the Stealth accounts
+        // sheet's Add to Public is the way out. Read the linked origin record if this is hit.
+        SwapUseRole::Destination { outcome, .. } => {
+            return (!delivered(outcome)).then_some(SwapUseWait::Unsettled);
+        }
+        // shortcut: proceeds the proxy holds wait until withdrawn, with the same way out.
+        // A draft with nothing signed has sent nothing, so registration may end it.
+        SwapUseRole::PublicSourceDestination { swap, outcome, .. } => {
+            let ended = swap.is_finished(swap_use.is_stopped(), now_unix());
+            return (swap.path().is_some() && !delivered(outcome) && !ended)
+                .then_some(SwapUseWait::Unsettled);
+        }
+    }
+    if prepared_swap_use(record).is_some() {
+        return Some(SwapUseWait::Preparation);
+    }
+    // Orders from before swap uses belong to the account's first use.
+    let first = SwapUseId::first(record.operation());
+    record
+        .swap()
+        .into_iter()
+        .flat_map(wallet_ops::vault::SwapOperationRecord::orders)
+        .filter(|order| order.use_id().unwrap_or(first) == swap_use.id())
+        .any(|order| !attempt_resolved(record, order))
+        .then_some(SwapUseWait::Unsettled)
+}
+
+/// The order holding the hand-off of `order`'s trade: `order` itself, or another attempt of
+/// its use that delivered it.
+pub(super) fn delivery_order<'a>(
+    record: &'a ExecutorRecord,
+    order: &'a SwapOrderRecord,
+) -> &'a SwapOrderRecord {
+    record
+        .swap()
+        .and_then(|swap| swap.delivery_order(order))
+        .unwrap_or(order)
+}
+
+/// Whether nothing more of `order` can settle or deliver, as [`registration_swap_wait`] reads it.
+/// An Across refund resolves only once verified on the order holding the hand-off, since a
+/// later check can still find a fill; other providers' refunds are final when reported.
+fn attempt_resolved(record: &ExecutorRecord, order: &SwapOrderRecord) -> bool {
+    match swap_attempt_state(record, order) {
+        SwapOrderState::Refunding => {
+            let delivery = delivery_order(record, order);
+            !matches!(delivery.bridge(), Some(BridgeOrderTerms::Across(_)))
+                || delivery.observations().bridge_refund.is_some()
+        }
+        SwapOrderState::Done
+        | SwapOrderState::AttemptEnded(_)
+        | SwapOrderState::Superseded
+        | SwapOrderState::NotDelivered
+        | SwapOrderState::HeldOnDestination
+        | SwapOrderState::PreHookOnly { expired: true } => true,
+        SwapOrderState::Open => order.observations().expired.is_some(),
+        SwapOrderState::PreHookOnly { expired: false }
+        | SwapOrderState::Traded
+        | SwapOrderState::Bridging
+        | SwapOrderState::NeedsAttention => false,
+    }
+}
+
 /// Stopped preparations have no order UID but retain their account and signed-work history.
 pub(in crate::root) fn cancelled_swap_uses(
     record: &ExecutorRecord,

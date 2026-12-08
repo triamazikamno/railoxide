@@ -10,6 +10,7 @@ fn labels() -> SwapLabels {
         fill_hint: None,
         received: None,
         receiver: None,
+        held_in_account: false,
         minimum: None,
         uncovered_gas: None,
         order: None,

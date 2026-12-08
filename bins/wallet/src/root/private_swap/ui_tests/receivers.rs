@@ -134,10 +134,6 @@ fn swap_receiver_rejects_addresses_that_would_lose_the_proceeds(cx: &mut TestApp
                 receiver_rejection_message(SwapReceiverRejection::ZeroAddress),
             ),
             (
-                Address::repeat_byte(3).to_string(),
-                receiver_rejection_message(SwapReceiverRejection::Executor),
-            ),
-            (
                 railgun.to_string(),
                 receiver_rejection_message(SwapReceiverRejection::Railgun),
             ),
@@ -173,7 +169,6 @@ fn swap_receiver_rejects_addresses_that_would_lose_the_proceeds(cx: &mut TestApp
                     window,
                     cx,
                 );
-                // The swap's own stealth account can't receive: reuse a set-up one.
                 swaps.select_form_account(Some(operation), window, cx);
                 swaps.set_receive_to(ReceiveTo::PublicAddress, window, cx);
                 for (entered, problem) in &rejected {
@@ -204,6 +199,118 @@ fn swap_receiver_rejects_addresses_that_would_lose_the_proceeds(cx: &mut TestApp
                 // Another address, even another account of the wallet, can receive.
                 set_receiver_text(swaps, &Address::repeat_byte(4).to_string(), window, cx);
                 assert!(swaps.form.as_ref().unwrap().delivery.is_ok());
+                // The explicitly reused account may receive its own swap.
+                let executor = Address::repeat_byte(3);
+                set_receiver_text(swaps, &executor.to_string(), window, cx);
+                assert_eq!(
+                    swaps.form.as_ref().unwrap().delivery,
+                    Ok(SwapDelivery::External { receiver: executor })
+                );
+                // A swap whose use set the account up can't, even prefilled.
+                swaps.open_form(
+                    Some(operation),
+                    usdc,
+                    Some(dai),
+                    Some(U256::from(1_000_000)),
+                    None,
+                    SwapDelivery::External { receiver: executor },
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    swaps.form.as_ref().unwrap().delivery,
+                    Err(DeliveryProblem::Receiver(
+                        receiver_rejection_message(SwapReceiverRejection::Executor).into()
+                    ))
+                );
+            });
+        });
+    });
+}
+
+/// A swap whose receiver is its own reused account keeps that receiver, and the form accepts
+/// it, on the speed-up of its open order and on the retry once that order ended. Neither form
+/// reuses the account again, so the pair, the delivery kind and the receiver stay locked.
+#[gpui::test]
+fn a_reused_accounts_speed_up_and_retry_keep_it_as_receiver(cx: &mut TestAppContext) {
+    use wallet_ops::vault::{
+        SwapApprovalTokens, SwapObservation, SwapOrderObservations, SwapPreHookDeath,
+        SwapPreHookDeathCause, SwapSubmissionStatus,
+    };
+
+    let executor = Address::repeat_byte(3);
+    let delivery = SwapDelivery::External { receiver: executor };
+    with_approved_swap_view(cx, |_, swaps, executors, operation, _, cx| {
+        let mut approval = test_approval();
+        approval.delivery = delivery.clone();
+        approval.tokens = Some(SwapApprovalTokens {
+            sell: Address::repeat_byte(1),
+            buy: Address::repeat_byte(2),
+        });
+        let reuse = reused_account_use(executors, operation, approval);
+        let (uid, observed) = placed_order_in_use(
+            executors,
+            operation,
+            reuse,
+            delivery.clone(),
+            PlacedOrder {
+                uid_hash: 0x11,
+                hook_hash: 7,
+                valid_to: u32::try_from(now_unix() + 600).unwrap(),
+                speeds_up: None,
+            },
+            |bounds| bounds.gas_share_bps = Some(GAS_SHARE_BALANCED_BPS),
+        );
+        executors
+            .record_swap_submission(operation, uid, SwapSubmissionStatus::Accepted)
+            .unwrap();
+        let keeps_receiver = |swaps: &PrivateSwapsView, cx: &App| {
+            let form = swaps.form.as_ref().unwrap();
+            assert_eq!(form.delivery, Ok(delivery.clone()));
+            assert_eq!(
+                form.receiver_input.read(cx).value().to_string(),
+                executor.to_checksum(None)
+            );
+            assert!(!form.reuse_account && !form.chooses_accounts());
+            assert!(swaps.is_retry(form) && swaps.receive_to_locked(form));
+        };
+        cx.update(|window, cx| {
+            swaps.update(cx, |swaps, cx| {
+                swaps.reload_records();
+                assert!(swaps.open_speed_up_form(operation, window, cx));
+                let form = swaps.form.as_ref().unwrap();
+                assert_eq!(form.speed_up.as_ref().map(|open| open.uid), Some(uid));
+                keeps_receiver(swaps, cx);
+            });
+        });
+
+        // The order expired with its pre-hook never run, and the swap is retried.
+        let ended = SwapObservation {
+            block: observed.block(),
+            transaction_hash: None,
+        };
+        executors
+            .record_swap_observations(
+                operation,
+                uid,
+                SwapOrderObservations {
+                    pre_hook_dead: Some(SwapPreHookDeath {
+                        cause: SwapPreHookDeathCause::Expired,
+                        observation: ended,
+                    }),
+                    expired: Some(ended),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        cx.update(|window, cx| {
+            swaps.update(cx, |swaps, cx| {
+                swaps.reload_records();
+                swaps.open_existing_form(operation, window, cx);
+                let form = swaps.form.as_ref().unwrap();
+                assert_eq!(form.operation, Some(operation));
+                assert!(form.speed_up.is_none());
+                keeps_receiver(swaps, cx);
             });
         });
     });
@@ -734,6 +841,22 @@ fn external_swaps_show_their_delivery_and_recover_only_the_sell_token(cx: &mut T
                 let card = model::swap_card_line(stage, &labels);
                 assert_eq!(card.detail, format!("Delivered {received} to Cold wallet"));
                 assert!(no_private_balance(&steps, &card));
+                // The outcome card says the swap's own reused account holds what it received.
+                let done = SwapOrderState::Done;
+                assert_eq!(
+                    swaps.outcome_destination(record, &delivery, done, cx),
+                    "delivered to Cold wallet"
+                );
+                let own = SwapDelivery::External {
+                    receiver: record.address().unwrap(),
+                };
+                assert_eq!(
+                    swaps.outcome_destination(record, &own, done, cx),
+                    format!(
+                        "delivered to stealth account #{} · held in this account",
+                        record.index()
+                    )
+                );
                 // My orders names the receiver, and the swap ends Delivered rather than Filled.
                 let rows = swaps.order_rows_for_test(cx);
                 assert!(

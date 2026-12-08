@@ -1,5 +1,9 @@
 use super::*;
 
+mod self_receiving;
+
+use self_receiving::{ExternalOrders, self_receiving_orders};
+
 // A new swap is planned, priced, and approved for its reserved executor before any setup is
 // paid. The approval outlives the session, and hooks are signed only for a plan made from the
 // confirmed delegation.
@@ -730,6 +734,23 @@ async fn external_order_pays_the_approved_receiver_without_a_post_hook() {
             .downcast_ref::<SwapReceiverRejection>(),
         Some(&SwapReceiverRejection::ZeroAddress)
     );
+    // The use set this account up fresh, so the account can't receive its own swap.
+    let to_itself = review(Address::ZERO, SwapDelivery::External { receiver: executor });
+    owner
+        .record_swap_approval(
+            operation,
+            crate::vault::SwapUseId::first(operation),
+            to_itself
+                .approval(to_itself.suggested_private_minimum(), true)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        issue!(&to_itself)
+            .unwrap_err()
+            .downcast_ref::<SwapReceiverRejection>(),
+        Some(&SwapReceiverRejection::Executor)
+    );
     owner
         .record_swap_approval(
             operation,
@@ -827,7 +848,7 @@ async fn external_order_pays_the_approved_receiver_without_a_post_hook() {
         ..SwapOrderObservations::default()
     };
     store
-        .record_swap_observations(operation, saved.uid(), expired)
+        .record_swap_observations(operation, saved.uid(), expired.clone())
         .unwrap();
     // The fixture expires the order immediately; a real expiry also advances the deadline.
     tokio::time::sleep(Duration::from_millis(1_100)).await;
@@ -885,6 +906,28 @@ async fn external_order_pays_the_approved_receiver_without_a_post_hook() {
             crate::ExecutorAsset::Erc20(WETH)
         ]
     );
+
+    // A use that reuses the account may deliver to the account itself: its first order, and
+    // the retry after that order ends.
+    let self_receiving = review(WETH, SwapDelivery::External { receiver: executor });
+    let orders = ExternalOrders {
+        owner: &owner,
+        store: &store,
+        delegated,
+        executor,
+        swap_profile: &swap_profile,
+        quote: &quote,
+        isolation,
+        transaction: &transaction,
+        input: &input,
+        output_pois: &output_pois,
+        authorization: &authorization,
+        orderbook: &orderbook,
+        anchors: &anchors,
+        tokens: &tokens,
+        submissions: &submissions,
+    };
+    self_receiving_orders(&orders, &self_receiving, &expired, gas_price_wei).await;
 
     orderbook_task.abort();
     owner.shutdown().await;

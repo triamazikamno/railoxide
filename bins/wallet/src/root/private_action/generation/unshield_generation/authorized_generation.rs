@@ -31,11 +31,11 @@ impl WalletRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Debug UI fixture: a `delivery:` mode's form is held, so approving must prove and send
-        // nothing.
+        // Debug UI fixture: approving a `delivery:` mode's held form or a `refund:` mode's
+        // funding form must prove and send nothing.
         #[cfg(debug_assertions)]
         {
-            if crate::root::private_swap::ui_fixture_holds_delivery() {
+            if crate::root::private_swap::ui_fixture_stops_unshield() {
                 self.set_unshield_form_error(key, "The UI fixture's form sends nothing.", cx);
                 return;
             }

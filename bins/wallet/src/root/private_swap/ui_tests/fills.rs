@@ -851,6 +851,7 @@ fn a_refund_on_another_attempt_is_recovered_only_after_its_verified_refund(
 }
 
 fn across_refund_recovery(cx: &mut TestAppContext, split: bool) {
+    use crate::root::private_swap::{SwapUseWait, registration_swap_wait};
     use alloy::eips::BlockNumHash;
     use alloy::primitives::{B256, Bytes};
     use alloy::sol_types::SolCall;
@@ -996,6 +997,11 @@ fn across_refund_recovery(cx: &mut TestAppContext, split: bool) {
             stage(cx, &shields),
             SwapStage::Order(SwapOrderState::Refunding)
         );
+        // Across's report alone can still give way to a fill, so Add to Public waits.
+        assert_eq!(
+            registration_swap_wait(&record(), false),
+            Some(SwapUseWait::Unsettled)
+        );
         // Split, Check status asks Across about the expired attempt, which holds the deposit.
         // The retry holds no hand-off, and a check of it would ask nothing.
         if let Some(stubs) = &stubs {
@@ -1040,6 +1046,7 @@ fn across_refund_recovery(cx: &mut TestAppContext, split: bool) {
             stage(cx, &shields),
             SwapStage::Order(SwapOrderState::Refunding)
         );
+        assert_eq!(registration_swap_wait(&record(), false), None);
         shields.push(recover(4, 55));
         assert_eq!(stage(cx, &shields), SwapStage::Recovered);
     });

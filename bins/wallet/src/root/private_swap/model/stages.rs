@@ -311,10 +311,7 @@ pub(in crate::root) fn swap_order_stage(
     // Across refund reaches it later, and surplus kept there can be recovered before, so only
     // a recovery after the verified refund returned it. Without that refund, none did. A trade
     // delivered by another attempt of its use takes that attempt's refund.
-    let delivery = record
-        .swap()
-        .and_then(|swap| swap.delivery_order(order))
-        .unwrap_or(order);
+    let delivery = delivery_order(record, order);
     let stranded_since = match (state, delivery.bridge()) {
         (SwapOrderState::Refunding, Some(BridgeOrderTerms::Across(_))) => delivery
             .observations()

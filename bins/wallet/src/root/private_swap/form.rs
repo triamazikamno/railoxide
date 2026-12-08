@@ -1412,6 +1412,9 @@ pub(super) struct SwapForm {
     /// The form speeds this open order up: its order is planned from that order's record, its
     /// terms are fixed, and only the Minimum, through the gas share, can change.
     speed_up: Option<SpeedUpOrder>,
+    /// The native amount, in wei, that a blocked Shield's refund needs, when its refund dialog
+    /// opened this form to fund that gas. The form shows it beside the minimum received.
+    refund_gas_target: Option<U256>,
     details_open: bool,
     /// The setup broadcaster popover. Presses elsewhere in the form close it, so a fee token
     /// list opened inside it stays usable.
