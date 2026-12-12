@@ -6,6 +6,7 @@ members = [
     "crates/broadcaster-monitor-gpui",
     "crates/browser-frontend",
     "crates/dapp-gateway-protocol",
+    "crates/erc7730",
     "crates/railgun-ui",
     "crates/ui",
     "crates/wallet-ops",
