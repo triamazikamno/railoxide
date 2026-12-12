@@ -7,7 +7,7 @@ use alloy::{
 };
 
 /// Positional values preserve the shape even when several formats name its fields differently.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Address(Address),
     Bool(bool),

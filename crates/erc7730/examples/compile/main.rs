@@ -20,7 +20,7 @@ mod generate;
 mod signature;
 mod source;
 
-// ethereum/clear-signing-erc7730-registry 39ec54235d61581ada2ce7db92a2b50703e729a4
+const REVISION: &str = "39ec54235d61581ada2ce7db92a2b50703e729a4";
 // SHA-256 over index.calldata.json and every referenced descriptor and include.
 const PIN: &str = "965cad3eb640457839a0b39dec9510fd3a902842f9ae5d4d393ad42ca4fc9731";
 
@@ -46,6 +46,18 @@ fn main() -> Result<()> {
     fs::create_dir(output)?;
     fs::write(output.join("decoders.rs"), &rust)?;
     fs::write(output.join("registry.msgpack"), &data)?;
+    let source = "https://github.com/ethereum/clear-signing-erc7730-registry";
+    fs::write(
+        output.join("SOURCES.md"),
+        format!(
+            "# ERC-7730 calldata registry\n\n\
+             [Ethereum registry contributors]({source}/tree/{REVISION}), \
+             [CC0 1.0]({source}/blob/{REVISION}/LICENSE.md)\n\n\
+             Revision `{REVISION}`\n\n\
+             Reproduce with `crates/erc7730/update.py REGISTRY --check` from the workspace root.\n\n\
+             Registry inputs SHA-256 `{actual}`\n"
+        ),
+    )?;
     println!("{} decoder bytes, {} data bytes", rust.len(), data.len());
     Ok(())
 }

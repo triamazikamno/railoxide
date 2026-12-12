@@ -4920,6 +4920,7 @@ name = "erc7730"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "chrono",
  "eyre",
  "rmp-serde",
  "serde",
