@@ -13,6 +13,7 @@ fn indexed_artifact_official_source_ignores_stored_custom_fields() {
     settings.indexed_artifacts.concurrency = Some(0);
     settings.indexed_artifacts.max_in_flight_bytes = Some(1024 * 1024 * 1024 + 1);
     settings.indexed_artifacts.amount_statistics_ipns_name = Some("not-an-ipns-name".to_string());
+    settings.indexed_artifacts.site_lists_ipns_name = Some("not-an-ipns-name".to_string());
 
     settings
         .validate()
@@ -58,6 +59,14 @@ fn indexed_artifact_official_source_ignores_stored_custom_fields() {
         source.amount_statistics_ipns_name.as_deref(),
         Some(crate::settings::OFFICIAL_AMOUNT_STATISTICS_IPNS_NAME)
     );
+    let site_lists = crate::settings::build_site_list_source(&settings)
+        .expect("valid settings")
+        .expect("official site-list source");
+    assert_eq!(
+        site_lists.ipns_name,
+        crate::settings::OFFICIAL_SITE_LISTS_IPNS_NAME
+    );
+    assert_eq!(&site_lists.artifacts, source);
 }
 
 #[test]
@@ -75,6 +84,9 @@ fn indexed_artifact_custom_source_builds_effective_config() {
     settings.indexed_artifacts.max_manifest_age_secs = Some(3_600);
     let statistics_name = "k51qzi5uqu5dicmabkge4lkunc4bkd198u9xicp5espmw5zdzbafkez7hyh5ft";
     settings.indexed_artifacts.amount_statistics_ipns_name = Some(statistics_name.to_string());
+    // Any valid IPNS name other than the statistics one; the padding checks trimming.
+    let site_lists_name = OFFICIAL_INDEXED_ARTIFACT_IPNS_NAME;
+    settings.indexed_artifacts.site_lists_ipns_name = Some(format!("  {site_lists_name}  "));
 
     let configs = build_effective_chain_configs(&settings).expect("build effective configs");
     let ethereum = configs.get(1).expect("ethereum config");
@@ -116,6 +128,12 @@ fn indexed_artifact_custom_source_builds_effective_config() {
         source.amount_statistics_ipns_name.as_deref(),
         Some(statistics_name)
     );
+
+    let site_lists = crate::settings::build_site_list_source(&settings)
+        .expect("valid settings")
+        .expect("site-list source");
+    assert_eq!(site_lists.ipns_name, site_lists_name);
+    assert_eq!(&site_lists.artifacts, source);
 }
 
 #[test]
@@ -157,6 +175,7 @@ fn indexed_artifact_defaults_apply_to_custom_source_limits() {
     );
     settings.indexed_artifacts.gateway_urls = vec!["https://gateway.example".to_string()];
     settings.indexed_artifacts.amount_statistics_ipns_name = Some("  ".to_string());
+    settings.indexed_artifacts.site_lists_ipns_name = Some("  ".to_string());
 
     let configs = build_effective_chain_configs(&settings).expect("build effective configs");
     let source = configs
@@ -176,6 +195,26 @@ fn indexed_artifact_defaults_apply_to_custom_source_limits() {
     );
     // An empty name is accepted and leaves no name, so sync-service makes no statistics request.
     assert_eq!(source.amount_statistics_ipns_name, None);
+    // Likewise an empty site-lists name leaves no source, so no site-list request is made.
+    assert!(
+        crate::settings::build_site_list_source(&settings)
+            .expect("valid settings")
+            .is_none()
+    );
+}
+
+#[test]
+fn disabled_indexed_artifacts_have_no_site_list_source() {
+    let mut settings = WalletSettings::default();
+    settings.indexed_artifacts = crate::settings::IndexedArtifactSettings::disabled_preset();
+    settings.indexed_artifacts.site_lists_ipns_name =
+        Some(OFFICIAL_INDEXED_ARTIFACT_IPNS_NAME.to_string());
+
+    assert!(
+        crate::settings::build_site_list_source(&settings)
+            .expect("valid settings")
+            .is_none()
+    );
 }
 
 #[test]
@@ -194,6 +233,10 @@ fn indexed_artifact_custom_source_validation_rejects_missing_source() {
     settings.indexed_artifacts.concurrency = Some(0);
     settings.indexed_artifacts.max_in_flight_bytes = Some(1024 * 1024 * 1024 + 1);
     settings.indexed_artifacts.amount_statistics_ipns_name = Some("not-an-ipns-name".to_string());
+    settings.indexed_artifacts.site_lists_ipns_name = Some(format!(
+        "https://gateway.example/ipfs/{}",
+        crate::settings::OFFICIAL_SITE_LISTS_IPNS_NAME
+    ));
 
     let err = settings
         .validate()
@@ -226,6 +269,11 @@ fn indexed_artifact_custom_source_validation_rejects_missing_source() {
         err.messages
             .iter()
             .any(|message| message.contains("indexed_artifacts.amount_statistics_ipns_name"))
+    );
+    assert!(
+        err.messages
+            .iter()
+            .any(|message| message.contains("indexed_artifacts.site_lists_ipns_name"))
     );
 }
 

@@ -96,6 +96,8 @@ pub struct GatewayWalletState {
     pub token_registry: Option<Arc<crate::settings::EffectiveTokenRegistry>>,
     pub public_balance_cache: crate::PublicBalanceCache,
     pub public_transaction_tracker: crate::PublicTransactionTracker,
+    /// The open session store's site lists, which name the providers on connect prompts.
+    pub site_lists: Option<Arc<crate::HeldSiteLists>>,
 }
 impl GatewayWalletState {
     fn chain_choice(&self, id: u64) -> GatewayChainChoice {
@@ -164,6 +166,8 @@ impl GatewayWalletState {
             && self.default_chain_id == other.default_chain_id
             && self.token_registry == other.token_registry
             && self.native_currencies == other.native_currencies
+            && self.site_lists.as_ref().map(Arc::as_ptr)
+                == other.site_lists.as_ref().map(Arc::as_ptr)
     }
     fn same_accounts(&self, other: &Self) -> bool {
         self.public_accounts.len() == other.public_accounts.len()
@@ -224,6 +228,9 @@ pub struct GatewayConnectPrompt {
     pub chains: Vec<GatewayChainChoice>,
     #[serde(serialize_with = "railgun_ui::chain_id::optional::serialize")]
     pub default_chain_id: Option<u64>,
+    /// Display names of the providers whose phishing list names the site. Never the lists.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub phishing_lists: Vec<String>,
 }
 /// Desktop-local list, never included in the peer's general state snapshot.
 #[derive(Clone, PartialEq, Eq)]

@@ -527,10 +527,11 @@ fn released_v10_protocol_overrides_are_dropped_and_other_settings_kept() {
     fs::remove_dir_all(root_dir).unwrap();
 }
 
-/// Released versions store this section without `amount_statistics_ipns_name` and reject unknown
-/// fields, so an unset name must load from and save back to the released shape.
+/// Released versions store this section without `amount_statistics_ipns_name` or
+/// `site_lists_ipns_name` and reject unknown fields, so unset names must load from and save back
+/// to the released shape.
 #[test]
-fn released_indexed_artifact_settings_round_trip_without_amount_statistics_name() {
+fn released_indexed_artifact_settings_round_trip_without_optional_ipns_names() {
     let released = json!({
         "source_mode": "custom",
         "publisher_pubkey": format!("0x{}", "11".repeat(32)),
@@ -544,5 +545,6 @@ fn released_indexed_artifact_settings_round_trip_without_amount_statistics_name(
     let loaded: crate::settings::IndexedArtifactSettings =
         serde_json::from_value(released.clone()).expect("released indexed artifact settings");
     assert_eq!(loaded.amount_statistics_ipns_name, None);
+    assert_eq!(loaded.site_lists_ipns_name, None);
     assert_eq!(serde_json::to_value(&loaded).unwrap(), released);
 }

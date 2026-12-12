@@ -41,3 +41,5 @@ Open **Browser pairing** in the desktop sidebar, above the network status pill. 
 Choose RailOxide in the dapp's wallet selector. EIP-6963 discovery coexists with Brave Wallet by default and leaves Brave's global wallet setting under your control.
 
 For older dapps, **Use window.ethereum** and **Appear as MetaMask** are separate opt-ins, both off by default. They live with the toolbar mode behind the settings (gear) menu in the popup header. The first attempts to install RailOxide as `window.ethereum`; another wallet can prevent replacement. The second advertises MetaMask compatibility. Reload dapp pages after changing either preference.
+
+When a phishing list held by the desktop app names the site, the connection request shows a warning right below the site, for example `This site is on the MetaMask phishing list. Reject the request unless you know the listing is wrong.` The desktop app checks the site and sends the extension only the names of the lists that name it; the extension never holds a list. **Connect** stays enabled. An extension built before the warning was added shows the request without it.

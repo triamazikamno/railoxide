@@ -195,6 +195,9 @@ impl WalletRoot {
                     Vec::new()
                 },
                 default_chain_id: unlocked.then_some(self.last_evm_chain),
+                site_lists: self
+                    .site_lists_receiver()
+                    .map(|lists| Arc::clone(&lists.borrow())),
                 ..GatewayWalletState::default()
             };
             if unlocked {
@@ -221,6 +224,43 @@ impl WalletRoot {
                 true
             });
         }
+    }
+
+    /// Follows the open session store's site lists, so open reviews re-render and pending connect
+    /// prompts are rebuilt whenever they change. One store is watched at a time; the watch of a
+    /// store that lock or a reset replaced ends at its next change.
+    pub(in crate::root) fn watch_site_lists(&mut self, cx: &Context<'_, Self>) {
+        let Some(mut lists) = self.site_lists_receiver() else {
+            return;
+        };
+        if self
+            .gateway
+            .site_lists_watch
+            .as_ref()
+            .is_some_and(|(watched, _)| watched.same_channel(&lists))
+        {
+            return;
+        }
+        let watched = lists.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                // Lists that loaded before the watch began are published at once.
+                let current = this.update(cx, |root, cx| {
+                    let current = root
+                        .site_lists_receiver()
+                        .is_some_and(|current| current.same_channel(&lists));
+                    if current {
+                        root.publish_gateway_desktop_state();
+                        cx.notify();
+                    }
+                    current
+                });
+                if !matches!(current, Ok(true)) || lists.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        self.gateway.site_lists_watch = Some((watched, task));
     }
 
     /// Resolve the accounts behind the current permissions once per snapshot,

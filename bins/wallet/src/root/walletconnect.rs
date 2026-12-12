@@ -107,6 +107,8 @@ pub(in crate::root) use account_select::{
     walletconnect_account_select_items,
 };
 pub(in crate::root) use render::walletconnect_logo_with_presence;
+#[cfg(debug_assertions)]
+pub(in crate::root) use ui_fixture::site_lists as ui_fixture_site_lists;
 
 use fee::WalletConnectFeeState;
 pub(super) use fee::WalletConnectReviewedFeeProjection;

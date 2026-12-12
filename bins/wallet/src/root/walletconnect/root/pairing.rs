@@ -1,3 +1,5 @@
+use super::super::intent::walletconnect_site_list_risk;
+use super::request_actions::render_walletconnect_intent_risk;
 use super::*;
 
 impl WalletRoot {
@@ -196,6 +198,7 @@ impl WalletRoot {
         &self,
         root: &Entity<Self>,
         proposal: &WalletConnectProposalUi,
+        site_lists: &wallet_ops::HeldSiteLists,
     ) -> gpui::Div {
         let now = current_unix_seconds();
         let expired = proposal.proposal.is_expired(now);
@@ -242,6 +245,10 @@ impl WalletRoot {
             public_account_walletconnect_label,
         );
         let mut card = walletconnect_subpanel("Session proposal")
+            .children(
+                walletconnect_site_list_risk(site_lists, &proposal.proposal.peer_metadata.url)
+                    .map(|risk| render_walletconnect_intent_risk("session-proposal", 0, &risk)),
+            )
             .child(walletconnect_metadata_block(
                 &proposal.proposal.peer_metadata,
             ))
@@ -308,6 +315,22 @@ impl WalletRoot {
         )
     }
 
+    /// The pending proposal, for Connect dapp or Reject to answer.
+    fn answerable_walletconnect_proposal(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<WalletConnectProposalUi> {
+        let proposal = self.walletconnect.pending_proposal.clone()?;
+        // Debug UI fixture: the canned proposal has no dapp to answer, so this stops here.
+        #[cfg(debug_assertions)]
+        if self.refuse_ui_fixture_proposal(&proposal, cx) {
+            return None;
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = cx;
+        Some(proposal)
+    }
+
     pub(in crate::root::walletconnect) fn approve_walletconnect_proposal(
         &mut self,
         window: &mut Window,
@@ -316,7 +339,7 @@ impl WalletRoot {
         if self.walletconnect.approving_proposal {
             return;
         }
-        let Some(proposal_ui) = self.walletconnect.pending_proposal.clone() else {
+        let Some(proposal_ui) = self.answerable_walletconnect_proposal(cx) else {
             return;
         };
         let Some(selected_account) = self.selected_walletconnect_public_account().cloned() else {
@@ -681,7 +704,7 @@ impl WalletRoot {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(proposal_ui) = self.walletconnect.pending_proposal.clone() else {
+        let Some(proposal_ui) = self.answerable_walletconnect_proposal(cx) else {
             return;
         };
         let context = match self.walletconnect_client_context(cx) {

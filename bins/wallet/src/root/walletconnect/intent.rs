@@ -4,9 +4,11 @@ use gpui::{Pixels, px};
 use railgun_ui::{format_usd_micro_value, native_currency_icon_asset_path};
 use serde_json::Value;
 use wallet_ops::{
-    TokenAnchorRateCache, WalletConnectDecodedCallKind, WalletConnectDecodedTransaction,
-    WalletConnectEvmTransaction, WalletConnectParsedRequest,
+    HeldSiteLists, TokenAnchorRateCache, WalletConnectDecodedCallKind,
+    WalletConnectDecodedTransaction, WalletConnectEvmTransaction, WalletConnectParsedRequest,
+    is_bidi_control, sanitize_display_name,
     settings::{EffectiveChainConfig, EffectiveTokenRegistry},
+    site_list_provider_names,
     vault::{PublicAccountMetadata, PublicAddressBookEntry},
 };
 
@@ -29,6 +31,8 @@ pub(super) struct WalletConnectIntentContext<'a> {
     pub(super) anchor_rates: &'a TokenAnchorRateCache,
     pub(super) public_accounts: &'a [PublicAccountMetadata],
     pub(super) public_address_book: &'a [PublicAddressBookEntry],
+    /// The phishing site lists held when the review renders.
+    pub(super) site_lists: &'a HeldSiteLists,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,12 +241,24 @@ pub(super) struct WalletConnectParty {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum WalletConnectRisk {
-    UnlimitedAllowance { spender: Address },
-    ForeignTransferSource { source: Address },
+    /// The display names of the providers whose phishing list names the requesting site.
+    ListedSite {
+        providers: Vec<String>,
+    },
+    UnlimitedAllowance {
+        spender: Address,
+    },
+    ForeignTransferSource {
+        source: Address,
+    },
     AttachedNativeValue(WalletConnectNativeAmount),
-    UndecodedContractCall { selector: Option<[u8; 4]> },
+    UndecodedContractCall {
+        selector: Option<[u8; 4]>,
+    },
     UnrecognizedTypedData,
-    WouldRevert { reason: String },
+    WouldRevert {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -352,6 +368,7 @@ impl WalletConnectRisk {
     #[must_use]
     pub(super) fn authorization_label(&self) -> String {
         match self {
+            Self::ListedSite { providers } => format!("On {}", site_list_phrase(providers)),
             Self::UnlimitedAllowance { spender } => format!(
                 "Unlimited allowance: spender {} keeps continuing token authority",
                 spender.to_checksum(None)
@@ -373,6 +390,34 @@ impl WalletConnectRisk {
             Self::WouldRevert { reason } => format!("Simulation would revert: {reason}"),
         }
     }
+}
+
+/// `the MetaMask phishing list`, or `the MetaMask and Example phishing lists`.
+fn site_list_phrase(providers: &[String]) -> String {
+    match providers {
+        [rest @ .., last] if !rest.is_empty() => {
+            format!("the {} and {last} phishing lists", rest.join(", "))
+        }
+        _ => format!("the {} phishing list", providers.concat()),
+    }
+}
+
+/// The review's warning about a site that `providers` list.
+pub(super) fn walletconnect_site_list_warning(providers: &[String]) -> String {
+    format!(
+        "This site is on {}. Reject the request unless you know the listing is wrong.",
+        site_list_phrase(providers)
+    )
+}
+
+/// The risk of a request from `peer_url` when a held list names its host. A URL without a host
+/// is not checked. Makes no request.
+pub(super) fn walletconnect_site_list_risk(
+    site_lists: &HeldSiteLists,
+    peer_url: &str,
+) -> Option<WalletConnectRisk> {
+    let providers = site_list_provider_names(site_lists, &walletconnect_peer_host(peer_url)?);
+    (!providers.is_empty()).then_some(WalletConnectRisk::ListedSite { providers })
 }
 
 pub(super) fn walletconnect_simulation_risk(
@@ -507,6 +552,10 @@ pub(super) fn build_walletconnect_intent<'a>(
         }
     }
 
+    if let Some(risk) = walletconnect_site_list_risk(context.site_lists, &request.binding.peer_url)
+    {
+        risks.insert(0, risk);
+    }
     let hero = WalletConnectHero {
         verb: action.verb(),
         summary: hero_summary,
@@ -536,44 +585,18 @@ pub(super) fn build_walletconnect_intent<'a>(
 }
 
 fn walletconnect_peer_provenance(name: &str, url: &str) -> WalletConnectPeerProvenance {
-    let site = reqwest::Url::parse(url)
+    WalletConnectPeerProvenance {
+        site: walletconnect_peer_host(url).unwrap_or_else(|| "Unknown peer site".to_owned()),
+        dapp_name: sanitize_display_name(name),
+    }
+}
+
+/// The lowercase host of a dapp's URL, or `None` when the URL has none.
+fn walletconnect_peer_host(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
         .filter(|host| !host.is_empty())
-        .unwrap_or_else(|| "Unknown peer site".to_owned());
-    WalletConnectPeerProvenance {
-        site,
-        dapp_name: sanitize_walletconnect_display_name(name),
-    }
-}
-
-fn sanitize_walletconnect_display_name(value: &str) -> Option<String> {
-    const MAX_DISPLAY_NAME_CHARS: usize = 80;
-    let mut sanitized = String::new();
-    let mut pending_space = false;
-    for character in value.chars() {
-        if character.is_control() || is_bidi_control(character) || character.is_whitespace() {
-            pending_space = !sanitized.is_empty();
-            continue;
-        }
-        if pending_space {
-            sanitized.push(' ');
-            pending_space = false;
-        }
-        sanitized.push(character);
-    }
-    let sanitized = sanitized
-        .chars()
-        .take(MAX_DISPLAY_NAME_CHARS)
-        .collect::<String>();
-    (!sanitized.is_empty()).then_some(sanitized)
-}
-
-pub(super) const fn is_bidi_control(character: char) -> bool {
-    matches!(
-        character,
-        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}'
-    )
 }
 
 pub(super) fn walletconnect_selected_account_provenance_visible(
@@ -1281,7 +1304,7 @@ fn typed_data_summary(value: &Value) -> WalletConnectTypedDataSummary {
         .and_then(Value::as_object)
         .and_then(|domain| domain.get("name"))
         .and_then(Value::as_str)
-        .and_then(sanitize_walletconnect_display_name);
+        .and_then(sanitize_display_name);
     let primary_type = value
         .get("primaryType")
         .and_then(Value::as_str)

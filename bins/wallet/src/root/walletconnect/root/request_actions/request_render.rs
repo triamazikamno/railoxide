@@ -7,6 +7,19 @@ impl WalletRoot {
         request: &WalletConnectRequestUi,
         content_width: Pixels,
     ) -> gpui::Div {
+        let site_lists = self.held_site_lists();
+        self.render_walletconnect_request_with_site_lists(root, request, content_width, &site_lists)
+    }
+
+    /// `render_walletconnect_request` checking the site against `site_lists` in place of the
+    /// held lists.
+    pub(in crate::root::walletconnect) fn render_walletconnect_request_with_site_lists(
+        &self,
+        root: &Entity<Self>,
+        request: &WalletConnectRequestUi,
+        content_width: Pixels,
+        site_lists: &wallet_ops::HeldSiteLists,
+    ) -> gpui::Div {
         if let WalletConnectParsedRequest::WalletAddEthereumChain {
             chain_id,
             definition,
@@ -19,6 +32,10 @@ impl WalletRoot {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .children(
+                    walletconnect_site_list_risk(site_lists, &request.binding.peer_url)
+                        .map(|risk| render_walletconnect_intent_risk(&request.key, 0, &risk)),
+                )
                 .child(walletconnect_kv_row(
                     "Site",
                     request.binding.peer_url.clone(),
@@ -64,7 +81,7 @@ impl WalletRoot {
             }
             return content;
         }
-        let intent_context = match self.walletconnect_intent_context(request) {
+        let intent_context = match self.walletconnect_intent_context(request, site_lists) {
             Ok(context) => context,
             Err(message) => {
                 return div().w_full().child(
@@ -283,16 +300,15 @@ impl WalletRoot {
         };
         let in_flight = self.walletconnect.request_actions.contains(request_key);
         let locally_expired = !request.approval_admitted(current_unix_seconds());
+        let site_lists = self.held_site_lists();
         let (intent_context_available, unlimited_allowance) = match &request.parsed {
             WalletConnectParsedRequest::WalletAddEthereumChain { .. } => (true, false),
-            _ => match self.walletconnect_intent_context(request) {
+            _ => match self.walletconnect_intent_context(request, &site_lists) {
                 Ok(context) => {
                     let intent = build_walletconnect_intent(request, context);
                     (
                         true,
-                        intent.risks.iter().any(|risk| {
-                            matches!(risk, &WalletConnectRisk::UnlimitedAllowance { .. })
-                        }),
+                        walletconnect_risks_grant_unlimited_allowance(&intent.risks),
                     )
                 }
                 Err(_) => (false, false),
@@ -383,6 +399,7 @@ impl WalletRoot {
     }
 
     pub(in crate::root) fn gateway_request_summaries(&self) -> Vec<(String, String)> {
+        let site_lists = self.held_site_lists();
         self.walletconnect
             .pending_requests
             .values()
@@ -409,7 +426,9 @@ impl WalletRoot {
                         ),
                     ));
                 }
-                let context = self.walletconnect_intent_context(request).ok()?;
+                let context = self
+                    .walletconnect_intent_context(request, &site_lists)
+                    .ok()?;
                 Some((
                     approval_id.clone(),
                     build_walletconnect_intent(request, context).authorization,
@@ -418,10 +437,11 @@ impl WalletRoot {
             .collect()
     }
 
-    pub(super) fn walletconnect_intent_context(
-        &self,
+    pub(super) fn walletconnect_intent_context<'a>(
+        &'a self,
         request: &WalletConnectRequestUi,
-    ) -> Result<WalletConnectIntentContext<'_>, &'static str> {
+        site_lists: &'a wallet_ops::HeldSiteLists,
+    ) -> Result<WalletConnectIntentContext<'a>, &'static str> {
         let chain_id = parse_caip2_chain_id(&request.item.chain_id)
             .ok_or("This request does not identify a supported EVM chain.")?;
         let chain = self
@@ -435,6 +455,7 @@ impl WalletRoot {
             anchor_rates: &self.public_broadcaster_anchor_cache,
             public_accounts: &self.public_accounts,
             public_address_book: &self.public_address_book,
+            site_lists,
         })
     }
 }

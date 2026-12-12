@@ -88,6 +88,22 @@ Matching against your amount, notes and history happens on your device. The hint
 - The number of deposits large enough to fund an exit is a lower bound.
 - A good factor does not make a transaction unlinkable. Observers can also use timing, the gas payer, recipient history and other signals the hints do not cover.
 
+## Phishing Site Lists
+
+When a site in the paired browser or a WalletConnect dapp asks to connect, sign or send, the review warns if the site is on a phishing list the wallet holds, for example "This site is on the MetaMask phishing list." The warning never blocks an action or adds a confirmation. Today the only list is MetaMask's `eth-phishing-detect`.
+
+The indexed artifact source publishes the lists as signed snapshots. The wallet resolves the source's site-lists IPNS name and downloads each list as a whole snapshot through the artifact gateways when a wallet unlocks, then once an hour until it locks. A snapshot it already holds is not downloaded again. Every wallet using the same source fetches the same bytes. No request depends on the sites you visit, the dapps you connect or which dialog is open. The requests use the active network mode, like other artifact downloads. A custom indexed artifact source without a site-lists IPNS name, or disabled indexed artifacts, means nothing is fetched and sites aren't checked against any list.
+
+Wallets that read site lists resolve one more IPNS name than older versions, so an artifact gateway can tell which range of versions a wallet belongs to. Other artifact requests already reveal about as much.
+
+The wallet checks the publisher's signature on the manifest that names the snapshots, and each snapshot's hash and size, before using them. It keeps them in the public cache outside the encrypted vault. The stored lists hold no wallet data, and Reset public sync caches clears them.
+
+Matching happens on your device, and the site's host is not sent anywhere to check it. The check has limits:
+
+- Only entries that name a host are applied. An entry that names a single page on a shared host, such as a page under `sites.google.com`, is not.
+- A site in the paired browser is checked by the origin the browser reports. A WalletConnect dapp declares its own URL, so a phishing dapp can give a real site's address and pass the check. The warning still appears when a dapp declares a listed host.
+- The wallet shows nothing for a site no list covers. That doesn't make the site safe. Lists miss new phishing sites, and the wallet uses only the lists its source publishes.
+
 ## Browser Extension
 
 A paired browser extension is wallet UI. It can show the selected accounts and their balances and edit chain settings, including RPC endpoints that bypass Tor. If you turn on Allow unlocking for the pairing, which is off by default, it can also unlock the wallet with the vault password and any mnemonic passphrase typed into it. Its own confirmations, such as the one for bypassing Tor, run in the browser. Settings saved from the extension stay after you remove the pairing. The pairing credential is stored unencrypted in the browser profile and in the desktop app's settings, so a program running under your OS account can copy it and act as the paired browser, including reading private balances while the wallet is unlocked. Pair only browsers you control, and if you remove a pairing because you stopped trusting that browser, review Settings > Chains.

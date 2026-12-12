@@ -67,13 +67,14 @@ pub use sync_service::types::{
 };
 pub use sync_service::{
     AmountStatisticsStatus, ChainPublicSyncCacheReset, ChainPublicSyncCacheResetResult,
-    GlobalPoiPolicy as PoiReadSource, PersistedPublicSyncCacheKind,
-    PersistedPublicSyncCacheResetError, PersistedPublicSyncCacheResetReport,
+    GlobalPoiPolicy as PoiReadSource, HeldSiteLists, PersistedPublicSyncCacheKind,
+    PersistedPublicSyncCacheResetError, PersistedPublicSyncCacheResetReport, PhishingHostsSnapshot,
     PoiArtifactCacheAttemptId, PoiArtifactCacheFailureKind, PoiArtifactCacheGraphProgress,
     PoiArtifactCacheListProgress, PoiArtifactCachePhase, PoiArtifactCacheProgress,
     PoiArtifactManifestSource, PoiArtifactSourceConfig, PoiProxyFallback, PublicScanSource,
-    PublicSyncCachesResetReport, SyncProgressStage, SyncProgressUnit, SyncProgressUpdate,
-    WalletIndexedCatchUpSource, WalletIndexedCatchUpStatus, reset_persisted_public_sync_caches,
+    PublicSyncCachesResetReport, SiteListProvider, SiteListSource, SyncProgressStage,
+    SyncProgressUnit, SyncProgressUpdate, WalletIndexedCatchUpSource, WalletIndexedCatchUpStatus,
+    reset_persisted_public_sync_caches,
 };
 use sync_service::{
     ChainConfig, ChainKey, LocalPoiMerkleProofSource, PendingOutputPoiContextIntent,
@@ -104,6 +105,7 @@ pub mod cow;
 pub mod dapp_request;
 mod desktop;
 pub mod device_auth;
+mod display_name;
 pub mod gateway;
 mod governance;
 mod governance_actions;
@@ -120,6 +122,7 @@ mod public_wallet;
 pub mod release_check;
 mod rpc_broker;
 mod signer;
+mod site_lists;
 mod sponsored_bundle;
 mod sponsorship;
 mod staking;
@@ -164,6 +167,7 @@ pub use app_tables::{
     DesktopWalletVaultDbExt, DesktopWalletVaultRecord, WalletDeletionBatch, WalletDeletionReport,
 };
 pub use desktop::*;
+pub use display_name::{is_bidi_control, sanitize_display_name};
 pub use governance::{
     GOVERNANCE_SPONSOR_LOCKOUT_TIME_SECONDS, GovernanceAccountSnapshot, GovernanceCallError,
     GovernanceCapacity, GovernanceCapacityError, GovernanceContractRules,
@@ -298,6 +302,7 @@ pub use rpc_broker::{
     RpcReadValidationError, RpcRemoteError, RpcResult, RpcRevert, RpcRoute, RpcSubmission,
     RpcTrafficClass, RpcTransport, WalletRpcOrigin,
 };
+pub use site_lists::site_list_provider_names;
 pub use sponsored_bundle::*;
 pub use sponsorship::*;
 pub use staking::{

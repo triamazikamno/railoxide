@@ -162,6 +162,11 @@ pub(super) struct GatewayUi {
     pending_offer: Option<(Entity<OtpState>, Instant)>,
     offer_expiry_task: Option<gpui::Task<()>>,
     approval_task: Option<gpui::Task<()>>,
+    /// The session store whose site lists are watched, and the watch.
+    site_lists_watch: Option<(
+        watch::Receiver<Arc<wallet_ops::HeldSiteLists>>,
+        gpui::Task<()>,
+    )>,
     operation_generation: u64,
     busy: bool,
     pub(super) popover_open: bool,
@@ -372,6 +377,7 @@ impl GatewayUi {
             pending_offer: None,
             offer_expiry_task: None,
             approval_task: Some(approval_task),
+            site_lists_watch: None,
             operation_generation: 0,
             busy: false,
             popover_open: false,

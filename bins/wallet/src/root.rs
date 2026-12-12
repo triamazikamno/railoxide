@@ -26,8 +26,9 @@ use ui::logs::LogsPane;
 use ui::theme::APP_TEXT_SIZE;
 use wallet_ops::{
     BlockedShieldRescueUtxoId, BroadcasterFeePolicy, HttpContext, PoiArtifactCacheProgress,
-    PoiReadSource, PublicBalanceCache, PublicBalanceSnapshot, SponsoredSelfBroadcastCommand,
-    SubmissionNodeScope, TokenAnchorRateCache, TokenAnchorRefreshHandle,
+    PoiReadSource, PublicBalanceCache, PublicBalanceSnapshot, SiteListSource,
+    SponsoredSelfBroadcastCommand, SubmissionNodeScope, TokenAnchorRateCache,
+    TokenAnchorRefreshHandle,
     settings::{
         EffectiveChainRegistry, EffectiveTokenRegistry, WalletUiState, load_wallet_settings,
         save_wallet_ui_state,
@@ -387,6 +388,8 @@ pub(crate) struct WalletRoot {
     options: WalletAppOptions,
     vault_store: Option<Arc<DesktopVaultStore>>,
     poi_read_source: PoiReadSource,
+    /// Where each session store's site-list refresh fetches from, or `None` when none runs.
+    site_list_source: Option<SiteListSource>,
     effective_chain_configs: EffectiveChainRegistry,
     effective_token_registry: EffectiveTokenRegistry,
     public_balance_refresh_interval: Duration,
@@ -675,6 +678,7 @@ impl WalletRoot {
             default_allow_suspicious_broadcasters,
             mimic_railway_shields_by_default,
             poi_read_source,
+            site_list_source,
         } = ready;
         let initial_wallet_tab =
             shell::initial_wallet_tab(&effective_chain_configs, initial_chain_id);
@@ -751,6 +755,7 @@ impl WalletRoot {
             options,
             vault_store: Some(vault_store),
             poi_read_source,
+            site_list_source,
             effective_chain_configs,
             effective_token_registry,
             public_balance_refresh_interval,

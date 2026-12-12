@@ -207,7 +207,7 @@ async fn wallet_sync_lifecycle_reset_inventory_survives_loading_and_error_withou
     };
     assert!(loading.poi_refresh_session().is_none());
     let reset_store = lifecycle
-        .public_sync_cache_reset_cell()
+        .session_store_cell()
         .get()
         .cloned()
         .expect("manager reset inventory remains available while loading");

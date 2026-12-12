@@ -184,7 +184,8 @@ impl WalletRoot {
                 reviewed_fee: reviewed_fee.clone(),
             };
             let summary = {
-                let context = match self.walletconnect_intent_context(&request) {
+                let site_lists = self.held_site_lists();
+                let context = match self.walletconnect_intent_context(&request, &site_lists) {
                     Ok(context) => context,
                     Err(message) => {
                         self.walletconnect.error = Some(Arc::from(message));

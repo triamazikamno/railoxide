@@ -41,6 +41,7 @@ fn parse_family(family: &str, state: &str) -> Option<Mode> {
             hardware_unlock_warning_version(state).map(Mode::HardwareUnlockWarning)
         }
         "update-check" => update_check_state(state).map(Mode::UpdateCheck),
+        "walletconnect-listed" => listed_site_state(state).map(Mode::WalletConnectListed),
         "max" => max_state(state).map(Mode::Max),
         "broadcaster-progress" => broadcaster_progress_state(state).map(Mode::BroadcasterProgress),
         "sponsored-progress" => sponsored_progress_state(state).map(Mode::SponsoredProgress),
@@ -84,6 +85,15 @@ fn update_check_state(state: &str) -> Option<UpdateCheck> {
         "current" => UpdateCheck::Current,
         "ahead" => UpdateCheck::Ahead,
         "failed" => UpdateCheck::Failed,
+        _ => return None,
+    })
+}
+
+fn listed_site_state(state: &str) -> Option<ListedSite> {
+    Some(match state {
+        "send" => ListedSite::Send,
+        "approval" => ListedSite::Approval,
+        "proposal" => ListedSite::Proposal,
         _ => return None,
     })
 }

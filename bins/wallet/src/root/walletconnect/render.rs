@@ -1,7 +1,8 @@
-use super::{helpers::parse_caip2_chain_id, intent::is_bidi_control, *};
+use super::{helpers::parse_caip2_chain_id, *};
 use gpui::StatefulInteractiveElement;
 use gpui_component::tooltip::Tooltip;
 use std::fmt::Write as _;
+use wallet_ops::is_bidi_control;
 
 pub(super) fn walletconnect_title_row(label: impl Into<SharedString>) -> gpui::Div {
     div()

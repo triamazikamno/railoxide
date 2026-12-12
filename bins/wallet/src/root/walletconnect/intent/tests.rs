@@ -1,5 +1,6 @@
 use super::*;
 use crate::root::dapp_request::{DappRequestBinding, DappSessionIdentity};
+use crate::root::spend_authorization::spend_authorization_can_use_cached_password;
 use serde_json::json;
 use std::collections::BTreeMap;
 use wallet_ops::settings::EffectiveTokenInfo;
@@ -103,6 +104,124 @@ fn authorization_summary_promotes_walletconnect_risks_to_warnings() {
             .warnings_for_test()
             .iter()
             .any(|warning| warning.starts_with("Unlimited allowance:"))
+    );
+
+    // A listed site's request warns first and is otherwise authorized as the unlisted one is.
+    let lists = site_lists(&[("MetaMask", "app.aave.com")]);
+    let mut listed_context = context(&chain, &registry, &rates, &[], &[]);
+    listed_context.site_lists = &lists;
+    let listed_intent = build_walletconnect_intent(&request, listed_context);
+    assert!(matches!(
+        listed_intent.risks.as_slice(),
+        [
+            WalletConnectRisk::ListedSite { .. },
+            WalletConnectRisk::UnlimitedAllowance { .. }
+        ]
+    ));
+    let listed = super::super::requests::walletconnect_request_authorization_summary(
+        &request,
+        &listed_intent,
+    );
+    assert_eq!(
+        listed.warnings_for_test(),
+        [
+            vec!["On the MetaMask phishing list".to_owned()],
+            summary.warnings_for_test()
+        ]
+        .concat()
+    );
+    assert_eq!(listed.rows_for_test(), summary.rows_for_test());
+    assert_eq!(listed.steps_for_test(), summary.steps_for_test());
+    assert_eq!(
+        spend_authorization_can_use_cached_password(&listed),
+        spend_authorization_can_use_cached_password(&summary)
+    );
+}
+
+#[test]
+fn site_list_warning_names_one_two_or_three_providers() {
+    let account = Address::from([0x11; 20]);
+    let chain = chain(None);
+    let registry = registry(Address::from([0x22; 20]));
+    let rates = TokenAnchorRateCache::new();
+    let request = request_with(
+        WalletConnectParsedRequest::PersonalSign {
+            message: "0x68656c6c6f".to_owned(),
+            account,
+        },
+        None,
+    );
+    for (providers, review, label) in [
+        (
+            &[("MetaMask", "app.aave.com")][..],
+            "This site is on the MetaMask phishing list. Reject the request unless you know the \
+             listing is wrong.",
+            "On the MetaMask phishing list",
+        ),
+        (
+            &[("MetaMask", "app.aave.com"), ("Example", "aave.com")][..],
+            "This site is on the MetaMask and Example phishing lists. Reject the request unless \
+             you know the listing is wrong.",
+            "On the MetaMask and Example phishing lists",
+        ),
+        (
+            &[
+                ("MetaMask", "app.aave.com"),
+                ("Example", "aave.com"),
+                ("Other", "app.aave.com"),
+            ][..],
+            "This site is on the MetaMask, Example and Other phishing lists. Reject the request \
+             unless you know the listing is wrong.",
+            "On the MetaMask, Example and Other phishing lists",
+        ),
+    ] {
+        let lists = site_lists(providers);
+        let mut context = context(&chain, &registry, &rates, &[], &[]);
+        context.site_lists = &lists;
+        let intent = build_walletconnect_intent(&request, context);
+        let [WalletConnectRisk::ListedSite { providers: names }] = intent.risks.as_slice() else {
+            panic!("only the site-list risk: {:?}", intent.risks);
+        };
+        assert_eq!(walletconnect_site_list_warning(names), review);
+        assert_eq!(intent.risks[0].authorization_label(), label);
+    }
+}
+
+#[test]
+fn site_list_warning_needs_a_held_list_that_names_the_sites_host() {
+    let account = Address::from([0x11; 20]);
+    let chain = chain(None);
+    let registry = registry(Address::from([0x22; 20]));
+    let rates = TokenAnchorRateCache::new();
+    let lists = site_lists(&[("MetaMask", "app.aave.com")]);
+    let mut request = request_with(
+        WalletConnectParsedRequest::PersonalSign {
+            message: "0x68656c6c6f".to_owned(),
+            account,
+        },
+        None,
+    );
+    // A WalletConnect dapp that declares no URL, or one without a host, is not checked; an
+    // unlisted site gets nothing.
+    for peer_url in [
+        "",
+        "not a url",
+        "mailto:app.aave.com",
+        "https://unlisted.example",
+    ] {
+        request.binding.peer_url = peer_url.to_owned();
+        let mut context = context(&chain, &registry, &rates, &[], &[]);
+        context.site_lists = &lists;
+        assert_eq!(
+            build_walletconnect_intent(&request, context).risks,
+            [] as [WalletConnectRisk; 0]
+        );
+    }
+    // No list held.
+    request.binding.peer_url = "https://app.aave.com".to_owned();
+    assert_eq!(
+        build_walletconnect_intent(&request, context(&chain, &registry, &rates, &[], &[])).risks,
+        [] as [WalletConnectRisk; 0]
     );
 }
 
@@ -310,7 +429,29 @@ fn context<'a>(
         anchor_rates: rates,
         public_accounts: accounts,
         public_address_book: address_book,
+        site_lists: &NO_SITE_LISTS,
     }
+}
+
+static NO_SITE_LISTS: std::sync::LazyLock<HeldSiteLists> =
+    std::sync::LazyLock::new(HeldSiteLists::default);
+
+/// Held lists in which each `(name, blocked host)` provider lists its host. Their ids keep the
+/// given order.
+fn site_lists(providers: &[(&str, &str)]) -> HeldSiteLists {
+    HeldSiteLists::new(providers.iter().enumerate().map(|(index, (name, host))| {
+        (
+            wallet_ops::SiteListProvider {
+                id: format!("provider-{index}"),
+                name: (*name).to_owned(),
+            },
+            wallet_ops::PhishingHostsSnapshot {
+                encoding_version: 1,
+                blocked: vec![(*host).to_owned()],
+                allowed: Vec::new(),
+            },
+        )
+    }))
 }
 
 fn request_with(

@@ -236,6 +236,27 @@ pub fn build_effective_chain_configs(
     Ok(EffectiveChainRegistry { chains: configs })
 }
 
+/// The site-list source of the indexed artifact settings, or `None` when no site lists are
+/// fetched. Its gateway pool is unset; the caller attaches the shared one.
+///
+/// # Panics
+/// Panics only if a validated value cannot be parsed.
+pub fn build_site_list_source(
+    settings: &WalletSettings,
+) -> Result<Option<sync_service::SiteListSource>, WalletSettingsValidationError> {
+    settings.validate()?;
+    let indexed_artifacts = &settings.indexed_artifacts;
+    let Some(ipns_name) = indexed_artifacts.effective_site_lists_ipns_name() else {
+        return Ok(None);
+    };
+    Ok(indexed_artifacts
+        .source_config(&settings.poi.artifact.gateway_urls)
+        .map(|source| sync_service::SiteListSource {
+            ipns_name: ipns_name.to_owned(),
+            artifacts: sync_indexed_artifact_source(source),
+        }))
+}
+
 fn sync_indexed_artifact_source(
     source: super::IndexedArtifactSourceConfig,
 ) -> sync_service::IndexedArtifactSourceConfig {

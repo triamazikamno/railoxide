@@ -17,6 +17,7 @@ mod drafts;
 mod keymap;
 mod private_view;
 mod public_view;
+mod site_warning;
 use public_view::{HomeForm, PublicView, SitePermission};
 
 use gpui_component::{
@@ -223,6 +224,8 @@ struct ConnectPrompt {
     accounts: Vec<ConnectAccount>,
     chains: Vec<ChainChoice>,
     default_chain_id: Option<u64>,
+    /// Providers whose phishing list names the site; empty from a desktop that sends none.
+    phishing_lists: Vec<String>,
 }
 
 /// The account and network the connect screen offers, rebuilt whenever the prompt's choices change.
@@ -417,6 +420,17 @@ fn account_field(value: &JsValue, key: &str) -> Vec<ConnectAccount> {
         .collect()
 }
 
+fn text_list_field(value: &JsValue, key: &str) -> Vec<String> {
+    let values = field(value, key);
+    if !js_sys::Array::is_array(&values) {
+        return Vec::new();
+    }
+    js_sys::Array::from(&values)
+        .iter()
+        .filter_map(|value| value.as_string())
+        .collect()
+}
+
 /// The active wallet's accounts, disclosed by the desktop only while it is unlocked.
 fn wallet_accounts(snapshot: &JsValue) -> Vec<ConnectAccount> {
     if field(snapshot, "locked").as_bool().unwrap_or(true) {
@@ -447,6 +461,7 @@ fn connect_prompts(snapshot: &JsValue) -> Vec<ConnectPrompt> {
                 accounts,
                 chains: chain_field(&value, "chains"),
                 default_chain_id: chain_id_field(&value, "default_chain_id"),
+                phishing_lists: text_list_field(&value, "phishing_lists"),
             }
         })
         .collect()
@@ -1169,6 +1184,15 @@ impl GatewayView {
         host_resolve_connect(&prompt.request_id, account, &chain_value(chain));
     }
 
+    /// The scroll container's id. Each request gets its own, so it opens at its top, where the
+    /// site and phishing warning are.
+    fn content_scroll_id(&self, connecting: bool) -> SharedString {
+        match self.connect_prompts.first() {
+            Some(prompt) if connecting => format!("gateway-content-{}", prompt.request_id).into(),
+            _ => "gateway-content".into(),
+        }
+    }
+
     fn render_connect_request(&self, cx: &Context<'_, Self>) -> Div {
         let Some(prompt) = self.connect_prompts.first() else {
             return div();
@@ -1201,7 +1225,8 @@ impl GatewayView {
                         )
                     }),
             )
-            .child(render_site(&prompt.url));
+            .child(render_site(&prompt.url))
+            .children(site_warning::phishing_list_alert(&prompt.phishing_lists));
         if prompt.needs_unlock {
             screen = screen.child(self.render_unlock(cx).unwrap_or_else(|| {
                 div()
@@ -1391,6 +1416,9 @@ impl Render for GatewayView {
         let connecting = self.paired
             && matches!(self.status.as_str(), "paired" | "locked" | "unlocked")
             && !self.connect_prompts.is_empty();
+        // Only the draft view bounds its own scroll area.
+        let draft_body = self.draft_form.is_some() && !connecting;
+        let content_id = self.content_scroll_id(connecting);
         let body = if connecting {
             self.render_connect_request(cx)
         } else if self.paired {
@@ -1453,17 +1481,17 @@ impl Render for GatewayView {
                     })
                     .child(
                         div()
-                            .id("gateway-content")
+                            .id(content_id)
                             .flex_1()
                             .min_h_0()
                             .when(
-                                self.draft_form.is_none(),
+                                !draft_body,
                                 gpui::StatefulInteractiveElement::overflow_y_scroll,
                             )
                             .child(
                                 div()
-                                    .when(self.draft_form.is_some(), |this| this.h_full().min_h_0())
-                                    .when(self.draft_form.is_none(), gpui::Styled::min_h_full)
+                                    .when(draft_body, |this| this.h_full().min_h_0())
+                                    .when(!draft_body, gpui::Styled::min_h_full)
                                     .flex()
                                     .flex_col()
                                     .child(body),

@@ -330,13 +330,24 @@ pub(in crate::root) fn hardware_unlock_warning() -> Option<crate::root::vault::H
 }
 
 /// The method of the canned dapp request a `walletconnect-request`,
-/// `walletconnect-typed-data` or `walletconnect-flood` mode stages, and how many copies.
-/// `None` in every other mode.
+/// `walletconnect-typed-data`, `walletconnect-flood` or `walletconnect-listed:` mode stages,
+/// and how many copies. `None` in every other mode.
 pub(in crate::root) fn walletconnect_request() -> Option<(&'static str, usize)> {
     match mode()? {
-        Mode::WalletConnectRequest => Some(("eth_sendTransaction", 1)),
+        Mode::WalletConnectRequest
+        | Mode::WalletConnectListed(ListedSite::Send | ListedSite::Approval) => {
+            Some(("eth_sendTransaction", 1))
+        }
         Mode::WalletConnectTypedData => Some(("eth_signTypedData_v4", 1)),
         Mode::WalletConnectFlood => Some(("eth_sendTransaction", 3)),
+        _ => None,
+    }
+}
+
+/// What a `walletconnect-listed:` mode shows. `None` in every other mode.
+pub(in crate::root) fn walletconnect_listed_site() -> Option<ListedSite> {
+    match mode()? {
+        Mode::WalletConnectListed(listed) => Some(listed),
         _ => None,
     }
 }

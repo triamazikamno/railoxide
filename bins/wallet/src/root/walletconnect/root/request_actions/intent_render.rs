@@ -12,12 +12,13 @@ pub(super) fn append_walletconnect_simulation_risk(
     }
 }
 
-pub(super) fn render_walletconnect_intent_risk(
+pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
     request_key: &str,
     risk_index: usize,
     risk: &WalletConnectRisk,
-) -> impl IntoElement {
+) -> gpui::Div {
     let message = match risk {
+        WalletConnectRisk::ListedSite { providers } => walletconnect_site_list_warning(providers),
         WalletConnectRisk::UnlimitedAllowance { spender } => format!(
             "Unlimited allowance: {} can keep spending this token until the allowance is revoked.",
             spender.to_checksum(None)
@@ -46,15 +47,18 @@ pub(super) fn render_walletconnect_intent_risk(
     let id = SharedString::from(format!(
         "walletconnect-request-risk-{request_key}-{risk_index}"
     ));
-    match risk {
-        WalletConnectRisk::UnlimitedAllowance { .. } | WalletConnectRisk::WouldRevert { .. } => {
-            Alert::error(id, message).small()
-        }
+    let selector = id.to_string();
+    let alert = match risk {
+        WalletConnectRisk::ListedSite { .. }
+        | WalletConnectRisk::UnlimitedAllowance { .. }
+        | WalletConnectRisk::WouldRevert { .. } => Alert::error(id, message).small(),
         WalletConnectRisk::ForeignTransferSource { .. }
         | WalletConnectRisk::AttachedNativeValue(..)
         | WalletConnectRisk::UndecodedContractCall { .. }
         | WalletConnectRisk::UnrecognizedTypedData => Alert::warning(id, message).small(),
-    }
+    };
+    // Tests find a risk by its id.
+    div().w_full().debug_selector(|| selector).child(alert)
 }
 
 pub(super) fn render_walletconnect_intent_card(

@@ -26,31 +26,10 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let Ok(resolved_chain) = self.effective_chain_configs.railgun(chain_id).cloned() else {
+            self.open_session_store_for_site_lists(chain_id, cx);
             return;
         };
-        if !chain_load_start_is_allowed(
-            self.manage_wallets.deleting_wallet_id.as_deref(),
-            self.selected_wallet_id.as_deref(),
-        ) {
-            tracing::debug!(target: LOG_TARGET, chain_id, "skipping wallet sync during wallet deletion");
-            return;
-        }
-        if !wallet_sync_start_is_admitted(
-            matches!(
-                self.vault_state,
-                crate::root::VaultState::PendingSoftwareProfileOpen
-            ),
-            self.view_session.is_some(),
-            self.selected_wallet_id.is_some(),
-            wallet_sync_maintenance_allows_start(
-                self.public_sync_cache_resetting,
-                self.merkle_forest_cache_resetting,
-            ),
-        ) {
-            tracing::debug!(target: LOG_TARGET,
-                chain_id,
-                "skipping wallet sync without an admitted wallet context"
-            );
+        if !self.wallet_sync_start_admitted(chain_id) {
             return;
         }
         let Some(view_session) = self.view_session.clone() else {
@@ -131,12 +110,8 @@ impl WalletRoot {
             rewind_wallet_cache: overrides.rewind_wallet_cache,
             progress_tx: Some(progress_tx),
         };
-        let db_path = self.options.db_path.clone();
         let http = self.http.clone();
-        let poi_read_source = self.poi_read_source.clone();
-        let vault_db = self.vault_store.as_ref().map(|store| store.db());
-        self.prune_finished_wallet_sync_cleanups();
-        let pending_cleanups = self.wallet_sync_cleanup_tasks.clone();
+        let store_opener = self.wallet_session_store_opener(cx);
         let (result_tx, result_rx) = oneshot::channel();
         let join = self.runtime.spawn(async move {
             let result = Box::pin(async move {
@@ -151,23 +126,7 @@ impl WalletRoot {
                 {
                     return Err(wallet_sync_startup_superseded_error());
                 }
-                let store = session_store
-                    .get_or_try_init(|| {
-                        let db_path = db_path.clone();
-                        let vault_db = vault_db.clone();
-                        async move {
-                            // A store from before the last lock may still own the database.
-                            wait_for_wallet_sync_cleanups(pending_cleanups).await;
-                            Ok::<Arc<WalletSessionStore>, eyre::Report>(Arc::new(match vault_db {
-                                Some(db) => {
-                                    WalletSessionStore::from_db(db, poi_read_source.clone())?
-                                }
-                                None => WalletSessionStore::open(db_path, poi_read_source.clone())?,
-                            }))
-                        }
-                    })
-                    .await?
-                    .clone();
+                let store = store_opener.get_or_open(&session_store).await?;
                 if wallet_sync_startup_superseded(&lifecycle_generation_token, lifecycle_generation)
                 {
                     return Err(wallet_sync_startup_superseded_error());
@@ -206,5 +165,102 @@ impl WalletRoot {
             observer_task.completed_tx,
             cx,
         );
+    }
+
+    /// Whether wallet sync may start: the selected wallet is not being deleted, its context is
+    /// verified and no destructive cache reset is running.
+    fn wallet_sync_start_admitted(&self, chain_id: u64) -> bool {
+        if !chain_load_start_is_allowed(
+            self.manage_wallets.deleting_wallet_id.as_deref(),
+            self.selected_wallet_id.as_deref(),
+        ) {
+            tracing::debug!(target: LOG_TARGET, chain_id, "skipping wallet sync during wallet deletion");
+            return false;
+        }
+        if !wallet_sync_start_is_admitted(
+            matches!(
+                self.vault_state,
+                crate::root::VaultState::PendingSoftwareProfileOpen
+            ),
+            self.view_session.is_some(),
+            self.selected_wallet_id.is_some(),
+            wallet_sync_maintenance_allows_start(
+                self.public_sync_cache_resetting,
+                self.merkle_forest_cache_resetting,
+            ),
+        ) {
+            tracing::debug!(target: LOG_TARGET,
+                chain_id,
+                "skipping wallet sync without an admitted wallet context"
+            );
+            return false;
+        }
+        true
+    }
+
+    fn wallet_session_store_opener(&mut self, cx: &Context<'_, Self>) -> WalletSessionStoreOpener {
+        self.prune_finished_wallet_sync_cleanups();
+        let (opened, store_opened) = oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            if store_opened.await.is_ok() {
+                let _ = this.update(cx, |root, cx| root.watch_site_lists(cx));
+            }
+        })
+        .detach();
+        WalletSessionStoreOpener {
+            db_path: self.options.db_path.clone(),
+            vault_db: self.vault_store.as_ref().map(|store| store.db()),
+            poi_read_source: self.poi_read_source.clone(),
+            site_list_source: self.site_list_source.clone(),
+            http: self.http.clone(),
+            pending_cleanups: self.wallet_sync_cleanup_tasks.clone(),
+            opened,
+        }
+    }
+
+    /// No chain load opens the session store on a network without Railgun support, so this opens
+    /// it, under a chain load's admission, for its site-list refresh.
+    fn open_session_store_for_site_lists(&mut self, chain_id: u64, cx: &Context<'_, Self>) {
+        let session_store = self.wallet_sync_lifecycle.session_store_cell();
+        if self.site_list_source.is_none() || session_store.initialized() {
+            return;
+        }
+        if !self.wallet_sync_start_admitted(chain_id) {
+            return;
+        }
+        let store_opener = self.wallet_session_store_opener(cx);
+        let join = self.runtime.spawn(async move {
+            if let Err(error) = store_opener.get_or_open(&session_store).await {
+                tracing::warn!(target: LOG_TARGET,
+                    %error,
+                    "failed to open the wallet session store for site lists"
+                );
+            }
+        });
+        // Tracked so a lock aborts it, and the lock's cleanup awaits it before shutting down the
+        // store it may have opened.
+        self.wallet_sync_lifecycle.track_wallet_task(join);
+    }
+
+    /// The held site lists, empty while no session store is open. Makes no request.
+    pub(in crate::root) fn held_site_lists(&self) -> Arc<wallet_ops::HeldSiteLists> {
+        // Debug UI fixture: a `walletconnect-listed:` mode holds lists that name its site.
+        #[cfg(debug_assertions)]
+        if let Some(lists) = crate::root::walletconnect::ui_fixture_site_lists() {
+            return lists;
+        }
+        self.site_lists_receiver()
+            .map_or_else(Arc::default, |lists| Arc::clone(&lists.borrow()))
+    }
+
+    /// Changes to the held site lists of the open session store, or `None` while none is open. A
+    /// store opened later has its own.
+    pub(in crate::root) fn site_lists_receiver(
+        &self,
+    ) -> Option<watch::Receiver<Arc<wallet_ops::HeldSiteLists>>> {
+        self.wallet_sync_lifecycle
+            .session_store_cell()
+            .get()
+            .map(|store| store.site_lists())
     }
 }

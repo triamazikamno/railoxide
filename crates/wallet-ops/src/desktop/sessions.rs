@@ -368,7 +368,8 @@ impl From<PersistedPublicSyncCacheResetError> for PersistedPoiDataResetError {
             PersistedPublicSyncCacheKind::PoiArtifactCheckpointChunks => "downloaded PPOI chunks",
             PersistedPublicSyncCacheKind::Txid
             | PersistedPublicSyncCacheKind::WalletScanArtifactChunks
-            | PersistedPublicSyncCacheKind::AmountStatistics => "PPOI data",
+            | PersistedPublicSyncCacheKind::AmountStatistics
+            | PersistedPublicSyncCacheKind::SiteLists => "PPOI data",
         };
         Self {
             kind: error.kind,
@@ -461,6 +462,24 @@ impl WalletSessionStore {
         http: &HttpContext,
     ) -> Result<WalletSession> {
         Box::pin(self.start_view_wallet_session_with_wait(request, http, false)).await
+    }
+
+    /// Starts the site-list refresh through the shared HTTP client and gateway pool. Does
+    /// nothing without a source or once a refresh has started.
+    pub fn start_site_list_refresh(&self, source: Option<SiteListSource>, http: &HttpContext) {
+        let source = source.map(|mut source| {
+            source.artifacts.gateway_pool = Some(http.gateway_pool());
+            source
+        });
+        self.sync_manager
+            .start_site_list_refresh(source, http.client.clone());
+    }
+
+    /// The held site lists, which change whenever a refresh accepts different lists. Makes no
+    /// request.
+    #[must_use]
+    pub fn site_lists(&self) -> watch::Receiver<Arc<HeldSiteLists>> {
+        self.sync_manager.site_lists()
     }
 
     pub async fn reset_public_sync_caches(&self) -> Result<PublicSyncCachesResetReport> {

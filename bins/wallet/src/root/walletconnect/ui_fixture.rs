@@ -1,22 +1,33 @@
-//! The debug UI fixture's `walletconnect-request` modes, whose contract is in the module doc of
-//! `private_swap/ui_fixture.rs`. Their dapp requests live in memory, with no session, route or
-//! record, and nothing approves, quotes or answers them.
+//! The debug UI fixture's `walletconnect-request` and `walletconnect-listed:` modes, whose
+//! contract is in the module doc of `private_swap/ui_fixture.rs`. Their dapp requests and
+//! proposal live in memory, with no session, pairing, route or record, and nothing approves,
+//! quotes or answers them.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy::primitives::{Address, Bytes, U256, address};
 use alloy::sol;
 use alloy::sol_types::SolCall as _;
+use gpui::Context;
 use railgun_ui::known_tokens_for_chain;
 use serde_json::json;
 use wallet_ops::vault::{
     PublicAccountMetadata, PublicAccountScope, PublicAccountSource, PublicAccountStatus,
+    WalletConnectPeerMetadata,
 };
-use wallet_ops::{EvmFeeModel, PublicActionGasFeeQuote, parse_walletconnect_session_request};
+use wallet_ops::{
+    EvmFeeModel, HeldSiteLists, PhishingHostsSnapshot, PublicActionGasFeeQuote, SiteListProvider,
+    WalletConnectNamespaceProposal, WalletConnectPairingUri, WalletConnectSessionProposal,
+    parse_walletconnect_session_request,
+};
 
 use super::{
-    DappRequestAccount, DappRequestBinding, DappSessionIdentity, WalletConnectRequestUi, WalletRoot,
+    DappRequestAccount, DappRequestBinding, DappSessionIdentity, WalletConnectProposalUi,
+    WalletConnectRequestUi, WalletRoot,
 };
+use crate::root::private_swap::{UiFixtureListedSite, ui_fixture_walletconnect_listed_site};
 
 sol! {
     interface FixtureErc20 {
@@ -32,6 +43,13 @@ const FLOOD_SESSION_UUID: &str = "00000000-0000-4000-8000-000000000000";
 const PERMIT2: Address = address!("0x000000000022D473030F116dDEE9F6B43aC78BA3");
 /// Uniswap's Universal Router, the spender of the canned typed data.
 const ROUTER: Address = address!("0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af");
+/// The site a `walletconnect-listed:` mode's stand-in `MetaMask` list names.
+const LISTED_HOST: &str = "uniswap-claim.example";
+/// The pairing topic of the `walletconnect-listed:proposal` proposal. Relay topics are hex, so
+/// no real proposal has it.
+const PROPOSAL_TOPIC: &str = "fixture:walletconnect-proposal";
+/// The recipient of the `walletconnect-listed:send` send.
+const RECIPIENT: Address = address!("0x1111111111111111111111111111111111111111");
 
 /// The canned request's fee: a base fee of 1 gwei and a tip of 0.1 gwei.
 pub(super) const FEE_QUOTE: PublicActionGasFeeQuote = PublicActionGasFeeQuote {
@@ -53,6 +71,13 @@ impl WalletRoot {
     /// unlocked wallet renders, so the request dialog opens on them.
     pub(in crate::root) fn stage_ui_fixture_walletconnect_request(&mut self) {
         static STAGED: AtomicBool = AtomicBool::new(false);
+        let listed = ui_fixture_walletconnect_listed_site();
+        if listed == Some(UiFixtureListedSite::Proposal) {
+            if !STAGED.swap(true, Ordering::Relaxed) {
+                self.walletconnect.pending_proposal = Some(fixture_proposal());
+            }
+            return;
+        }
         let Some((method, copies)) = crate::root::private_swap::ui_fixture_walletconnect_request()
             .filter(|_| !STAGED.swap(true, Ordering::Relaxed))
         else {
@@ -66,7 +91,7 @@ impl WalletRoot {
                     && account.status == PublicAccountStatus::Active
                     && account.is_available_on_chain(1)
             })
-            .and_then(|account| fixture_request(account, method))
+            .and_then(|account| fixture_request(account, method, listed))
         else {
             tracing::warn!(
                 "the debug UI fixture couldn't stage its dapp request, which needs an active \
@@ -90,19 +115,59 @@ impl WalletRoot {
                 .insert(request.key.clone(), request);
         }
     }
+
+    /// Refuses to answer the `walletconnect-listed:proposal` proposal, which no dapp made.
+    /// Whether `proposal` is that one.
+    pub(super) fn refuse_ui_fixture_proposal(
+        &mut self,
+        proposal: &WalletConnectProposalUi,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if proposal.pairing.topic != PROPOSAL_TOPIC {
+            return false;
+        }
+        self.walletconnect.error = Some(Arc::from(
+            "The debug UI fixture's proposal can't be answered.",
+        ));
+        cx.notify();
+        true
+    }
+}
+
+/// In a `walletconnect-listed:` mode, held lists in which a stand-in `MetaMask` list names
+/// `LISTED_HOST`. `None` in every other mode.
+pub(in crate::root) fn site_lists() -> Option<Arc<HeldSiteLists>> {
+    ui_fixture_walletconnect_listed_site()?;
+    Some(Arc::new(HeldSiteLists::new([(
+        SiteListProvider {
+            id: "metamask-eth-phishing-detect".to_owned(),
+            name: "MetaMask".to_owned(),
+        },
+        PhishingHostsSnapshot {
+            encoding_version: 1,
+            blocked: vec![LISTED_HOST.to_owned()],
+            allowed: Vec::new(),
+        },
+    )])))
 }
 
 /// For `eth_sendTransaction`, an unlimited approval of Ethereum's WETH to `PERMIT2` from
-/// `account`; for `eth_signTypedData_v4`, a Permit2 `PermitSingle` of WETH to `ROUTER`.
+/// `account`, or in `walletconnect-listed:send` a send of 0.01 ETH to `RECIPIENT`; for
+/// `eth_signTypedData_v4`, a Permit2 `PermitSingle` of WETH to `ROUTER`. A
+/// `walletconnect-listed:` request comes from `LISTED_HOST`.
 fn fixture_request(
     account: &PublicAccountMetadata,
     method: &str,
+    listed: Option<UiFixtureListedSite>,
 ) -> Option<WalletConnectRequestUi> {
     let weth = known_tokens_for_chain(1)
         .find(|token| token.symbol == "WETH")?
         .token;
     let params = if method == "eth_signTypedData_v4" {
         json!([account.address, permit_single(weth)])
+    } else if listed == Some(UiFixtureListedSite::Send) {
+        let value = U256::from(10_000_000_000_000_000_u64);
+        json!([{ "from": account.address, "to": RECIPIENT, "value": value }])
     } else {
         let data = Bytes::from(
             FixtureErc20::approveCall {
@@ -136,7 +201,11 @@ fn fixture_request(
                 owning_private_wallet_uuid,
             }),
             peer_name: "Uniswap".to_owned(),
-            peer_url: "https://app.uniswap.org".to_owned(),
+            peer_url: if listed.is_some() {
+                format!("https://{LISTED_HOST}")
+            } else {
+                "https://app.uniswap.org".to_owned()
+            },
         },
         session_identity: DappSessionIdentity {
             transport: TRANSPORT,
@@ -149,6 +218,41 @@ fn fixture_request(
         rpc_reads: None,
         operation: None,
     })
+}
+
+/// The `walletconnect-listed:proposal` proposal: Uniswap at `LISTED_HOST` asks for an Ethereum
+/// session, and never expires.
+fn fixture_proposal() -> WalletConnectProposalUi {
+    let ethereum = WalletConnectNamespaceProposal {
+        chains: vec!["eip155:1".to_owned()],
+        methods: vec!["eth_sendTransaction".to_owned(), "personal_sign".to_owned()],
+        events: vec!["accountsChanged".to_owned(), "chainChanged".to_owned()],
+    };
+    WalletConnectProposalUi {
+        pairing: WalletConnectPairingUri {
+            topic: PROPOSAL_TOPIC.to_owned(),
+            version: 2,
+            sym_key: [0; 32],
+            relay_protocol: "irn".to_owned(),
+            methods: BTreeSet::new(),
+            expiry_timestamp: None,
+        },
+        proposal: WalletConnectSessionProposal {
+            id: 1,
+            pairing_topic: PROPOSAL_TOPIC.to_owned(),
+            proposer_public_key: "00".repeat(32),
+            relay_protocol: "irn".to_owned(),
+            peer_metadata: WalletConnectPeerMetadata {
+                name: "Uniswap".to_owned(),
+                description: "Swap and claim tokens".to_owned(),
+                url: format!("https://{LISTED_HOST}"),
+                icons: Vec::new(),
+            },
+            required_namespaces: BTreeMap::from([("eip155".to_owned(), ethereum)]),
+            optional_namespaces: BTreeMap::new(),
+            expiry_timestamp: u64::MAX,
+        },
+    }
 }
 
 /// A Permit2 `PermitSingle` letting `ROUTER` spend up to the maximum `token`.

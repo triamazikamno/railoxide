@@ -356,6 +356,8 @@ async fn build_wallet_startup(
     let poi_read_source = settings
         .poi_read_source()
         .map_err(|error| eyre::eyre!("wallet POI settings are invalid: {error}"))?;
+    let site_list_source = build_site_list_source(&settings)
+        .map_err(|error| eyre::eyre!("wallet site-list settings are invalid: {error}"))?;
     let http = startup_http_context(
         &options,
         &settings,
@@ -452,6 +454,7 @@ async fn build_wallet_startup(
             .allow_suspicious_broadcasters_by_default,
         mimic_railway_shields_by_default: settings.privacy.mimic_railway_shields_by_default,
         poi_read_source,
+        site_list_source,
     })
 }
 

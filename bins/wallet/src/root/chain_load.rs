@@ -6,8 +6,7 @@ use tokio::sync::{oneshot, watch};
 use wallet_ops::{
     DesktopWalletSyncStartPolicy, HttpContext, ListUtxosOutput, PoiArtifactCacheProgress,
     SyncProgressStage, SyncProgressUnit, SyncProgressUpdate, ViewWalletChainSessionRequest,
-    WalletPpoiWorkflowStatus, WalletReadiness, WalletSessionStore, WalletSyncTip,
-    vault::WalletSource,
+    WalletPpoiWorkflowStatus, WalletReadiness, WalletSyncTip, vault::WalletSource,
 };
 
 use super::utxo::should_focus_utxo_table;
@@ -22,15 +21,17 @@ mod observer_checks;
 mod selection;
 mod session_resets;
 mod status;
+mod store_opener;
 
 /// Keeps the tracing target of the moved methods at this module's path.
 const LOG_TARGET: &str = module_path!();
 
+#[cfg(test)]
+pub(super) use lifecycle::wait_for_wallet_sync_cleanups;
 pub(super) use lifecycle::{
     InstalledObserverToken, WalletPublicSyncCacheResetContext, WalletRootReplacementCleanup,
     WalletSyncLifecycle, WalletSyncLifecycleCleanup, WalletSyncLifecycleCleanupReport,
     WalletSyncLifecycleCleanupTask, WalletSyncLifecycleCleanupWaitGroup,
-    wait_for_wallet_sync_cleanups,
 };
 use lifecycle::{wallet_sync_startup_superseded, wallet_sync_startup_superseded_error};
 use observer::ChainLoadScope;
@@ -44,6 +45,7 @@ pub(super) use status::{
     balance_lag_threshold_blocks, balance_stale_timeout, progress_detail,
     ready_wallet_status_labels, ready_wallet_status_shows_text,
 };
+use store_opener::WalletSessionStoreOpener;
 
 pub(super) enum ChainUtxoState {
     Idle,

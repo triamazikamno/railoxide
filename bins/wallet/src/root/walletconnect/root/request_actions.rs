@@ -19,7 +19,8 @@ use super::super::intent::{
     walletconnect_moving_usd_micro_value, walletconnect_party_address_label,
     walletconnect_party_badge_label, walletconnect_party_role_label,
     walletconnect_selected_account_provenance_visible, walletconnect_should_render_token_contract,
-    walletconnect_simulation_risk, walletconnect_token_contract_recognition,
+    walletconnect_simulation_risk, walletconnect_site_list_risk, walletconnect_site_list_warning,
+    walletconnect_token_contract_recognition,
 };
 use super::super::render::walletconnect_disclosure_content;
 use super::*;
@@ -39,10 +40,10 @@ mod request_fee_details;
 mod request_render;
 mod request_revalidation;
 
+pub(super) use intent_render::render_walletconnect_intent_risk;
 use intent_render::{
     append_walletconnect_simulation_risk, render_walletconnect_address_row,
-    render_walletconnect_intent_card, render_walletconnect_intent_risk,
-    render_walletconnect_request_provenance,
+    render_walletconnect_intent_card, render_walletconnect_request_provenance,
 };
 #[cfg(test)]
 use request_fee_details::walletconnect_dapp_gas_price;
@@ -75,6 +76,13 @@ const fn walletconnect_request_footer_action_state(
             && !hardware_request
             && !hardware_typed_data_hash_fallback,
     }
+}
+
+/// The only risk the footer reads: an unlimited allowance makes Approve a danger action.
+fn walletconnect_risks_grant_unlimited_allowance(risks: &[WalletConnectRisk]) -> bool {
+    risks
+        .iter()
+        .any(|risk| matches!(risk, WalletConnectRisk::UnlimitedAllowance { .. }))
 }
 
 pub(in crate::root::walletconnect) fn gateway_pending_request(
@@ -199,6 +207,33 @@ mod tests {
         assert!(!state.reject_enabled);
         assert!(!state.approve_enabled);
         assert!(!state.approve_danger);
+    }
+
+    #[test]
+    fn footer_enables_a_listed_sites_request_as_it_would_an_unlisted_ones() {
+        let listed = WalletConnectRisk::ListedSite {
+            providers: vec!["MetaMask".to_owned()],
+        };
+        let state = |risks: &[WalletConnectRisk]| {
+            walletconnect_request_footer_action_state(
+                false,
+                false,
+                true,
+                walletconnect_risks_grant_unlimited_allowance(risks),
+                false,
+                false,
+            )
+        };
+        for unlisted in [
+            Vec::new(),
+            vec![WalletConnectRisk::UnlimitedAllowance {
+                spender: Address::ZERO,
+            }],
+        ] {
+            let listed_risks = [vec![listed.clone()], unlisted.clone()].concat();
+            assert_eq!(state(&listed_risks), state(&unlisted));
+            assert!(state(&listed_risks).approve_enabled);
+        }
     }
 
     #[test]

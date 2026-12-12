@@ -22,14 +22,14 @@ use ui::icons;
 use ui::logs::{LogStore, LogsPane};
 use ui::theme;
 use wallet_ops::{
-    BroadcasterFeePolicy, HttpContext, PoiReadSource, TokenAnchorRateCache, WalletNetworkConfig,
-    WalletNetworkMode, WalletNetworkProgress, WalletNetworkProgressStage,
+    BroadcasterFeePolicy, HttpContext, PoiReadSource, SiteListSource, TokenAnchorRateCache,
+    WalletNetworkConfig, WalletNetworkMode, WalletNetworkProgress, WalletNetworkProgressStage,
     build_wallet_network_context_with_progress, request_tor_state_reset,
     settings::{
         EffectiveChainRegistry, EffectiveTokenRegistry, WalletSettings,
-        build_effective_chain_configs, build_effective_token_registry, default_waku_backup_peers,
-        default_waku_direct_peers, load_wallet_settings, load_wallet_ui_state,
-        save_wallet_settings,
+        build_effective_chain_configs, build_effective_token_registry, build_site_list_source,
+        default_waku_backup_peers, default_waku_direct_peers, load_wallet_settings,
+        load_wallet_ui_state, save_wallet_settings,
     },
     spawn_token_anchor_refresh_worker,
     vault::DesktopVaultStore,
@@ -72,6 +72,7 @@ pub(in crate::root) struct WalletStartupReady {
     pub(in crate::root) default_allow_suspicious_broadcasters: bool,
     pub(in crate::root) mimic_railway_shields_by_default: bool,
     pub(in crate::root) poi_read_source: PoiReadSource,
+    pub(in crate::root) site_list_source: Option<SiteListSource>,
 }
 
 enum StartupNetworkContext {

@@ -220,6 +220,7 @@ fn stealth_accounts_fixture<'a>(
                     default_allow_suspicious_broadcasters: false,
                     mimic_railway_shields_by_default: false,
                     poi_read_source: poi,
+                    site_list_source: None,
                 },
                 WalletRootDependencies {
                     options: WalletAppOptions {

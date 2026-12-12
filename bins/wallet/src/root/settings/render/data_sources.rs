@@ -178,6 +178,7 @@ impl WalletSettingsEditor {
                         .layout(Axis::Vertical),
                 )
                 .item(self.indexed_artifact_amount_statistics_item(editor))
+                .item(self.indexed_artifact_site_lists_item(editor))
                 .item(
                     SettingItem::new("Chunk concurrency", indexed_concurrency).keywords([
                         "indexed artifacts",
@@ -249,6 +250,37 @@ impl WalletSettingsEditor {
                 "indexed artifacts",
                 "amount statistics",
                 "privacy hints",
+                "ipns",
+                "custom",
+            ])
+            .layout(Axis::Vertical)
+    }
+
+    /// The custom source's site-lists IPNS name, described by its help or by why it is invalid.
+    fn indexed_artifact_site_lists_item(&self, editor: &Entity<Self>) -> SettingItem {
+        let ipns_name = Self::shared_string_field(
+            "indexed-artifact-site-lists-ipns-name",
+            editor.clone(),
+            |settings| {
+                settings
+                    .indexed_artifacts
+                    .site_lists_ipns_name
+                    .clone()
+                    .unwrap_or_default()
+            },
+            |settings, value| {
+                settings.indexed_artifacts.site_lists_ipns_name = non_empty_setting(&value);
+            },
+        );
+        SettingItem::new("Site lists IPNS name", ipns_name)
+            .description(indexed_artifact_site_lists_help(
+                &self.draft,
+                self.validation_error.as_deref(),
+            ))
+            .keywords([
+                "indexed artifacts",
+                "site lists",
+                "phishing",
                 "ipns",
                 "custom",
             ])

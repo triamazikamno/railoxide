@@ -13,6 +13,8 @@ pub const OFFICIAL_INDEXED_ARTIFACT_IPNS_NAME: &str =
     "k51qzi5uqu5dgbarnyr67fxkcmuyb5aumtsi2p86acs8fxpg3q3r0947ne9726";
 pub const OFFICIAL_AMOUNT_STATISTICS_IPNS_NAME: &str =
     "k51qzi5uqu5di2q52bhxc670mbew0ahf7ip06bh02flwcdpyuh9bv0xs9twarb";
+pub const OFFICIAL_SITE_LISTS_IPNS_NAME: &str =
+    "k51qzi5uqu5dj0ro30z9jwvsluih9xat9e6qm40d2mhajpeawux0my14zy9ydd";
 /// Frozen released-settings compatibility data; runtime defaults use the POI gateway list.
 pub const OFFICIAL_INDEXED_ARTIFACT_GATEWAYS: &[&str] = &[
     "https://ipfs.io",
@@ -48,6 +50,10 @@ pub struct IndexedArtifactSettings {
     /// when set, because released versions reject unknown fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_statistics_ipns_name: Option<String>,
+    /// Used only by a custom source; empty means no site lists are fetched. Written only when
+    /// set, because released versions reject unknown fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_lists_ipns_name: Option<String>,
 }
 
 impl Default for IndexedArtifactSettings {
@@ -73,6 +79,7 @@ impl IndexedArtifactSettings {
             concurrency: None,
             max_in_flight_bytes: None,
             amount_statistics_ipns_name: None,
+            site_lists_ipns_name: None,
         }
     }
 
@@ -92,6 +99,7 @@ impl IndexedArtifactSettings {
             concurrency: None,
             max_in_flight_bytes: None,
             amount_statistics_ipns_name: None,
+            site_lists_ipns_name: None,
         }
     }
 
@@ -106,6 +114,20 @@ impl IndexedArtifactSettings {
             }
             IndexedArtifactSourceModeSetting::Custom => self
                 .amount_statistics_ipns_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty()),
+        }
+    }
+
+    /// The site-lists IPNS name of the selected source, or `None` when it fetches no site lists.
+    #[must_use]
+    pub fn effective_site_lists_ipns_name(&self) -> Option<&str> {
+        match self.source_mode {
+            IndexedArtifactSourceModeSetting::Disabled => None,
+            IndexedArtifactSourceModeSetting::Official => Some(OFFICIAL_SITE_LISTS_IPNS_NAME),
+            IndexedArtifactSourceModeSetting::Custom => self
+                .site_lists_ipns_name
                 .as_deref()
                 .map(str::trim)
                 .filter(|name| !name.is_empty()),
@@ -213,6 +235,15 @@ impl IndexedArtifactSettings {
             errors.push(
                 "indexed_artifacts.amount_statistics_ipns_name must be a valid IPNS name"
                     .to_string(),
+            );
+        }
+        // CID parsing drops everything through `/ipfs/`; the name is sent as one path segment.
+        if self
+            .effective_site_lists_ipns_name()
+            .is_some_and(|name| name.contains('/') || !is_valid_ipns_name(name))
+        {
+            errors.push(
+                "indexed_artifacts.site_lists_ipns_name must be a valid IPNS name".to_string(),
             );
         }
     }

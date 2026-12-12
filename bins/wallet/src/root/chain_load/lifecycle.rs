@@ -137,9 +137,7 @@ impl WalletSyncLifecycle {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(in crate::root) fn public_sync_cache_reset_cell(
-        &self,
-    ) -> Arc<OnceCell<Arc<WalletSessionStore>>> {
+    pub(in crate::root) fn session_store_cell(&self) -> Arc<OnceCell<Arc<WalletSessionStore>>> {
         Arc::clone(&self.session_store)
     }
 

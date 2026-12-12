@@ -58,7 +58,7 @@ impl WalletRoot {
         self.clear_private_broadcaster_progress_state();
         self.public_sync_cache_resetting = true;
         self.advance_active_wallet_generation();
-        let session_store = self.wallet_sync_lifecycle.public_sync_cache_reset_cell();
+        let session_store = self.wallet_sync_lifecycle.session_store_cell();
         let cleanup = self.wallet_sync_lifecycle.supersede_wallet();
         self.start_wallet_sync_cleanup(cleanup);
         for state in self.chain_states.values_mut() {
@@ -83,7 +83,7 @@ impl WalletRoot {
         self.clear_private_broadcaster_progress_state();
         self.public_sync_cache_resetting = true;
         self.advance_active_wallet_generation();
-        let session_store = self.wallet_sync_lifecycle.public_sync_cache_reset_cell();
+        let session_store = self.wallet_sync_lifecycle.session_store_cell();
         let cleanup = self.wallet_sync_lifecycle.invalidate();
         self.start_wallet_sync_cleanup(cleanup);
         for state in self.chain_states.values_mut() {

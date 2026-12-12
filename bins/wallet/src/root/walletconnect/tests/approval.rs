@@ -627,6 +627,7 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         anchor_rates: &rates,
         public_accounts: &accounts,
         public_address_book: &[],
+        site_lists: &wallet_ops::HeldSiteLists::default(),
     };
     let typed_data = json!({
         "types": {"EIP712Domain": [{"name":"chainId","type":"uint256"}], "Message": [{"name":"contents","type":"string"}]},

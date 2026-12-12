@@ -61,5 +61,6 @@ mod cleanup;
 mod lifecycle;
 mod observers;
 mod ppoi_status;
+mod site_lists;
 mod status_labels;
 mod sync_admission;

@@ -277,6 +277,8 @@ impl DappProvider {
                 needs_unlock: self.wallet.view.is_none(), wrong_wallet,
                 accounts: accounts.iter().map(|account| GatewayAccountChoice { uuid: account.public_account_uuid.clone(), label: account.label.clone(), address: account.address.to_string() }).collect(),
                 chains: self.wallet.chain_ids.iter().map(|&id| self.wallet.chain_choice(id)).collect(), default_chain_id: self.wallet.default_chain_id,
+                // Matched against the lists already held; no request names the site.
+                phishing_lists: self.wallet.site_lists.as_ref().zip(pending.origin.web_origin().and_then(url::Url::host_str)).map_or_else(Vec::new, |(lists, host)| crate::site_list_provider_names(lists, host)),
             }
         }).collect();
         // The unlocked wallet's own accounts, so the peer can list them without a prompt.

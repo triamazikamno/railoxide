@@ -263,17 +263,56 @@ pub(in crate::root) fn indexed_artifact_amount_statistics_help(
     settings: &WalletSettings,
     validation_error: Option<&str>,
 ) -> &'static str {
-    if validation_error.is_some_and(|error| error.contains(AMOUNT_STATISTICS_IPNS_NAME_FIELD)) {
-        "This isn't a valid IPNS name. Leave it empty to fetch no amount statistics."
-    } else if settings
-        .indexed_artifacts
-        .amount_statistics_ipns_name
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        "No amount statistics are fetched for this source. Shield and Unshield show only the privacy factors that need none."
+    optional_ipns_name_help(
+        settings
+            .indexed_artifacts
+            .amount_statistics_ipns_name
+            .as_deref(),
+        AMOUNT_STATISTICS_IPNS_NAME_FIELD,
+        validation_error,
+        [
+            "This isn't a valid IPNS name. Leave it empty to fetch no amount statistics.",
+            "No amount statistics are fetched for this source. Shield and Unshield show only the privacy factors that need none.",
+            "Shield and Unshield read amount statistics for their privacy hints from this IPNS name.",
+        ],
+    )
+}
+
+/// The path settings validation names the site-lists IPNS name by.
+const SITE_LISTS_IPNS_NAME_FIELD: &str = "indexed_artifacts.site_lists_ipns_name";
+
+/// The help under a custom source's site-lists IPNS name. `validation_error` is the page's,
+/// which names the field while its value is invalid.
+pub(in crate::root) fn indexed_artifact_site_lists_help(
+    settings: &WalletSettings,
+    validation_error: Option<&str>,
+) -> &'static str {
+    optional_ipns_name_help(
+        settings.indexed_artifacts.site_lists_ipns_name.as_deref(),
+        SITE_LISTS_IPNS_NAME_FIELD,
+        validation_error,
+        [
+            "This isn't a valid IPNS name. Leave it empty to fetch no site lists.",
+            "No site lists are fetched for this source, so sites aren't checked against a phishing list.",
+            "Dapp reviews warn about sites on the phishing lists read from this IPNS name.",
+        ],
+    )
+}
+
+/// The help under an optional IPNS name of a custom source: `invalid` while `validation_error`
+/// names `field`, `empty` while there is no name, and `set` otherwise.
+fn optional_ipns_name_help(
+    name: Option<&str>,
+    field: &str,
+    validation_error: Option<&str>,
+    [invalid, empty, set]: [&'static str; 3],
+) -> &'static str {
+    if validation_error.is_some_and(|error| error.contains(field)) {
+        invalid
+    } else if name.is_none_or(|name| name.trim().is_empty()) {
+        empty
     } else {
-        "Shield and Unshield read amount statistics for their privacy hints from this IPNS name."
+        set
     }
 }
 

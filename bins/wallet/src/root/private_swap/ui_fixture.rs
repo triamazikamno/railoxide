@@ -565,6 +565,15 @@
 //!   one `WalletConnect` session id that has no record, so the dialog shows the alert that
 //!   offers to disconnect a dapp with more than two pending requests. Its Disconnect is
 //!   disabled, since that session isn't listed.
+//! - `walletconnect-listed:<state>` holds site lists in which a stand-in `MetaMask` list names
+//!   `uniswap-claim.example`, in place of the session's own, and shows that site's site-list
+//!   warning. `send` is `walletconnect-request` from `https://uniswap-claim.example` with a
+//!   send of 0.01 ETH in place of the approval, so the warning is the only risk. `approval` is
+//!   `walletconnect-request` from that site, with the unlimited allowance below the warning.
+//!   `proposal` stages a `WalletConnect` session proposal from that site in memory, with no
+//!   pairing, which the `WalletConnect` dialog shows once it is opened from the toolbar.
+//!   Connect dapp and Reject show "The debug UI fixture's proposal can't be answered." and
+//!   send nothing.
 //!
 //! In every mode the jobs of a swap are scripted or held back: nothing is claimed, proved,
 //! signed, paid or sent, and no record is written. The synthesized records live in memory
@@ -668,7 +677,7 @@ pub(in crate::root) use wallet_stand_ins::{
     fill_logs, hardware_derive, holds_delivery, holds_send_review, locked_sell_value, send_asset,
     setup_swap_token, shows_utxos, sponsored_signer_accounts, sponsored_signers, stops_unshield,
     tor_rotation, tron, unshield_asset, update_check, utxo_finality_context, utxo_rows,
-    walletconnect_request,
+    walletconnect_listed_site, walletconnect_request,
 };
 pub(super) use wallet_stand_ins::{max_asset, refund_sell_asset};
 
@@ -735,6 +744,18 @@ enum Mode {
     WalletConnectRequest,
     WalletConnectTypedData,
     WalletConnectFlood,
+    WalletConnectListed(ListedSite),
+}
+
+/// What a `walletconnect-listed:` mode shows from a site on a stand-in `MetaMask` phishing list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::root) enum ListedSite {
+    /// A native send, which carries no other risk.
+    Send,
+    /// The `walletconnect-request` approval, whose unlimited allowance follows the warning.
+    Approval,
+    /// A `WalletConnect` session proposal.
+    Proposal,
 }
 
 /// The canned result an `update-check:` mode shows.

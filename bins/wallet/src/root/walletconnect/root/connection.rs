@@ -231,7 +231,9 @@ impl WalletRoot {
                 content.child(Alert::error("walletconnect-modal-error", error.to_string()).small());
         }
         if let Some(proposal) = self.walletconnect.pending_proposal.as_ref() {
-            content = content.child(self.render_walletconnect_proposal(root, proposal));
+            let site_lists = self.held_site_lists();
+            content =
+                content.child(self.render_walletconnect_proposal(root, proposal, &site_lists));
         }
         content
     }
