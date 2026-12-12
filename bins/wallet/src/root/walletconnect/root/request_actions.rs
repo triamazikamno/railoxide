@@ -18,6 +18,7 @@ use super::super::intent::{
     classify_walletconnect_fee_significance, walletconnect_approximate_usd_label,
     walletconnect_moving_usd_micro_value, walletconnect_party_address_label,
     walletconnect_party_badge_label, walletconnect_party_role_label,
+    walletconnect_risks_grant_unlimited_allowance,
     walletconnect_selected_account_provenance_visible, walletconnect_should_render_token_contract,
     walletconnect_simulation_risk, walletconnect_site_list_risk, walletconnect_site_list_warning,
     walletconnect_token_contract_recognition,
@@ -76,13 +77,6 @@ const fn walletconnect_request_footer_action_state(
             && !hardware_request
             && !hardware_typed_data_hash_fallback,
     }
-}
-
-/// The only risk the footer reads: an unlimited allowance makes Approve a danger action.
-fn walletconnect_risks_grant_unlimited_allowance(risks: &[WalletConnectRisk]) -> bool {
-    risks
-        .iter()
-        .any(|risk| matches!(risk, WalletConnectRisk::UnlimitedAllowance { .. }))
 }
 
 pub(in crate::root::walletconnect) fn gateway_pending_request(

@@ -48,11 +48,13 @@ where
 type Decoder = fn(&[u8]) -> Option<Vec<Value>>;
 include!("../generated/decoders.rs");
 
+pub const MAX_CALLDATA_BYTES: usize = 512 * 1024;
+
 /// Decode one complete call using the shape selected by deployment and selector lookup.
 /// Count the selector against the cap, even for an empty parameter list.
 #[must_use]
 pub fn decode(shape: u16, calldata: &[u8]) -> Option<Vec<Value>> {
-    if calldata.len() > 512 * 1024 {
+    if calldata.len() > MAX_CALLDATA_BYTES {
         return None;
     }
     DECODERS.get(usize::from(shape))?(calldata.get(4..)?)

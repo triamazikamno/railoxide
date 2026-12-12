@@ -148,7 +148,7 @@ pub(super) fn render_walletconnect_intent_card(
     if let Some(attached_native) = intent.attached_native.as_ref()
         && !matches!(
             &intent.hero.summary,
-            WalletConnectHeroSummary::UndecodedCall { .. }
+            WalletConnectHeroSummary::ContractCall { .. }
         )
     {
         card = card.child(
@@ -238,7 +238,7 @@ fn render_walletconnect_intent_hero(
                 summary.primary_type
             )));
         }
-        WalletConnectHeroSummary::UndecodedCall { .. } => {
+        WalletConnectHeroSummary::ContractCall { .. } => {
             let attached_native = intent.attached_native.as_ref()?;
             body = body.child(
                 app_strong_text(attached_native.display.clone())

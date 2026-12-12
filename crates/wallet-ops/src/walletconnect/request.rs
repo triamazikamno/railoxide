@@ -311,6 +311,16 @@ sol! {
 }
 
 impl WalletConnectDecodedCallKind {
+    /// Syntactic built-ins for both actual and inferred calls. An unbound
+    /// value cannot establish a native transfer.
+    #[must_use]
+    pub fn from_calldata(data: &[u8], value: Option<U256>) -> Self {
+        if data.is_empty() && value.is_some_and(|v| !v.is_zero()) {
+            return Self::NativeTransfer;
+        }
+        decode_call_kind(data, data.first_chunk().copied())
+    }
+
     #[must_use]
     pub const fn selector(&self) -> Option<[u8; 4]> {
         match self {
@@ -1095,6 +1105,29 @@ fn parse_u64_value(value: &Value) -> Option<u64> {
     }
 }
 
+impl WalletConnectEvmTransaction {
+    /// Evaluate only the immutable transaction envelope. The session chain is
+    /// authoritative even when the optional transaction chain ID is absent.
+    #[must_use]
+    pub fn community_description(&self, chain_id: u64) -> Option<erc7730::Description> {
+        let to = self.to?;
+        let data = self.data.as_deref()?;
+        let encoded = data.strip_prefix("0x").unwrap_or(data);
+        if encoded.len() > 2 * erc7730::MAX_CALLDATA_BYTES {
+            return None;
+        }
+        erc7730::evaluate(erc7730::Call {
+            chain_id,
+            to: Some(to),
+            from: Some(self.from),
+            value: Some(self.value.unwrap_or_default()),
+            data: encoded.parse().ok()?,
+        })
+        .description
+        .ok()
+    }
+}
+
 fn decode_walletconnect_transaction(
     transaction: &WalletConnectEvmTransaction,
 ) -> WalletConnectDecodedTransaction {
@@ -1104,26 +1137,13 @@ fn decode_walletconnect_transaction(
         .data
         .as_deref()
         .map_or("", |data| data.strip_prefix("0x").unwrap_or(data));
-    let decoded_data = hex::decode(encoded_data);
-    let selector = decoded_data
-        .as_ref()
-        .ok()
-        .and_then(|data| data.get(..4))
-        .and_then(|selector| <[u8; 4]>::try_from(selector).ok())
-        .or_else(|| decode_selector_prefix(encoded_data));
-
     let kind = match target {
         None => WalletConnectDecodedCallKind::ContractCreation,
-        Some(_) => match decoded_data {
-            Ok(data) if data.is_empty() => {
-                if native_value.is_zero() {
-                    WalletConnectDecodedCallKind::ContractCall { selector: None }
-                } else {
-                    WalletConnectDecodedCallKind::NativeTransfer
-                }
-            }
-            Ok(data) => decode_call_kind(&data, selector),
-            Err(_) => WalletConnectDecodedCallKind::ContractCall { selector },
+        Some(_) => match hex::decode(encoded_data) {
+            Ok(data) => WalletConnectDecodedCallKind::from_calldata(&data, Some(native_value)),
+            Err(_) => WalletConnectDecodedCallKind::ContractCall {
+                selector: decode_selector_prefix(encoded_data),
+            },
         },
     };
 

@@ -19,6 +19,12 @@ impl Default for TextBudget {
 }
 
 impl TextBudget {
+    /// Reserve presentation text provided by a consumer's own formatter.
+    pub fn charge(&mut self, bytes: usize) -> Result<(), Failure> {
+        self.remaining = self.remaining.checked_sub(bytes).ok_or(Failure::Text)?;
+        Ok(())
+    }
+
     pub fn write(&mut self, args: fmt::Arguments<'_>) -> Result<String, Failure> {
         let mut writer = Writer {
             budget: self,
@@ -36,11 +42,7 @@ struct Writer<'a> {
 
 impl Write for Writer<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.budget.remaining = self
-            .budget
-            .remaining
-            .checked_sub(text.len())
-            .ok_or(fmt::Error)?;
+        self.budget.charge(text.len()).map_err(|_| fmt::Error)?;
         self.text.push_str(text);
         Ok(())
     }

@@ -450,6 +450,8 @@ impl WalletRoot {
             .ok_or("The request chain is not available in the current wallet settings.")?;
         Ok(WalletConnectIntentContext {
             chain,
+            chains: &self.effective_chain_configs,
+            description: None,
             selected_chain_id: self.last_evm_chain,
             token_registry: &self.effective_token_registry,
             anchor_rates: &self.public_broadcaster_anchor_cache,

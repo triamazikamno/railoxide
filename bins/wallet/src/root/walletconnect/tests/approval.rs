@@ -610,10 +610,6 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
             .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_mins(5);
     let chains = build_effective_chain_configs(&WalletSettings::default()).unwrap();
-    let registry = EffectiveTokenRegistry {
-        tokens: BTreeMap::new(),
-    };
-    let rates = TokenAnchorRateCache::new();
     let http = wallet_ops::HttpContext::with_rpc_client_for_tests(
         reqwest::Client::new(),
         wallet_ops::WalletNetworkMode::Direct,
@@ -622,9 +618,13 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
     let accounts = [account.clone()];
     let context = WalletConnectIntentContext {
         chain: chains.get(1).unwrap(),
+        chains: &chains,
+        description: None,
         selected_chain_id: 1,
-        token_registry: &registry,
-        anchor_rates: &rates,
+        token_registry: &EffectiveTokenRegistry {
+            tokens: BTreeMap::new(),
+        },
+        anchor_rates: &TokenAnchorRateCache::new(),
         public_accounts: &accounts,
         public_address_book: &[],
         site_lists: &wallet_ops::HeldSiteLists::default(),

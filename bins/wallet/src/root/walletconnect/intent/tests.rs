@@ -1,3 +1,5 @@
+mod community;
+
 use super::*;
 use crate::root::dapp_request::{DappRequestBinding, DappSessionIdentity};
 use crate::root::spend_authorization::spend_authorization_can_use_cached_password;
@@ -422,8 +424,12 @@ fn context<'a>(
     accounts: &'a [PublicAccountMetadata],
     address_book: &'a [PublicAddressBookEntry],
 ) -> WalletConnectIntentContext<'a> {
+    static NO_CHAINS: std::sync::LazyLock<EffectiveChainRegistry> =
+        std::sync::LazyLock::new(|| std::iter::empty().collect());
     WalletConnectIntentContext {
         chain,
+        chains: &NO_CHAINS,
+        description: None,
         selected_chain_id: chain.chain_id,
         token_registry: registry,
         anchor_rates: rates,
@@ -791,7 +797,10 @@ fn undecoded_attached_native_value_uses_chain_hero_model() {
 
     assert!(matches!(
         intent.hero.summary,
-        WalletConnectHeroSummary::UndecodedCall { .. }
+        WalletConnectHeroSummary::ContractCall {
+            description: None,
+            ..
+        }
     ));
     assert_eq!(intent.authorization, "Contract call");
     assert!(intent.attached_native.is_some());
