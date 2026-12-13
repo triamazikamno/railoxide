@@ -218,11 +218,24 @@ impl WalletRoot {
             .walletconnect
             .walletconnect_fee_state
             .as_mut()
-            .filter(|state| {
-                state.request_key.as_ref() == request_key && state.review_token == review_token
-            })
+            .filter(|state| state.matches_review(request_key, review_token))
         {
             state.simulation = WalletConnectSimulation::Idle;
+        }
+        self.begin_walletconnect_request_action(request_key, review_token);
+    }
+
+    pub(super) fn begin_walletconnect_request_action(
+        &mut self,
+        request_key: &str,
+        review_token: u64,
+    ) {
+        if self
+            .walletconnect
+            .walletconnect_fee_state
+            .as_ref()
+            .is_some_and(|state| state.matches_review(request_key, review_token))
+        {
             self.walletconnect.walletconnect_fee_quote_task = None;
             self.walletconnect.walletconnect_gas_fee.refreshing = false;
         }

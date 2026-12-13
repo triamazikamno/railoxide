@@ -40,30 +40,49 @@ impl WalletRoot {
             )
     }
 
+    pub(in crate::root::walletconnect) fn recover_walletconnect_quote_after_reject(
+        &mut self,
+        request_key: &str,
+        review_token: u64,
+        cx: &Context<'_, Self>,
+    ) {
+        let wallet = &self.walletconnect;
+        let editor = &wallet.walletconnect_gas_fee;
+        let Some(state) = wallet
+            .walletconnect_fee_state
+            .as_ref()
+            .filter(|state| state.matches_review(request_key, review_token))
+        else {
+            return;
+        };
+        // A refresh would discard a completed simulation or a failure awaiting Retry.
+        if editor.quote.is_none() && state.retry(editor).is_none() {
+            self.refresh_walletconnect_gas_fee_quote(Arc::clone(&state.request_key), cx);
+        }
+    }
+
     pub(in crate::root) fn refresh_walletconnect_gas_fee_quote(
         &mut self,
         request_key: Arc<str>,
         cx: &Context<'_, Self>,
     ) {
-        if self.walletconnect.walletconnect_gas_fee.mode
-            != crate::root::gas_fee::Eip1559GasFeeMode::Auto
+        let wallet = &self.walletconnect;
+        if wallet.walletconnect_gas_fee.mode != crate::root::gas_fee::Eip1559GasFeeMode::Auto
             || !self.walletconnect_fee_review_active(&request_key)
-            || self
-                .walletconnect
-                .walletconnect_fee_state
-                .as_ref()
-                .is_none_or(|state| state.request_key.as_ref() != request_key.as_ref())
         {
             return;
         }
-        let Some(request) = self
-            .walletconnect
-            .pending_requests
-            .get(request_key.as_ref())
-            .cloned()
-        else {
+        let Some(request) = wallet.pending_requests.get(request_key.as_ref()).cloned() else {
             return;
         };
+        if !request.approval_admitted(current_unix_seconds())
+            || wallet
+                .walletconnect_fee_state
+                .as_ref()
+                .is_none_or(|state| !state.matches_review(&request_key, request.review_token))
+        {
+            return;
+        }
         // Debug UI fixture: Refresh shows the canned request's fixed estimate again.
         #[cfg(debug_assertions)]
         if crate::root::walletconnect::ui_fixture::is_fixture_request(&request) {
@@ -79,9 +98,6 @@ impl WalletRoot {
         let Ok(effective_chain) = self.effective_chain_configs.enabled(chain_id).cloned() else {
             return;
         };
-        if !request.is_current() {
-            return;
-        }
         let expiry_timestamp = request.timeout_timestamp();
         let http = self.http.clone();
         let network_mode = http.network_mode();

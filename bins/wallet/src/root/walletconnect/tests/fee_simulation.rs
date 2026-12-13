@@ -1,4 +1,4 @@
-use super::fixtures::{temp_db_root, test_walletconnect_request};
+use super::fixtures::{temp_db_root, test_walletconnect_request, test_walletconnect_session};
 use super::*;
 use crate::root::gas_fee::Eip1559GasFeeMode;
 use alloy::primitives::Address;
@@ -289,6 +289,171 @@ fn auto_reads(
     })
 }
 
+fn route_deposit(
+    root: &mut WalletRoot,
+    _: &mut Window,
+    cx: &mut Context<'_, WalletRoot>,
+) -> mpsc::UnboundedReceiver<WalletConnectRelayWorkerCommand> {
+    let identity = root
+        .vault_store
+        .as_ref()
+        .unwrap()
+        .load_or_create_walletconnect_relay_identity(root.view_session.as_ref().unwrap())
+        .unwrap();
+    let mut session = test_walletconnect_session("approval");
+    session.relay_client_id.clone_from(&identity.client_id);
+    root.walletconnect.request_routes.insert(
+        "approval:7".to_owned(),
+        WalletConnectRequestRoute::from_session(&session),
+    );
+    let (command_tx, command_rx) = mpsc::unbounded_channel();
+    let worker = WalletConnectRelayWorkerHandle {
+        worker_id: 1,
+        project_id: root.walletconnect_effective_project_id(cx),
+        command_tx,
+    };
+    root.walletconnect
+        .relay_workers
+        .insert(session.relay_client_id, worker);
+    command_rx
+}
+
+fn reject_while_disconnected(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+    runtime: &tokio::runtime::Runtime,
+    commands: &mut mpsc::UnboundedReceiver<WalletConnectRelayWorkerCommand>,
+    while_sending: impl FnOnce(),
+) {
+    root.update_in(cx, |root, window, cx| {
+        root.reject_walletconnect_request("approval:7", window, cx);
+    });
+    drive_until(cx, runtime, |_| !commands.is_empty());
+    while_sending();
+    drive_reads(cx, runtime);
+    runtime.block_on(walletconnect_relay_worker_wait_disconnected_command(
+        commands,
+        &mut BTreeSet::new(),
+        Duration::from_secs(5),
+    ));
+    drive_until(cx, runtime, |cx| {
+        root.update_in(cx, |root, _, _| {
+            !root.walletconnect.request_actions.contains("approval:7")
+        })
+    });
+}
+
+fn check_auto_after_reject(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+    runtime: &tokio::runtime::Runtime,
+    pending: &mut mpsc::UnboundedReceiver<oneshot::Sender<Value>>,
+    expected_price: u128,
+) {
+    drive_until(cx, runtime, |cx| {
+        root.update_in(cx, |root, _, _| {
+            !root.walletconnect.walletconnect_gas_fee.refreshing
+        })
+    });
+    assert!(pending.is_empty(), "Reject withdrew simulation consent");
+    root.update_in(cx, |root, _, cx| {
+        let state = root.walletconnect.walletconnect_fee_state.as_ref().unwrap();
+        assert!(!state.simulation_pending());
+        assert!(root.walletconnect.walletconnect_gas_fee.quote.is_some());
+        root.simulate_current_walletconnect_transaction("approval:7", cx);
+    });
+    next_read(cx, runtime, pending)
+        .send(json!("0x186a0"))
+        .unwrap();
+    wait_for_simulation(root, cx, runtime);
+    let reviewed = root.update_in(cx, |root, _, cx| current_review(root, cx));
+    assert_eq!(
+        reviewed.wallet_ops_fee().unwrap().max_fee_per_gas,
+        expected_price
+    );
+}
+
+#[gpui::test]
+fn unsent_reject_recovers_the_auto_quote_without_resuming_simulation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (send, mut pending) = mpsc::unbounded_channel();
+    with_deposit(
+        cx,
+        1,
+        |from| auto_reads(1, from, send),
+        |root, cx, runtime| {
+            let mut commands = root.update_in(cx, route_deposit);
+            let initial = next_read(cx, runtime, &mut pending);
+            root.update_in(cx, |root, _, cx| {
+                root.simulate_current_walletconnect_transaction("approval:7", cx);
+            });
+            reject_while_disconnected(root, cx, runtime, &mut commands, || {
+                let _ = initial.send(json!("0x64"));
+            });
+            next_read(cx, runtime, &mut pending)
+                .send(json!("0xc8"))
+                .unwrap();
+            check_auto_after_reject(root, cx, runtime, &mut pending, 200);
+        },
+    );
+}
+
+#[gpui::test]
+fn unsent_reject_preserves_simulation_retry_and_reviewed_cost(cx: &mut gpui::TestAppContext) {
+    use super::super::fee::{FeeRetry, WalletConnectSimulation};
+
+    let (send, mut pending) = mpsc::unbounded_channel();
+    with_deposit(
+        cx,
+        1,
+        |from| auto_reads(1, from, send),
+        |root, cx, runtime| {
+            let mut commands = root.update_in(cx, route_deposit);
+            next_read(cx, runtime, &mut pending)
+                .send(json!("0x64"))
+                .unwrap();
+            drive_reads(cx, runtime);
+            root.update_in(cx, |root, _, cx| {
+                root.simulate_current_walletconnect_transaction("approval:7", cx);
+            });
+            drop(next_read(cx, runtime, &mut pending));
+            wait_for_simulation(root, cx, runtime);
+            let failure = |cx: &mut gpui::VisualTestContext| {
+                root.update_in(cx, |root, _, _| {
+                    let state = root.walletconnect.walletconnect_fee_state.as_ref().unwrap();
+                    let WalletConnectSimulation::Failed(error) = &state.simulation else {
+                        panic!("expected the simulation error");
+                    };
+                    assert_eq!(
+                        state.retry(&root.walletconnect.walletconnect_gas_fee),
+                        Some(FeeRetry::Simulation)
+                    );
+                    error.clone()
+                })
+            };
+            let error = failure(cx);
+            reject_while_disconnected(root, cx, runtime, &mut commands, || {});
+            assert_eq!(failure(cx), error);
+            root.update_in(cx, |root, _, cx| {
+                root.retry_walletconnect_fee("approval:7", cx);
+            });
+            next_read(cx, runtime, &mut pending)
+                .send(json!("0x186a0"))
+                .unwrap();
+            wait_for_simulation(root, cx, runtime);
+            let reviewed = root.update_in(cx, |root, _, cx| current_review(root, cx));
+            assert_eq!(reviewed.projection().unwrap().raw_gas_limit, 100_000);
+            reject_while_disconnected(root, cx, runtime, &mut commands, || {});
+            drive_reads(cx, runtime);
+            assert!(pending.is_empty(), "the Auto quote is still usable");
+            root.update_in(cx, |root, _, cx| {
+                assert_eq!(current_review(root, cx), reviewed);
+            });
+        },
+    );
+}
+
 fn assert_review_stale(
     root: &WalletRoot,
     reviewed: &WalletConnectReviewedFeeProjection,
@@ -466,6 +631,36 @@ fn check_pending_custom_simulation(
             });
         },
     );
+}
+
+#[gpui::test]
+fn reject_without_a_route_keeps_the_auto_quote_and_cancels_simulation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (send, mut pending) = mpsc::unbounded_channel();
+    with_deposit(
+        cx,
+        1,
+        |from| auto_reads(1, from, send),
+        |root, cx, runtime| {
+            let initial = next_read(cx, runtime, &mut pending);
+            root.update_in(cx, |root, window, cx| {
+                root.simulate_current_walletconnect_transaction("approval:7", cx);
+                root.reject_walletconnect_request("approval:7", window, cx);
+                assert!(root.walletconnect.error.is_some());
+            });
+            initial.send(json!("0x64")).unwrap();
+            check_auto_after_reject(root, cx, runtime, &mut pending, 100);
+        },
+    );
+}
+
+#[gpui::test]
+fn reject_without_a_route_cancels_custom_simulation(cx: &mut gpui::TestAppContext) {
+    check_pending_custom_simulation(cx, |root, window, cx| {
+        root.reject_walletconnect_request("approval:7", window, cx);
+        assert!(root.walletconnect.error.is_some());
+    });
 }
 
 #[gpui::test]

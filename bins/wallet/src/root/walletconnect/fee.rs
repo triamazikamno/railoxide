@@ -244,9 +244,12 @@ impl WalletConnectFeeState {
         }
     }
 
+    pub(super) fn matches_review(&self, request_key: &str, review_token: u64) -> bool {
+        self.request_key.as_ref() == request_key && self.review_token == review_token
+    }
+
     fn matches_request(&self, request: &WalletConnectRequestUi, fingerprint: B256) -> bool {
-        self.request_key.as_ref() == request.key
-            && self.review_token == request.review_token
+        self.matches_review(&request.key, request.review_token)
             && self.payload_fingerprint == fingerprint
     }
 
@@ -293,8 +296,7 @@ impl WalletConnectFeeState {
         open: bool,
         now: u64,
     ) -> bool {
-        open && self.request_key.as_ref() == request_key
-            && self.review_token == review_token
+        open && self.matches_review(request_key, review_token)
             && self.payload_fingerprint == payload_fingerprint
             && self.request_generation == guard.request_generation
             && self.editor_generation == guard.editor_generation
