@@ -13,10 +13,10 @@ use super::super::intent::{
     WalletConnectAmount, WalletConnectHeroSummary, WalletConnectIntentAction,
     WalletConnectIntentContext, WalletConnectIntentView, WalletConnectParty,
     WalletConnectPartyRole, WalletConnectRisk, build_walletconnect_intent,
-    classify_walletconnect_fee_significance, walletconnect_approximate_usd_label,
-    walletconnect_moving_usd_micro_value, walletconnect_party_address_label,
-    walletconnect_party_badge_label, walletconnect_party_role_label,
-    walletconnect_risks_grant_unlimited_allowance,
+    build_walletconnect_review_intent, classify_walletconnect_fee_significance,
+    walletconnect_approximate_usd_label, walletconnect_moving_usd_micro_value,
+    walletconnect_party_address_label, walletconnect_party_badge_label,
+    walletconnect_party_role_label, walletconnect_risks_grant_unlimited_allowance,
     walletconnect_selected_account_provenance_visible, walletconnect_should_render_token_contract,
     walletconnect_simulation_risk, walletconnect_site_list_risk, walletconnect_site_list_warning,
     walletconnect_token_contract_recognition,
@@ -125,6 +125,7 @@ pub(in crate::root::walletconnect) fn gateway_pending_request(
             id: approval.id.clone(),
         },
         parsed: approval.parsed.clone(),
+        description: PendingTransactionDescription::default(),
         item,
         account_source: approval
             .authorization

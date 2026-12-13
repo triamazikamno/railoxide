@@ -3,14 +3,11 @@ use super::*;
 impl WalletRoot {
     pub(in crate::root::walletconnect) fn revalidate_walletconnect_pending_request(
         &self,
-        request: &WalletConnectRequestUi,
+        request: &mut WalletConnectRequestUi,
         store: &DesktopVaultStore,
         view_session: &DesktopViewSession,
         now: u64,
-    ) -> Result<
-        (WalletConnectRequestUi, WalletConnectRequestRoute),
-        WalletConnectSessionRequestFailure,
-    > {
+    ) -> Result<WalletConnectRequestRoute, WalletConnectSessionRequestFailure> {
         if let Some(control) = &request.request_control {
             let failure = || WalletConnectSessionRequestFailure {
                 kind: WalletConnectRequestErrorKind::Unauthorized,
@@ -75,7 +72,7 @@ impl WalletRoot {
             })?;
             self.ensure_walletconnect_chain_enabled(&request.item.chain_id)?;
             control.ensure_current().map_err(|_| failure())?;
-            return Ok((request.clone(), route));
+            return Ok(route);
         }
         walletconnect_validate_pending_request_expiry(request.item.expiry_timestamp, now)?;
         let session_uuid = request
@@ -168,22 +165,12 @@ impl WalletRoot {
             });
         };
         item.expiry_timestamp = request.item.expiry_timestamp;
-        let route = WalletConnectRequestRoute::from_session(&session);
-        Ok((
-            WalletConnectRequestUi {
-                request_control: None,
-                rpc_reads: None,
-                operation: request.operation.clone(),
-                key: request.key.clone(),
-                review_token: request.review_token,
-                binding,
-                session_identity: request.session_identity.clone(),
-                parsed: request.parsed.clone(),
-                item,
-                account_source: Some(account_source),
-            },
-            route,
-        ))
+        // Refresh the session-derived fields on the submission copy. Its reviewed
+        // envelope and pending description still belong to the same request.
+        request.binding = binding;
+        request.item = item;
+        request.account_source = Some(account_source);
+        Ok(WalletConnectRequestRoute::from_session(&session))
     }
 
     pub(in crate::root::walletconnect) fn publish_invalid_walletconnect_pending_request(

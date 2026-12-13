@@ -30,6 +30,7 @@ use ui::controls::{
     FullWidthSelectItems, app_button, app_button_base, app_input, app_muted_text, app_strong_text,
 };
 use ui::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_SIZE};
+use wallet_ops::dapp_request::PendingTransactionDescription;
 use wallet_ops::{
     HardwareTrezorPinMatrixProvider, HttpContext, PublicActionSessionEvent,
     PublicActionSessionEventSender, PublicBalanceSnapshot, TokenAnchorRateCache,
@@ -667,6 +668,7 @@ impl WalletConnectCompletedRequestUi {
         // their own clients.
         request.operation = None;
         request.rpc_reads = None;
+        request.description = PendingTransactionDescription::default();
         let status = walletconnect_completed_request_status(outcome);
         Self {
             request,

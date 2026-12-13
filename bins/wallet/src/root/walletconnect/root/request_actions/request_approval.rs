@@ -193,7 +193,7 @@ impl WalletRoot {
                         return;
                     }
                 };
-                let mut intent = build_walletconnect_intent(&request, context);
+                let mut intent = build_walletconnect_review_intent(&request, context);
                 append_walletconnect_simulation_risk(
                     request.key.as_ref(),
                     self.walletconnect.walletconnect_fee_state.as_ref(),
@@ -257,7 +257,7 @@ impl WalletRoot {
         if self.walletconnect.request_actions.contains(request_key) {
             return;
         }
-        let Some((request, operation)) = self.walletconnect_request_with_operation(request_key)
+        let Some((mut request, operation)) = self.walletconnect_request_with_operation(request_key)
         else {
             return;
         };
@@ -299,17 +299,16 @@ impl WalletRoot {
             cx.notify();
             return;
         };
-        let request = match self.revalidate_walletconnect_pending_request(
-            &request,
+        match self.revalidate_walletconnect_pending_request(
+            &mut request,
             vault_store.as_ref(),
             view_session.as_ref(),
             current_unix_seconds(),
         ) {
-            Ok((request, route)) => {
+            Ok(route) => {
                 self.walletconnect
                     .request_routes
                     .insert(request.key.clone(), route);
-                request
             }
             Err(error) => {
                 let response_sender = match self.walletconnect_response_sender(&request, cx) {
@@ -329,7 +328,7 @@ impl WalletRoot {
                 );
                 return;
             }
-        };
+        }
         let response_sender = match self.walletconnect_response_sender(&request, cx) {
             Ok(context) => context,
             Err(error) => {
@@ -420,6 +419,8 @@ impl WalletRoot {
         let native_control = request.request_control.clone();
         let executor_owner = parse_caip2_chain_id(&request.item.chain_id)
             .and_then(|chain_id| self.executor_owner_for_public_chain(chain_id));
+        // Signing can outlive the pending entry after a disconnect.
+        request.description = PendingTransactionDescription::default();
         let join = self.spawn_public_transaction_submission(effective_chain.chain_id, async move {
             Box::pin(approve_walletconnect_request_task(
                 request,

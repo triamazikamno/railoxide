@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use serde_json::Value;
-use wallet_ops::dapp_request::DappRequestControl;
+use wallet_ops::dapp_request::{DappRequestControl, PendingTransactionDescription};
 use wallet_ops::gateway::{GatewayApprovalFailure, GatewayHandle, LocalProviderFailure};
 use wallet_ops::vault::PublicAccountScope;
 use wallet_ops::vault::PublicAccountSource;
@@ -38,6 +38,7 @@ pub(super) struct DappRequestUi {
     pub(super) binding: DappRequestBinding,
     pub(super) session_identity: DappSessionIdentity,
     pub(super) parsed: WalletConnectParsedRequest,
+    pub(super) description: PendingTransactionDescription,
     pub(super) item: WalletConnectPendingRequest,
     pub(super) account_source: Option<PublicAccountSource>,
     pub(super) request_control: Option<DappRequestControl>,

@@ -1,4 +1,4 @@
-use super::fixtures::{temp_db_root, test_walletconnect_request, test_walletconnect_session};
+use super::fixtures::{test_walletconnect_request, test_walletconnect_session};
 use super::*;
 use crate::root::gas_fee::Eip1559GasFeeMode;
 use alloy::primitives::Address;
@@ -119,32 +119,12 @@ fn with_deposit(
     reads: impl FnOnce(Address) -> DappRpcReadClient,
     exercise: impl FnOnce(&Entity<WalletRoot>, &mut gpui::VisualTestContext, &tokio::runtime::Runtime),
 ) {
-    let path = temp_db_root();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        ui::theme::apply_zenburn_component_theme(cx);
+    super::fixtures::with_request_window(cx, |root, cx, runtime| {
+        root.update_in(cx, |root, window, cx| {
+            stage_deposit(root, chain_id, reads, window, cx);
+        });
+        exercise(root, cx, runtime);
     });
-    let mut root = None;
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let entity = crate::root::tests::public_accounts::fixture_root(&path, &runtime, window, cx);
-        root = Some(entity.clone());
-        gpui_component::Root::new(entity, window, cx)
-    });
-    let root = root.unwrap();
-    root.update_in(cx, |root, window, cx| {
-        stage_deposit(root, chain_id, reads, window, cx);
-    });
-    exercise(&root, cx, &runtime);
-    cx.update(|window, _| window.remove_window());
-    drop(host);
-    drop(root);
-    cx.run_until_parked();
-    fs::remove_dir_all(path).unwrap();
 }
 
 fn drive_reads(cx: &gpui::VisualTestContext, runtime: &tokio::runtime::Runtime) {
@@ -385,9 +365,13 @@ fn unsent_reject_recovers_the_auto_quote_without_resuming_simulation(
         |root, cx, runtime| {
             let mut commands = root.update_in(cx, route_deposit);
             let initial = next_read(cx, runtime, &mut pending);
-            root.update_in(cx, |root, _, cx| {
+            let before = root.update_in(cx, |root, _, cx| {
                 root.simulate_current_walletconnect_transaction("approval:7", cx);
+                root.walletconnect.pending_requests["approval:7"]
+                    .description
+                    .clone()
             });
+            assert!(matches!(before.cached_for_test(), Some(None)));
             reject_while_disconnected(root, cx, runtime, &mut commands, || {
                 let _ = initial.send(json!("0x64"));
             });
@@ -395,6 +379,13 @@ fn unsent_reject_recovers_the_auto_quote_without_resuming_simulation(
                 .send(json!("0xc8"))
                 .unwrap();
             check_auto_after_reject(root, cx, runtime, &mut pending, 200);
+            root.update_in(cx, |root, _, _| {
+                let after = &root.walletconnect.pending_requests["approval:7"].description;
+                assert!(std::ptr::eq(
+                    before.cached_for_test().unwrap(),
+                    after.cached_for_test().unwrap()
+                ));
+            });
         },
     );
 }

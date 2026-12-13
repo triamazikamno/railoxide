@@ -13,6 +13,7 @@ use alloy::sol_types::SolCall as _;
 use gpui::Context;
 use railgun_ui::known_tokens_for_chain;
 use serde_json::json;
+use wallet_ops::dapp_request::PendingTransactionDescription;
 use wallet_ops::vault::{
     PublicAccountMetadata, PublicAccountScope, PublicAccountSource, PublicAccountStatus,
     WalletConnectPeerMetadata,
@@ -107,6 +108,7 @@ impl WalletRoot {
         }
         for copy in 1..=copies {
             let mut request = request.clone();
+            request.description = PendingTransactionDescription::default();
             request.key = format!("{KEY}:{copy}");
             request.session_identity =
                 DappSessionIdentity::walletconnect(FLOOD_SESSION_UUID.to_owned());
@@ -212,6 +214,7 @@ fn fixture_request(
             id: KEY.to_owned(),
         },
         parsed,
+        description: PendingTransactionDescription::default(),
         item,
         account_source: Some(account.source),
         request_control: None,

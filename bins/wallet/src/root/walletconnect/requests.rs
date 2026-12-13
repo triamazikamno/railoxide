@@ -14,6 +14,27 @@ use super::{
 };
 
 impl WalletConnectRequestUi {
+    pub(super) fn from_relay(
+        session: &WalletConnectSessionRecord,
+        parsed: WalletConnectParsedRequest,
+        item: wallet_ops::WalletConnectPendingRequest,
+        account_source: PublicAccountSource,
+    ) -> Self {
+        Self {
+            request_control: None,
+            rpc_reads: None,
+            operation: None,
+            key: walletconnect_request_key(&item.topic, item.id),
+            review_token: helpers::walletconnect_request_id_seed(),
+            binding: DappRequestBinding::from_walletconnect_session(session),
+            session_identity: DappSessionIdentity::walletconnect(session.session_uuid.clone()),
+            parsed,
+            description: PendingTransactionDescription::default(),
+            item,
+            account_source: Some(account_source),
+        }
+    }
+
     pub(in crate::root) fn hardware_executor_action(
         &self,
         review_token: u64,

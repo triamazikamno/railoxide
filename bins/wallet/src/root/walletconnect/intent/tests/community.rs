@@ -38,7 +38,9 @@ fn request(target: Address, call: &impl SolCall, value: U256) -> WalletConnectRe
     tx.data = Some(alloy::hex::encode_prefixed(call.abi_encode()));
     let parsed = WalletConnectParsedRequest::EthSendTransaction { transaction: tx };
     let item = parsed.desktop_approval(7, "topic", "dapp", "eip155:1", None, None);
-    request_with(parsed, item.decoded_transaction)
+    let mut request = request_with(parsed, item.decoded_transaction);
+    request.item.expiry_timestamp = None;
+    request
 }
 
 fn decode(request: &WalletConnectRequestUi) -> erc7730::Description {
@@ -80,12 +82,32 @@ fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_threshold
         address: adapter,
         display_order: 0,
     }];
-    let mut context = context(&chain, &registry, &rates, &[], &book);
-    let tree = decode(&request);
-    context.description = Some(&tree);
-    let intent = build_walletconnect_intent(&request, context);
+    let empty = EffectiveTokenRegistry {
+        tokens: BTreeMap::new(),
+    };
+    let initial =
+        build_walletconnect_review_intent(&request, context(&chain, &empty, &rates, &[], &[]));
+    let initial_fields = &described(&initial).fields;
+    assert_eq!(
+        initial_fields[1].value,
+        FieldValue::Text(adapter.to_checksum(None))
+    );
+    assert!(
+        matches!(&initial_fields[2].value, FieldValue::Amount { display, .. } if display.contains("decimals unknown"))
+    );
+    let cached = request.description.cached_for_test().unwrap();
+    let authorization = request.clone();
+    let intent = build_walletconnect_review_intent(
+        &authorization,
+        context(&chain, &registry, &rates, &[], &book),
+    );
+    assert!(std::ptr::eq(
+        cached,
+        authorization.description.cached_for_test().unwrap()
+    ));
     let description = described(&intent);
     assert_eq!(description.intent, "Set adapter allocation limits");
+    assert_undecoded_warning(&authorization, &intent);
     let fields = &description.fields;
     assert_eq!(
         fields[1].value,
@@ -97,6 +119,27 @@ fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_threshold
         if raw.uint() == Some(U256::MAX) && display == &expected)
     );
     assert_eq!(fields[3].value, FieldValue::Text("12.5%".into()));
+}
+
+fn assert_undecoded_warning(
+    request: &WalletConnectRequestUi,
+    intent: &WalletConnectIntentView<'_>,
+) {
+    // Until the community disclosure is rendered, both surfaces still warn.
+    assert!(
+        intent
+            .risks
+            .iter()
+            .any(|risk| matches!(risk, WalletConnectRisk::UndecodedContractCall { .. }))
+    );
+    let summary =
+        super::super::super::requests::walletconnect_request_authorization_summary(request, intent);
+    assert!(
+        summary
+            .warnings_for_test()
+            .iter()
+            .any(|warning| warning.contains("Undecoded contract call"))
+    );
 }
 
 #[test]
@@ -277,6 +320,19 @@ fn unlisted_child_uses_destination_metadata_and_never_borrows_outer_units() {
 }
 
 #[test]
+fn expired_request_cannot_start_a_description_during_redraw() {
+    let mut expired = request(WETH, &depositCall {}, U256::ONE);
+    expired.item.expiry_timestamp = Some(0);
+    let chain = chain(None);
+    let registry = registry(WETH);
+    let rates = TokenAnchorRateCache::new();
+    let intent =
+        build_walletconnect_review_intent(&expired, context(&chain, &registry, &rates, &[], &[]));
+    assert!(expired.description.cached_for_test().is_none());
+    assert_undecoded_warning(&expired, &intent);
+}
+
+#[test]
 fn configured_wrap_wins_at_the_root_and_inside_a_batch() {
     let deposit = depositCall {};
     let direct = request(WETH, &deposit, U256::ONE);
@@ -291,20 +347,20 @@ fn configured_wrap_wins_at_the_root_and_inside_a_batch() {
         },
         U256::ZERO,
     );
-    let direct_tree = decode(&direct);
-    let batch_tree = decode(&batch);
     let registry = registry(WETH);
     let rates = TokenAnchorRateCache::new();
     let mut chain = chain(None);
-    for wrapped in [None, Some(USDC), Some(WETH)] {
+    for wrapped in [Some(WETH), None, Some(USDC)] {
         chain.wrapped_native_token = wrapped;
-        let mut context = context(&chain, &registry, &rates, &[], &[]);
-        context.description = Some(&direct_tree);
-        let intent = build_walletconnect_intent(&direct, context);
-        context.description = Some(&batch_tree);
-        let nested = build_walletconnect_intent(&batch, context);
+        let context = context(&chain, &registry, &rates, &[], &[]);
+        let intent = build_walletconnect_review_intent(&direct, context);
+        let nested = build_walletconnect_review_intent(&batch, context);
         let child = &described(&nested).children[0].interpretation;
         if wrapped == Some(WETH) {
+            assert!(matches!(
+                direct.description.cached_for_test(),
+                Some(Some(_))
+            ));
             assert_eq!(intent.action, WalletConnectIntentAction::Wrap);
             assert!(matches!(
                 child,

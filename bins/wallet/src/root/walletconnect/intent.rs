@@ -467,6 +467,28 @@ pub(super) struct WalletConnectIntentView<'a> {
     pub(super) provenance: WalletConnectPeerProvenance,
 }
 
+/// Only the desktop review and its software authorization need the typed tree.
+/// Queue summaries and the footer's direct-allowance check use the plain builder.
+pub(super) fn build_walletconnect_review_intent<'a>(
+    request: &'a WalletConnectRequestUi,
+    context: WalletConnectIntentContext<'_>,
+) -> WalletConnectIntentView<'a> {
+    let description = if request.approval_admitted(super::helpers::current_unix_seconds()) {
+        request
+            .description
+            .for_review(&request.parsed, context.chain.chain_id)
+    } else {
+        None
+    };
+    build_walletconnect_intent(
+        request,
+        WalletConnectIntentContext {
+            description,
+            ..context
+        },
+    )
+}
+
 pub(super) fn build_walletconnect_intent<'a>(
     request: &'a WalletConnectRequestUi,
     context: WalletConnectIntentContext<'_>,
@@ -1074,11 +1096,11 @@ fn add_contract_call(
     let description = context
         .description
         .and_then(|tree| community::resolve(tree, context, selected_account));
-    if description.is_none() {
-        resolved
-            .risks
-            .push(WalletConnectRisk::UndecodedContractCall { selector });
-    }
+    // Keep the warning until both review and authorization render the
+    // community description and its disclaimer.
+    resolved
+        .risks
+        .push(WalletConnectRisk::UndecodedContractCall { selector });
     resolved.hero_summary = WalletConnectHeroSummary::ContractCall {
         selector,
         description,

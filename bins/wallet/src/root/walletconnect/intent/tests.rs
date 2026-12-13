@@ -5,6 +5,7 @@ use crate::root::dapp_request::{DappRequestBinding, DappSessionIdentity};
 use crate::root::spend_authorization::spend_authorization_can_use_cached_password;
 use serde_json::json;
 use std::collections::BTreeMap;
+use wallet_ops::dapp_request::PendingTransactionDescription;
 use wallet_ops::settings::EffectiveTokenInfo;
 use wallet_ops::vault::{
     PublicAccountScope, PublicAccountSource, PublicAccountStatus, WalletConnectPeerMetadata,
@@ -477,6 +478,7 @@ fn request_with(
         },
         session_identity: DappSessionIdentity::walletconnect("session-uuid".to_owned()),
         parsed,
+        description: PendingTransactionDescription::default(),
         item: WalletConnectPendingRequest {
             id: 7,
             topic: "session-topic".to_owned(),

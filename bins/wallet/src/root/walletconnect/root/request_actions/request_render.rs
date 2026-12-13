@@ -102,7 +102,7 @@ impl WalletRoot {
             .walletconnect_fee_state
             .as_ref()
             .filter(|state| state.request_key.as_ref() == request.key);
-        let mut intent = build_walletconnect_intent(request, intent_context);
+        let mut intent = build_walletconnect_review_intent(request, intent_context);
         append_walletconnect_simulation_risk(request.key.as_ref(), fee_state, &mut intent.risks);
         let fee_significance =
             fee_state
