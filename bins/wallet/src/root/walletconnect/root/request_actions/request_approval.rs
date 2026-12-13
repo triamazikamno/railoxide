@@ -209,6 +209,28 @@ impl WalletRoot {
         }
     }
 
+    pub(in crate::root::walletconnect) fn begin_walletconnect_submission(
+        &mut self,
+        request_key: &str,
+        review_token: u64,
+    ) {
+        if let Some(state) = self
+            .walletconnect
+            .walletconnect_fee_state
+            .as_mut()
+            .filter(|state| {
+                state.request_key.as_ref() == request_key && state.review_token == review_token
+            })
+        {
+            state.simulation = WalletConnectSimulation::Idle;
+            self.walletconnect.walletconnect_fee_quote_task = None;
+            self.walletconnect.walletconnect_gas_fee.refreshing = false;
+        }
+        self.walletconnect
+            .request_actions
+            .insert(request_key.to_owned());
+    }
+
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(in crate::root) fn submit_walletconnect_request_authorized(
         &mut self,
@@ -371,20 +393,7 @@ impl WalletRoot {
             );
             event_tx
         });
-        if self
-            .walletconnect
-            .walletconnect_fee_state
-            .as_ref()
-            .is_some_and(|state| {
-                state.request_key.as_ref() == request_key && state.review_token == review_token
-            })
-        {
-            self.walletconnect.walletconnect_fee_quote_task = None;
-            self.walletconnect.walletconnect_gas_fee.refreshing = false;
-        }
-        self.walletconnect
-            .request_actions
-            .insert(request_key.to_owned());
+        self.begin_walletconnect_submission(request_key, review_token);
         self.walletconnect.error = None;
         tracing::info!(
             target: "wallet::root::walletconnect",

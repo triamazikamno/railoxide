@@ -104,25 +104,21 @@ impl WalletRoot {
             .filter(|state| state.request_key.as_ref() == request.key);
         let mut intent = build_walletconnect_intent(request, intent_context);
         append_walletconnect_simulation_risk(request.key.as_ref(), fee_state, &mut intent.risks);
-        let fee_significance = fee_state
-            .and_then(|state| {
-                walletconnect_fee_state_projection(
-                    state,
-                    self.walletconnect.walletconnect_gas_fee.refreshing,
-                )
-            })
-            .map(|projection| {
-                classify_walletconnect_fee_significance(
-                    projection.expected_native_usd_micro_value,
-                    walletconnect_moving_usd_micro_value(
-                        parse_display_chain_id(&request.item.chain_id),
-                        intent.action,
-                        &intent.amount,
-                        intent.attached_native.as_ref(),
-                        intent_context.anchor_rates,
-                    ),
-                )
-            });
+        let fee_significance =
+            fee_state
+                .and_then(|state| state.review.projection())
+                .map(|projection| {
+                    classify_walletconnect_fee_significance(
+                        projection.expected_native_usd_micro_value,
+                        walletconnect_moving_usd_micro_value(
+                            parse_display_chain_id(&request.item.chain_id),
+                            intent.action,
+                            &intent.amount,
+                            intent.attached_native.as_ref(),
+                            intent_context.anchor_rates,
+                        ),
+                    )
+                });
         let disclosure_state = self
             .walletconnect
             .request_disclosure_state(request.key.as_str());
@@ -186,8 +182,10 @@ impl WalletRoot {
                         root,
                         request,
                         fee_state,
-                        self.walletconnect.walletconnect_gas_fee.refreshing,
                         disclosure_state.network_fee_open,
+                        self.walletconnect
+                            .request_actions
+                            .contains(request.key.as_str()),
                         &self.walletconnect.walletconnect_gas_fee,
                         fee_significance,
                     ))

@@ -58,8 +58,7 @@ pub use gas::{
     public_walletconnect_operation_gas_limit, quote_public_action_gas_fee,
     quote_public_action_gas_fee_bundle_with_profile, quote_public_action_gas_fee_with_profile,
     quote_public_action_gas_fee_with_reads, resolve_public_action_gas_fee,
-    simulate_public_advanced_transaction_with_fee,
-    simulate_public_advanced_transaction_with_fee_and_reads,
+    simulate_dapp_transaction, simulate_public_advanced_transaction_with_fee,
 };
 pub use native_shield::{
     NativeShieldContracts, NativeShieldPayer, NativeShieldPreparation, NativeShieldRoute,

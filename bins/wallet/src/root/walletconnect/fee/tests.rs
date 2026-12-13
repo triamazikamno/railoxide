@@ -101,17 +101,17 @@ fn test_fee_state() -> WalletConnectFeeState {
         request_key: Arc::from("topic:7"),
         review_token: 4,
         payload_fingerprint: B256::ZERO,
+        gas: WalletConnectGas {
+            operation_raw_gas: None,
+            buffer: 0,
+        },
         request_generation: 1,
-        dialog_generation: 2,
         editor_generation: 3,
         expiry_timestamp: None,
-        status: WalletConnectFeeStatus::Fetching,
-        error: None,
+        review: WalletConnectFeeReview::Unresolved,
+        simulation: WalletConnectSimulation::Idle,
         retry_attempt: 0,
         generation: 0,
-        simulation_requested: false,
-        simulation_retryable: false,
-        last_successful_display_projection: None,
     }
 }
 
@@ -198,72 +198,15 @@ fn custom_projection_does_not_require_an_automatic_quote() {
 }
 
 #[test]
-fn active_refresh_uses_display_projection_without_authoritative_status() {
-    let projection = test_projection(PublicActionFeeSource::OperationTable, 315_000);
-    let mut state = test_fee_state();
-    state.last_successful_display_projection = Some(projection);
-
-    assert!(matches!(state.status, WalletConnectFeeStatus::Fetching));
-    assert_eq!(state.authoritative_projection(), None);
-    assert_eq!(
-        walletconnect_fee_state_projection(&state, true),
-        Some(projection)
-    );
-}
-
-#[test]
-fn inactive_terminal_failure_does_not_use_display_projection() {
-    let projection = test_projection(PublicActionFeeSource::NetworkSimulation, 315_000);
-    let mut state = test_fee_state();
-    state.status = WalletConnectFeeStatus::UnavailableFailed;
-    state.last_successful_display_projection = Some(projection);
-
-    assert_eq!(walletconnect_fee_state_projection(&state, false), None);
-}
-
-#[test]
-fn editor_reset_and_new_request_clear_display_projection() {
-    let projection = test_projection(PublicActionFeeSource::OperationTable, 315_000);
-    let mut state = test_fee_state();
-    state.last_successful_display_projection = Some(projection);
-    state.invalidate();
-    assert_eq!(state.last_successful_display_projection, None);
-
-    let replacement = test_fee_state();
-    assert_eq!(replacement.last_successful_display_projection, None);
-}
-
-#[test]
-fn successful_projection_replaces_display_projection() {
-    let old_projection = test_projection(PublicActionFeeSource::OperationTable, 315_000);
-    let new_projection = test_projection(PublicActionFeeSource::NetworkSimulation, 420_000);
-    let mut state = test_fee_state();
-    state.apply_successful_operation_projection(old_projection);
-    assert_eq!(
-        state.status,
-        WalletConnectFeeStatus::EstimatedFromOperation(old_projection)
-    );
-    assert_eq!(state.authoritative_projection(), Some(old_projection));
-    assert_eq!(
-        state.last_successful_display_projection,
-        Some(old_projection)
-    );
-
-    state.apply_successful_simulation_projection(new_projection);
-
-    assert_eq!(
-        walletconnect_fee_state_projection(&state, false),
-        Some(new_projection)
-    );
-    assert_eq!(state.authoritative_projection(), Some(new_projection));
-    assert_eq!(
-        state.status,
-        WalletConnectFeeStatus::Simulated(new_projection)
-    );
-    assert_eq!(
-        state.last_successful_display_projection,
-        Some(new_projection)
-    );
+fn revaluation_does_not_change_approval_but_replacing_the_estimate_does() {
+    let mut projection = test_projection(PublicActionFeeSource::NetworkSimulation, 315_000);
+    let review = WalletConnectFeeReview::Estimated(Box::new(projection)).authorization_terms();
+    projection.maximum_native_usd_micro_value = Some(U256::from(1_000));
+    let revalued = WalletConnectFeeReview::Estimated(Box::new(projection));
+    assert_eq!(review, revalued.authorization_terms());
+    projection.gas_limit += 1;
+    let replaced = WalletConnectFeeReview::Estimated(Box::new(projection));
+    assert_ne!(review, replaced.authorization_terms());
 }
 
 #[test]
@@ -310,22 +253,7 @@ fn reviewed_fee_context_rejects_stale_request_and_editor_selection() {
 #[test]
 fn completion_guard_rejects_changed_lifecycle_fields() {
     let fingerprint = B256::ZERO;
-    let state = WalletConnectFeeState {
-        request_key: Arc::from("topic:7"),
-        review_token: 4,
-        payload_fingerprint: fingerprint,
-        request_generation: 1,
-        dialog_generation: 2,
-        editor_generation: 3,
-        expiry_timestamp: None,
-        status: WalletConnectFeeStatus::Fetching,
-        error: None,
-        retry_attempt: 0,
-        generation: 0,
-        simulation_requested: false,
-        simulation_retryable: false,
-        last_successful_display_projection: None,
-    };
+    let state = test_fee_state();
     assert!(state.is_completion_current(
         "topic:7",
         4,
@@ -379,82 +307,16 @@ fn completion_guard_rejects_changed_lifecycle_fields() {
 }
 
 #[test]
-fn genuine_editor_change_invalidates_old_attempt_and_terminal_retry_is_enabled() {
-    let mut state = WalletConnectFeeState {
-        request_key: Arc::from("topic:7"),
-        review_token: 4,
-        payload_fingerprint: B256::ZERO,
-        request_generation: 1,
-        dialog_generation: 2,
-        editor_generation: 3,
-        expiry_timestamp: None,
-        status: WalletConnectFeeStatus::Fetching,
-        error: None,
-        retry_attempt: 0,
-        generation: 0,
-        simulation_requested: false,
-        simulation_retryable: false,
-        last_successful_display_projection: None,
-    };
-    let old_guard = state.completion_guard();
-    state.invalidate();
-    state.editor_generation = 4;
-    state.status = WalletConnectFeeStatus::UnavailableFailed;
-    assert!(
-        !state.is_completion_current("topic:7", 4, B256::ZERO, old_guard, true, 1_700_000_000,)
-    );
-    assert!(walletconnect_fee_retry_action_enabled(
-        state.status,
-        false,
-        false,
-    ));
-    assert!(!walletconnect_fee_retry_action_enabled(
-        state.status,
-        true,
-        false,
-    ));
-    state.begin_manual_retry();
-    assert!(walletconnect_fee_retrying(state.retry_attempt, true, false,));
-    assert!(!walletconnect_fee_retrying(
-        state.retry_attempt,
-        false,
-        false,
-    ));
-}
-
-#[test]
-fn late_completion_is_discarded_after_navigation_reopen_or_editor_change() {
-    let mut state = WalletConnectFeeState {
-        request_key: Arc::from("topic:7"),
-        review_token: 4,
-        payload_fingerprint: B256::ZERO,
-        request_generation: 1,
-        dialog_generation: 2,
-        editor_generation: 3,
-        expiry_timestamp: None,
-        status: WalletConnectFeeStatus::Fetching,
-        error: None,
-        retry_attempt: 0,
-        generation: 0,
-        simulation_requested: false,
-        simulation_retryable: false,
-        last_successful_display_projection: None,
-    };
+fn late_completion_is_discarded_after_request_editor_or_attempt_changes() {
+    let mut state = test_fee_state();
     let old_guard = state.completion_guard();
     let mut navigation_guard = old_guard;
     navigation_guard.request_generation += 1;
-    let mut reopen_guard = old_guard;
-    reopen_guard.dialog_generation += 1;
     let mut editor_guard = old_guard;
     editor_guard.editor_generation += 1;
     let mut late_attempt_guard = old_guard;
     late_attempt_guard.generation += 1;
-    for guard in [
-        navigation_guard,
-        reopen_guard,
-        editor_guard,
-        late_attempt_guard,
-    ] {
+    for guard in [navigation_guard, editor_guard, late_attempt_guard] {
         assert!(
             !state.is_completion_current("topic:7", 4, B256::ZERO, guard, true, 1_700_000_000,)
         );

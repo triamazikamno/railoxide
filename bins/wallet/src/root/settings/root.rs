@@ -399,20 +399,19 @@ impl WalletRoot {
             let route_changes: Vec<_> = changed
                 .iter()
                 .copied()
-                .filter(|id| {
-                    match (
-                        self.effective_chain_configs.get(*id),
-                        effective_chain_configs.get(*id),
-                    ) {
-                        (Some(previous), Some(next)) => previous.rpc_route != next.rpc_route,
-                        _ => true,
-                    }
+                .filter(|&id| {
+                    self.effective_chain_configs
+                        .get(id)
+                        .zip(effective_chain_configs.get(id))
+                        .is_none_or(|(old, new)| {
+                            old.enabled != new.enabled || old.rpc_route != new.rpc_route
+                        })
                 })
                 .collect();
             self.public_broadcaster_anchor_refresh
                 .reconcile_native_sources(&effective_chain_configs, &route_changes);
             self.effective_chain_configs = effective_chain_configs;
-            self.refresh_walletconnect_fee_usd_values();
+            self.reconcile_walletconnect_fees(&route_changes, cx);
             if self
                 .effective_chain_configs
                 .enabled(self.last_evm_chain)

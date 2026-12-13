@@ -2,17 +2,52 @@
 use super::*;
 
 impl WalletRoot {
+    fn walletconnect_fee_review_active(&self, key: &str) -> bool {
+        let wallet = &self.walletconnect;
+        wallet.request_dialog_open
+            && wallet.request_dialog_key.as_deref() == Some(key)
+            && !wallet.request_actions.contains(key)
+    }
+
+    fn walletconnect_fee_completion_current(
+        &self,
+        request: &WalletConnectRequestUi,
+        fingerprint: alloy::primitives::B256,
+        guard: WalletConnectFeeCompletionGuard,
+    ) -> bool {
+        let wallet = &self.walletconnect;
+        let key = request.key.as_str();
+        let Some(state) = wallet.walletconnect_fee_state.as_ref() else {
+            return false;
+        };
+        let Some(current) = wallet.pending_requests.get(key) else {
+            return false;
+        };
+        current.is_current()
+            && current.review_token == request.review_token
+            && current.timeout_timestamp() == state.expiry_timestamp
+            && walletconnect_request_payload_fingerprint(current)
+                .is_ok_and(|value| value == fingerprint)
+            && wallet.walletconnect_fee_request_generation == guard.request_generation
+            && wallet.walletconnect_gas_fee.refresh_id == guard.editor_generation
+            && state.is_completion_current(
+                key,
+                request.review_token,
+                fingerprint,
+                guard,
+                self.walletconnect_fee_review_active(key),
+                current_unix_seconds(),
+            )
+    }
+
     pub(in crate::root) fn refresh_walletconnect_gas_fee_quote(
         &mut self,
         request_key: Arc<str>,
         cx: &Context<'_, Self>,
     ) {
-        if self
-            .walletconnect
-            .request_actions
-            .contains(request_key.as_ref())
-            || !self.walletconnect.request_dialog_open
-            || self.walletconnect.request_dialog_key.as_deref() != Some(request_key.as_ref())
+        if self.walletconnect.walletconnect_gas_fee.mode
+            != crate::root::gas_fee::Eip1559GasFeeMode::Auto
+            || !self.walletconnect_fee_review_active(&request_key)
             || self
                 .walletconnect
                 .walletconnect_fee_state
@@ -61,13 +96,8 @@ impl WalletRoot {
         let Some(state) = self.walletconnect.walletconnect_fee_state.as_mut() else {
             return;
         };
-        state.begin_attempt(refresh_id);
-        state.status = WalletConnectFeeStatus::Fetching;
-        state.error = None;
-        let guard = state.completion_guard();
-        let review_token = request.review_token;
+        let guard = state.begin_quote(refresh_id);
         let payload_fingerprint = state.payload_fingerprint;
-        let request_generation = state.request_generation;
         let retry_attempt = state.retry_attempt;
         self.walletconnect.walletconnect_fee_quote_task = Some(cx.spawn(async move |this, cx| {
             let result = quote_walletconnect_fee_with_retry(
@@ -80,46 +110,8 @@ impl WalletRoot {
             )
             .await;
             let _ = this.update(cx, |root, cx| {
-                let request_matches = root
-                    .walletconnect
-                    .pending_requests
-                    .get(request_key.as_ref())
-                    .is_some_and(|request| {
-                        request.is_current()
-                            && request.review_token == review_token
-                            && request.timeout_timestamp()
-                                == root
-                                    .walletconnect
-                                    .walletconnect_fee_state
-                                    .as_ref()
-                                    .and_then(|state| state.expiry_timestamp)
-                            && walletconnect_request_payload_fingerprint(request)
-                                .is_ok_and(|fingerprint| fingerprint == payload_fingerprint)
-                    });
-                let current = request_matches
-                    && !root
-                        .walletconnect
-                        .request_actions
-                        .contains(request_key.as_ref())
-                    && root
-                        .walletconnect
-                        .walletconnect_fee_state
-                        .as_ref()
-                        .is_some_and(|state| {
-                            state.is_completion_current(
-                                request_key.as_ref(),
-                                review_token,
-                                payload_fingerprint,
-                                guard,
-                                root.walletconnect.request_dialog_open
-                                    && root.walletconnect.request_dialog_key.as_deref()
-                                        == Some(request_key.as_ref())
-                                    && root.walletconnect.walletconnect_fee_request_generation
-                                        == request_generation,
-                                current_unix_seconds(),
-                            ) && root.walletconnect.walletconnect_gas_fee.refresh_id == refresh_id
-                        });
-                if !current {
+                if !root.walletconnect_fee_completion_current(&request, payload_fingerprint, guard)
+                {
                     tracing::debug!(target: LOG_TARGET,
                         chain_id,
                         network_mode = %network_mode,
@@ -137,7 +129,9 @@ impl WalletRoot {
                             .walletconnect
                             .walletconnect_fee_state
                             .as_ref()
-                            .is_some_and(|state| state.simulation_requested);
+                            .is_some_and(|state| {
+                                matches!(state.simulation, WalletConnectSimulation::WaitingForQuote)
+                            });
                         root.walletconnect_fee_state_changed_by_editor(cx);
                         if simulate_after_quote {
                             root.simulate_current_walletconnect_transaction(
@@ -147,12 +141,12 @@ impl WalletRoot {
                         }
                     }
                     Err(error) => {
-                        root.walletconnect.walletconnect_gas_fee.quote_error =
-                            Some(Arc::from(error.clone()));
-                        if let Some(state) = root.walletconnect.walletconnect_fee_state.as_mut() {
-                            state.status = WalletConnectFeeStatus::UnavailableFailed;
-                            state.error = Some(Arc::from(error));
-                            state.simulation_requested = false;
+                        let editor = &mut root.walletconnect.walletconnect_gas_fee;
+                        editor.quote_error = Some(Arc::from(error.as_str()));
+                        if let Some(state) = root.walletconnect.walletconnect_fee_state.as_mut()
+                            && matches!(state.simulation, WalletConnectSimulation::WaitingForQuote)
+                        {
+                            state.simulation = WalletConnectSimulation::Failed(Arc::from(error));
                         }
                     }
                 }
@@ -169,22 +163,21 @@ impl WalletRoot {
         let Some(state) = self
             .walletconnect
             .walletconnect_fee_state
-            .as_ref()
-            .filter(|state| {
-                state.request_key.as_ref() == request_key
-                    && matches!(state.status, WalletConnectFeeStatus::UnavailableFailed)
-            })
+            .as_mut()
+            .filter(|state| state.request_key.as_ref() == request_key)
         else {
             return;
         };
-        let simulation_retryable = state.simulation_retryable;
-        if let Some(state) = self.walletconnect.walletconnect_fee_state.as_mut() {
-            state.begin_manual_retry();
-        }
-        if simulation_retryable {
-            self.simulate_current_walletconnect_transaction(request_key, cx);
-        } else {
-            self.refresh_walletconnect_gas_fee_quote(Arc::from(request_key), cx);
+        let editor = &self.walletconnect.walletconnect_gas_fee;
+        let Some(retry) = state.retry(editor) else {
+            return;
+        };
+        state.retry_attempt = state.retry_attempt.saturating_add(1);
+        match retry {
+            FeeRetry::Simulation => {
+                self.simulate_current_walletconnect_transaction(request_key, cx);
+            }
+            FeeRetry::Quote => self.refresh_walletconnect_gas_fee_quote(Arc::from(request_key), cx),
         }
     }
 
@@ -193,16 +186,14 @@ impl WalletRoot {
         request_key: &str,
         cx: &Context<'_, Self>,
     ) {
-        if !self.walletconnect.request_dialog_open
-            || self.walletconnect.request_dialog_key.as_deref() != Some(request_key)
-        {
+        if !self.walletconnect_fee_review_active(request_key) {
             return;
         }
         let Some((request, operation)) = self.walletconnect_request_with_operation(request_key)
         else {
             return;
         };
-        if !walletconnect_request_can_simulate(&request)
+        if !walletconnect_request_fee_eligible(&request.parsed)
             || !request.approval_admitted(current_unix_seconds())
         {
             return;
@@ -210,146 +201,82 @@ impl WalletRoot {
         let Some(state) = self.walletconnect.walletconnect_fee_state.as_mut() else {
             return;
         };
-        state.simulation_requested = true;
-        state.simulation_retryable = true;
-        let selection = match self.walletconnect.walletconnect_gas_fee.selection(cx) {
+        if state.request_key.as_ref() != request_key
+            || state.gas.operation_raw_gas.is_some()
+            || state.simulation_pending()
+        {
+            return;
+        }
+        let editor = &self.walletconnect.walletconnect_gas_fee;
+        let selection = match editor.selection(cx) {
             Ok(selection) => selection,
             Err(error) => {
-                state.status = WalletConnectFeeStatus::UnavailableFailed;
-                state.error = Some(Arc::from(error));
-                state.simulation_requested = false;
+                state.simulation = WalletConnectSimulation::Failed(Arc::from(error));
                 return;
             }
         };
-        let quote = match (selection, self.walletconnect.walletconnect_gas_fee.quote) {
-            (PublicActionGasFeeSelection::Auto, Some(quote)) => Some(quote),
-            (PublicActionGasFeeSelection::Auto, None) => {
-                state.status = WalletConnectFeeStatus::AwaitingSimulation;
-                let key = Arc::<str>::from(request_key);
-                self.refresh_walletconnect_gas_fee_quote(key, cx);
-                return;
+        let quote = editor
+            .quote
+            .filter(|_| !editor.refreshing && editor.quote_error.is_none());
+        if matches!(selection, PublicActionGasFeeSelection::Auto) && quote.is_none() {
+            // Join an active quote without invalidating the guard that will resume this request.
+            if !editor.refreshing {
+                self.refresh_walletconnect_gas_fee_quote(Arc::from(request_key), cx);
             }
-            (
-                PublicActionGasFeeSelection::Custom {
-                    max_fee_per_gas, ..
-                },
-                None,
-            ) => Some(SelfBroadcastGasFeeQuote::from_rpc_gas_price(
-                max_fee_per_gas,
-            )),
-            (_, quote) => quote,
-        };
-        let Some(quote) = quote else {
-            state.status = WalletConnectFeeStatus::AwaitingSimulation;
+            if self.walletconnect.walletconnect_gas_fee.refreshing
+                && let Some(state) = self.walletconnect.walletconnect_fee_state.as_mut()
+            {
+                state.simulation = WalletConnectSimulation::WaitingForQuote;
+            }
+            return;
+        }
+        let Ok(chain_id) = parse_chain_id(&request.item.chain_id) else {
             return;
         };
-        let chain_id = match parse_chain_id(&request.item.chain_id) {
-            Ok(chain_id) => chain_id,
-            Err(error) => {
-                state.status = WalletConnectFeeStatus::UnavailableFailed;
-                state.error = Some(Arc::from(error));
-                state.simulation_requested = false;
-                return;
-            }
-        };
-        let Ok(resolved) = resolve_public_action_gas_fee(
-            chain_id,
-            PublicShieldTransactionProfile::Railoxide,
-            PublicAssetId::Native,
-            selection,
-            Some(quote),
-        ) else {
-            state.status = WalletConnectFeeStatus::UnavailableFailed;
-            state.simulation_requested = false;
-            return;
-        };
-        state.status = WalletConnectFeeStatus::AwaitingSimulation;
-        state.begin_attempt(self.walletconnect.walletconnect_gas_fee.refresh_id);
-        let guard = state.completion_guard();
-        let payload_fingerprint = state.payload_fingerprint;
-        let review_token = state.review_token;
-        let request_generation = state.request_generation;
         let Ok(effective_chain) = self.effective_chain_configs.enabled(chain_id).cloned() else {
             return;
         };
-        let mut estimate_request =
-            match walletconnect_transaction_estimate_request(&request, chain_id, effective_chain) {
-                Ok(request) => request,
-                Err(error) => {
-                    state.status = WalletConnectFeeStatus::UnavailableFailed;
-                    state.error = Some(Arc::from(error));
-                    state.simulation_requested = false;
-                    return;
-                }
-            };
-        estimate_request.gas_fee = selection;
+        let estimate_request = match walletconnect_transaction_estimate_request(
+            &request,
+            effective_chain,
+            selection,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                state.simulation = WalletConnectSimulation::Failed(Arc::from(error));
+                return;
+            }
+        };
+        state.review = WalletConnectFeeReview::Unresolved;
+        let guard = state.begin_attempt(editor.refresh_id);
+        let payload_fingerprint = state.payload_fingerprint;
         let http = self.http.clone();
         let network_mode = http.network_mode();
         let retry_attempt = state.retry_attempt;
-        let request_key = Arc::<str>::from(request_key);
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = Box::pin(walletconnect_await_before_request_expiry(
                 request.timeout_timestamp(),
                 async {
                     if !request.is_current() {
-                        return WalletConnectSimulationResult::Error(WalletConnectSimulationError::Unavailable(Arc::from("Dapp approval is no longer current")));
+                        return Err(WalletConnectSimulationError::Unavailable(Arc::from("Dapp approval is no longer current")));
                     }
-                    let simulation = simulate_walletconnect_transaction(estimate_request, quote, resolved, &http, &operation, request.rpc_reads.as_ref());
+                    let simulation = simulate_walletconnect_transaction(estimate_request, quote, &http, &operation, request.rpc_reads.as_ref());
                     if let Some(control) = &request.request_control {
                         tokio::select! {
                             result = simulation => result,
-                            () = control.cancelled() => WalletConnectSimulationResult::Error(WalletConnectSimulationError::Unavailable(Arc::from("Dapp approval is no longer current"))),
+                            () = control.cancelled() => Err(WalletConnectSimulationError::Unavailable(Arc::from("Dapp approval is no longer current"))),
                         }
                     } else { simulation.await }
                 },
             ))
             .await
             .unwrap_or_else(|_| {
-                WalletConnectSimulationResult::Error(WalletConnectSimulationError::Unavailable(
+                Err(WalletConnectSimulationError::Unavailable(
                     Arc::from("WalletConnect request expired before simulation completed"),
                 ))
             });
-            let _ = this.update(cx, |root, _cx| {
-                let current = !root
-                    .walletconnect
-                    .request_actions
-                    .contains(request_key.as_ref())
-                    && root
-                        .walletconnect
-                        .pending_requests
-                        .get(request_key.as_ref())
-                        .is_some_and(|request| {
-                            request.is_current() && request.review_token == review_token
-                                && request.timeout_timestamp()
-                                    == root
-                                        .walletconnect
-                                        .walletconnect_fee_state
-                                        .as_ref()
-                                        .and_then(|state| state.expiry_timestamp)
-                                && walletconnect_request_payload_fingerprint(request)
-                                    .is_ok_and(|fingerprint| fingerprint == payload_fingerprint)
-                        })
-                    && root
-                        .walletconnect
-                        .walletconnect_fee_state
-                        .as_ref()
-                        .is_some_and(|state| {
-                            state.is_completion_current(
-                                request_key.as_ref(),
-                                review_token,
-                                payload_fingerprint,
-                                guard,
-                                root.walletconnect.request_dialog_open
-                                    && root.walletconnect.request_dialog_key.as_deref()
-                                        == Some(request_key.as_ref())
-                                    && root.walletconnect.walletconnect_fee_request_generation
-                                        == request_generation
-                                    && root.walletconnect.walletconnect_gas_fee.refresh_id
-                                        == guard.editor_generation,
-                                current_unix_seconds(),
-                            )
-                        });
-                if !current {
+            let _ = this.update(cx, |root, cx| {
+                if !root.walletconnect_fee_completion_current(&request, payload_fingerprint, guard) {
                     tracing::debug!(target: LOG_TARGET,
                         chain_id,
                         network_mode = %network_mode,
@@ -364,30 +291,11 @@ impl WalletRoot {
                 let Some(state) = root.walletconnect.walletconnect_fee_state.as_mut() else {
                     return;
                 };
-                state.simulation_requested = false;
-                match result {
-                    WalletConnectSimulationResult::Complete(estimate) => {
-                        let projection = estimate.fee_projection(native_usd_micro_rate, root.effective_chain_configs.get(chain_id).map_or(18, |chain| chain.native_currency.decimals));
-                        state.apply_successful_simulation_projection(projection);
-                        state.error = None;
-                        state.simulation_retryable = false;
-                    }
-                    WalletConnectSimulationResult::Error(
-                        WalletConnectSimulationError::Reverted(error),
-                    ) => {
-                        state.status = WalletConnectFeeStatus::WouldRevert;
-                        state.error = Some(error);
-                        state.simulation_retryable = false;
-                    }
-                    WalletConnectSimulationResult::Error(
-                        WalletConnectSimulationError::Unavailable(error),
-                    ) => {
-                        state.status = WalletConnectFeeStatus::UnavailableFailed;
-                        state.error = Some(error);
-                    }
-                }
+                let decimals = root.effective_chain_configs.get(chain_id).map_or(18, |chain| chain.native_currency.decimals);
+                state.finish_simulation(result, native_usd_micro_rate, decimals);
+                cx.notify();
             });
-        })
-        .detach();
+        });
+        state.simulation = WalletConnectSimulation::Running { _task: task };
     }
 }

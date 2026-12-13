@@ -1,5 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::WalletConnectDecodedTransaction;
+use alloy::primitives::Address;
 
 /// A standalone direct Railgun shield of one request.
 pub(in crate::public_wallet) const fn public_shield_gas_units(
@@ -49,10 +51,11 @@ pub fn public_native_action_gas_reserve(
 }
 
 #[must_use]
-pub const fn public_native_action_gas_units_from_walletconnect_intent(
-    kind: &WalletConnectDecodedCallKind,
+pub fn public_native_action_gas_units_from_walletconnect_intent(
+    transaction: &WalletConnectDecodedTransaction,
+    wrapped_native: Option<Address>,
 ) -> Option<u64> {
-    match kind {
+    match transaction.effective_kind(wrapped_native) {
         WalletConnectDecodedCallKind::NativeTransfer => Some(PUBLIC_NATIVE_SEND_GAS_UNITS),
         WalletConnectDecodedCallKind::Erc20Approve { .. }
         | WalletConnectDecodedCallKind::Erc20Transfer { .. }
@@ -70,10 +73,11 @@ pub const fn public_native_action_gas_units_from_walletconnect_intent(
 
 #[must_use]
 pub fn public_walletconnect_operation_gas_limit(
-    kind: &WalletConnectDecodedCallKind,
+    transaction: &WalletConnectDecodedTransaction,
+    wrapped_native: Option<Address>,
     gas_limit_buffer: u64,
 ) -> Option<u64> {
-    public_native_action_gas_units_from_walletconnect_intent(kind)
+    public_native_action_gas_units_from_walletconnect_intent(transaction, wrapped_native)
         .map(|raw_gas| raw_gas.saturating_add(gas_limit_buffer))
 }
 

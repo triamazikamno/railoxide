@@ -634,10 +634,10 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
             .with_shortened_copyable(),
         );
     }
-    if let Some(maximum) = reviewed_fee.and_then(|reviewed_fee| reviewed_fee.maximum_gas_cost) {
+    if let Some(fee) = reviewed_fee.and_then(WalletConnectReviewedFeeProjection::projection) {
         rows.push(SpendAuthorizationSummaryRow::new(
             "Maximum network cost",
-            intent.native_currency.format_amount(maximum),
+            intent.native_currency.format_amount(fee.maximum_gas_cost),
         ));
     }
     let mut warnings: Vec<Arc<str>> = intent

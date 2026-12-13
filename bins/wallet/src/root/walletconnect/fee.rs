@@ -7,11 +7,11 @@ use wallet_ops::{
     PublicActionGasFeeQuote, PublicActionGasFeeSelection, PublicActionResolvedGasFee,
     PublicAdvancedTransactionEstimate, PublicAdvancedTransactionEstimateRequest,
     PublicAdvancedTransactionSimulationError, PublicAssetId, PublicShieldTransactionProfile,
-    PublicTransactionIntent, SelfBroadcastGasFeeQuote, WalletConnectDecodedCallKind,
-    WalletConnectParsedRequest, WalletConnectReviewedFee, WalletConnectReviewedTransaction,
-    project_public_action_fee, public_native_action_gas_units_from_walletconnect_intent,
+    PublicTransactionIntent, SelfBroadcastGasFeeQuote, WalletConnectParsedRequest,
+    WalletConnectReviewedFee, WalletConnectReviewedTransaction, project_public_action_fee,
+    public_native_action_gas_units_from_walletconnect_intent,
     quote_public_action_gas_fee_with_reads, resolve_public_action_gas_fee,
-    simulate_public_advanced_transaction_with_fee_and_reads,
+    simulate_dapp_transaction,
 };
 
 use super::helpers::{
@@ -29,32 +29,70 @@ mod review;
 /// Keeps the tracing target of the moved methods at this module's path.
 const LOG_TARGET: &str = module_path!();
 
+/// The terms currently presented to the user, independent of outstanding RPC work.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum WalletConnectFeeReview {
+    Unresolved,
+    Estimated(Box<PublicActionFeeProjection>),
+    WouldRevert(Arc<str>),
+}
+
+impl WalletConnectFeeReview {
+    pub(super) const fn projection(&self) -> Option<PublicActionFeeProjection> {
+        match self {
+            Self::Estimated(projection) => Some(**projection),
+            Self::Unresolved | Self::WouldRevert(_) => None,
+        }
+    }
+
+    fn authorization_terms(&self) -> Self {
+        let mut terms = self.clone();
+        if let Self::Estimated(projection) = &mut terms {
+            // Fiat conversions can change independently of the approved network cost.
+            projection.expected_native_usd_micro_value = None;
+            projection.maximum_native_usd_micro_value = None;
+        }
+        terms
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum FeeRetry {
+    Quote,
+    Simulation,
+}
+
+pub(super) enum WalletConnectSimulation {
+    Idle,
+    WaitingForQuote,
+    // Dropping the task also cancels a pending header read before it can dispatch an estimate.
+    Running { _task: gpui::Task<()> },
+    Failed(Arc<str>),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum WalletConnectFeeStatus {
-    Fetching,
-    EstimatedFromOperation(PublicActionFeeProjection),
-    AwaitingSimulation,
-    Simulated(PublicActionFeeProjection),
-    UnavailableFailed,
-    WouldRevert,
+pub(super) struct WalletConnectGas {
+    pub(super) operation_raw_gas: Option<u64>,
+    pub(super) buffer: u64,
 }
 
-pub(super) const fn walletconnect_fee_retrying(
-    retry_attempt: u8,
-    refreshing: bool,
-    simulation_requested: bool,
-) -> bool {
-    retry_attempt > 0 && (refreshing || simulation_requested)
-}
-
-pub(super) const fn walletconnect_fee_retry_action_enabled(
-    status: WalletConnectFeeStatus,
-    refreshing: bool,
-    simulation_requested: bool,
-) -> bool {
-    matches!(status, WalletConnectFeeStatus::UnavailableFailed)
-        && !refreshing
-        && !simulation_requested
+impl WalletConnectGas {
+    pub(super) fn for_request(
+        request: &WalletConnectRequestUi,
+        chains: &wallet_ops::settings::EffectiveChainRegistry,
+    ) -> Self {
+        let chain = parse_caip2_chain_id(&request.item.chain_id).and_then(|id| chains.get(id));
+        Self {
+            operation_raw_gas: chain.and_then(|chain| {
+                let decoded = request.item.decoded_transaction.as_ref()?;
+                public_native_action_gas_units_from_walletconnect_intent(
+                    decoded,
+                    chain.wrapped_native_token,
+                )
+            }),
+            buffer: chain.map_or(0, |chain| chain.gas.gas_limit_buffer),
+        }
+    }
 }
 
 pub(super) const fn walletconnect_request_fee_eligible(
@@ -80,50 +118,31 @@ pub(super) const fn validate_walletconnect_reviewed_fee_pairing(
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct WalletConnectFeeState {
     pub(super) request_key: Arc<str>,
     pub(super) review_token: u64,
     pub(super) payload_fingerprint: B256,
+    pub(super) gas: WalletConnectGas,
     pub(super) request_generation: u64,
-    pub(super) dialog_generation: u64,
     pub(super) editor_generation: u64,
     pub(super) expiry_timestamp: Option<u64>,
-    pub(super) status: WalletConnectFeeStatus,
-    pub(super) error: Option<Arc<str>>,
+    pub(super) review: WalletConnectFeeReview,
+    pub(super) simulation: WalletConnectSimulation,
     pub(super) retry_attempt: u8,
     pub(super) generation: u64,
-    pub(super) simulation_requested: bool,
-    pub(super) simulation_retryable: bool,
-    /// Display continuity only; never use this projection for authorization or submission.
-    pub(super) last_successful_display_projection: Option<PublicActionFeeProjection>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct WalletConnectFeeCompletionGuard {
     pub(super) request_generation: u64,
-    pub(super) dialog_generation: u64,
     pub(super) editor_generation: u64,
     pub(super) generation: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum WalletConnectSimulationResult {
-    Complete(PublicAdvancedTransactionEstimate),
-    Error(WalletConnectSimulationError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum WalletConnectSimulationError {
     Reverted(Arc<str>),
     Unavailable(Arc<str>),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::root) enum WalletConnectReviewedFeeBasis {
-    Unresolved,
-    OperationTable,
-    NetworkSimulation,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,14 +152,7 @@ pub(in crate::root) struct WalletConnectReviewedFeeProjection {
     pub(super) payload_fingerprint: B256,
     pub(super) editor_generation: u64,
     pub(super) selection: PublicActionGasFeeSelection,
-    pub(super) selected_max_fee_per_gas: Option<u128>,
-    pub(super) selected_max_priority_fee_per_gas: Option<u128>,
-    pub(super) raw_gas_limit: Option<u64>,
-    pub(super) gas_limit: Option<u64>,
-    pub(super) source: Option<PublicActionFeeSource>,
-    pub(super) expected_gas_cost: Option<U256>,
-    pub(super) maximum_gas_cost: Option<U256>,
-    pub(super) basis: WalletConnectReviewedFeeBasis,
+    pub(super) review: WalletConnectFeeReview,
 }
 
 impl WalletConnectReviewedFeeProjection {
@@ -152,45 +164,42 @@ impl WalletConnectReviewedFeeProjection {
             payload_fingerprint: B256::ZERO,
             editor_generation: 0,
             selection: PublicActionGasFeeSelection::Auto,
-            selected_max_fee_per_gas: None,
-            selected_max_priority_fee_per_gas: None,
-            raw_gas_limit: None,
-            gas_limit: None,
-            source: None,
-            expected_gas_cost: None,
-            maximum_gas_cost: None,
-            basis: WalletConnectReviewedFeeBasis::Unresolved,
+            review: WalletConnectFeeReview::Unresolved,
         }
     }
 
-    pub(super) fn wallet_ops_fee(&self) -> Option<WalletConnectReviewedFee> {
-        Some(WalletConnectReviewedFee {
-            max_fee_per_gas: self.selected_max_fee_per_gas?,
-            max_priority_fee_per_gas: self.selected_max_priority_fee_per_gas?,
-        })
+    pub(super) const fn projection(&self) -> Option<PublicActionFeeProjection> {
+        self.review.projection()
+    }
+
+    pub(super) const fn wallet_ops_fee(&self) -> Option<WalletConnectReviewedFee> {
+        if let Some(projection) = self.projection() {
+            return Some(WalletConnectReviewedFee {
+                max_fee_per_gas: projection.max_fee_per_gas,
+                max_priority_fee_per_gas: projection.max_priority_fee_per_gas,
+            });
+        }
+        match self.selection {
+            PublicActionGasFeeSelection::Custom {
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            } => Some(WalletConnectReviewedFee {
+                max_fee_per_gas,
+                max_priority_fee_per_gas,
+            }),
+            PublicActionGasFeeSelection::Auto => None,
+        }
     }
 
     pub(super) fn reviewed_transaction(&self) -> Option<WalletConnectReviewedTransaction> {
-        (self.basis == WalletConnectReviewedFeeBasis::NetworkSimulation).then_some(
+        let projection = self.projection()?;
+        (projection.source == PublicActionFeeSource::NetworkSimulation).then_some(
             WalletConnectReviewedTransaction {
                 payload_fingerprint: self.payload_fingerprint,
-                gas_limit: self.gas_limit?,
+                gas_limit: projection.gas_limit,
             },
         )
     }
-}
-
-fn projection_matches_review(
-    projection: PublicActionFeeProjection,
-    reviewed: &WalletConnectReviewedFeeProjection,
-) -> bool {
-    Some(projection.source) == reviewed.source
-        && Some(projection.raw_gas_limit) == reviewed.raw_gas_limit
-        && Some(projection.gas_limit) == reviewed.gas_limit
-        && Some(projection.max_fee_per_gas) == reviewed.selected_max_fee_per_gas
-        && Some(projection.max_priority_fee_per_gas) == reviewed.selected_max_priority_fee_per_gas
-        && Some(projection.expected_gas_cost) == reviewed.expected_gas_cost
-        && Some(projection.maximum_gas_cost) == reviewed.maximum_gas_cost
 }
 
 pub(super) fn walletconnect_reviewed_fee_request_context_matches(
@@ -216,32 +225,60 @@ impl WalletConnectFeeState {
     pub(super) fn new(
         request: &WalletConnectRequestUi,
         payload_fingerprint: B256,
+        gas: WalletConnectGas,
         request_generation: u64,
-        dialog_generation: u64,
         editor_generation: u64,
     ) -> Self {
         Self {
             request_key: Arc::from(request.key.as_str()),
             review_token: request.review_token,
             payload_fingerprint,
+            gas,
             request_generation,
-            dialog_generation,
             editor_generation,
             expiry_timestamp: request.timeout_timestamp(),
-            status: WalletConnectFeeStatus::Fetching,
-            error: None,
+            review: WalletConnectFeeReview::Unresolved,
+            simulation: WalletConnectSimulation::Idle,
             retry_attempt: 0,
             generation: 0,
-            simulation_requested: false,
-            simulation_retryable: false,
-            last_successful_display_projection: None,
         }
+    }
+
+    fn matches_request(&self, request: &WalletConnectRequestUi, fingerprint: B256) -> bool {
+        self.request_key.as_ref() == request.key
+            && self.review_token == request.review_token
+            && self.payload_fingerprint == fingerprint
+    }
+
+    pub(super) const fn offers_simulation(&self) -> bool {
+        self.gas.operation_raw_gas.is_none()
+            && matches!(self.review, WalletConnectFeeReview::Unresolved)
+            && !matches!(self.simulation, WalletConnectSimulation::Failed(_))
+    }
+
+    pub(super) const fn simulation_pending(&self) -> bool {
+        matches!(
+            self.simulation,
+            WalletConnectSimulation::WaitingForQuote | WalletConnectSimulation::Running { .. }
+        )
+    }
+
+    pub(super) fn retry(
+        &self,
+        editor: &crate::root::gas_fee::Eip1559GasFeeEditorState,
+    ) -> Option<FeeRetry> {
+        if editor.refreshing || self.simulation_pending() {
+            return None;
+        }
+        if matches!(self.simulation, WalletConnectSimulation::Failed(_)) {
+            return Some(FeeRetry::Simulation);
+        }
+        editor.quote_error.as_ref().map(|_| FeeRetry::Quote)
     }
 
     pub(super) const fn completion_guard(&self) -> WalletConnectFeeCompletionGuard {
         WalletConnectFeeCompletionGuard {
             request_generation: self.request_generation,
-            dialog_generation: self.dialog_generation,
             editor_generation: self.editor_generation,
             generation: self.generation,
         }
@@ -260,7 +297,6 @@ impl WalletConnectFeeState {
             && self.review_token == review_token
             && self.payload_fingerprint == payload_fingerprint
             && self.request_generation == guard.request_generation
-            && self.dialog_generation == guard.dialog_generation
             && self.editor_generation == guard.editor_generation
             && self.generation == guard.generation
             && self.expiry_timestamp.is_none_or(|expiry| expiry > now)
@@ -275,64 +311,40 @@ impl WalletConnectFeeState {
         self.completion_guard()
     }
 
-    pub(super) const fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.simulation_requested = false;
-        self.simulation_retryable = false;
-        self.last_successful_display_projection = None;
+        self.simulation = WalletConnectSimulation::Idle;
+        self.review = WalletConnectFeeReview::Unresolved;
     }
 
-    pub(super) const fn begin_manual_retry(&mut self) {
-        self.retry_attempt = self.retry_attempt.saturating_add(1);
-    }
-
-    pub(super) const fn authoritative_projection(&self) -> Option<PublicActionFeeProjection> {
-        match self.status {
-            WalletConnectFeeStatus::EstimatedFromOperation(projection)
-            | WalletConnectFeeStatus::Simulated(projection) => Some(projection),
-            WalletConnectFeeStatus::Fetching
-            | WalletConnectFeeStatus::AwaitingSimulation
-            | WalletConnectFeeStatus::UnavailableFailed
-            | WalletConnectFeeStatus::WouldRevert => None,
+    fn begin_quote(&mut self, editor_generation: u64) -> WalletConnectFeeCompletionGuard {
+        // A fixed operation can still use its last reviewed price while refreshing.
+        if self.gas.operation_raw_gas.is_none() {
+            self.review = WalletConnectFeeReview::Unresolved;
         }
+        self.simulation = WalletConnectSimulation::Idle;
+        self.begin_attempt(editor_generation)
     }
 
-    pub(super) const fn apply_successful_operation_projection(
+    pub(super) fn finish_simulation(
         &mut self,
-        projection: PublicActionFeeProjection,
+        result: Result<PublicAdvancedTransactionEstimate, WalletConnectSimulationError>,
+        native_usd_micro_rate: Option<U256>,
+        native_decimals: u8,
     ) {
-        self.last_successful_display_projection = Some(projection);
-        self.status = WalletConnectFeeStatus::EstimatedFromOperation(projection);
-    }
-
-    pub(super) const fn apply_successful_simulation_projection(
-        &mut self,
-        projection: PublicActionFeeProjection,
-    ) {
-        self.last_successful_display_projection = Some(projection);
-        self.status = WalletConnectFeeStatus::Simulated(projection);
-    }
-}
-
-pub(super) const fn walletconnect_fee_state_projection(
-    state: &WalletConnectFeeState,
-    refreshing: bool,
-) -> Option<PublicActionFeeProjection> {
-    match state.status {
-        WalletConnectFeeStatus::EstimatedFromOperation(projection)
-        | WalletConnectFeeStatus::Simulated(projection) => Some(projection),
-        WalletConnectFeeStatus::Fetching
-        | WalletConnectFeeStatus::AwaitingSimulation
-        | WalletConnectFeeStatus::UnavailableFailed
-        | WalletConnectFeeStatus::WouldRevert
-            if refreshing || state.simulation_requested =>
-        {
-            state.last_successful_display_projection
-        }
-        WalletConnectFeeStatus::Fetching
-        | WalletConnectFeeStatus::AwaitingSimulation
-        | WalletConnectFeeStatus::UnavailableFailed
-        | WalletConnectFeeStatus::WouldRevert => None,
+        self.simulation = WalletConnectSimulation::Idle;
+        self.review = match result {
+            Ok(estimate) => WalletConnectFeeReview::Estimated(Box::new(
+                estimate.fee_projection(native_usd_micro_rate, native_decimals),
+            )),
+            Err(WalletConnectSimulationError::Reverted(error)) => {
+                WalletConnectFeeReview::WouldRevert(error)
+            }
+            Err(WalletConnectSimulationError::Unavailable(error)) => {
+                self.simulation = WalletConnectSimulation::Failed(error);
+                WalletConnectFeeReview::Unresolved
+            }
+        };
     }
 }
 
@@ -352,31 +364,6 @@ pub(super) fn walletconnect_request_payload_fingerprint(
         transaction.from,
         &tx_req,
     ))
-}
-
-pub(super) fn walletconnect_request_raw_gas(request: &WalletConnectRequestUi) -> Option<u64> {
-    request
-        .item
-        .decoded_transaction
-        .as_ref()
-        .and_then(|decoded| public_native_action_gas_units_from_walletconnect_intent(&decoded.kind))
-}
-
-pub(super) fn walletconnect_request_can_simulate(request: &WalletConnectRequestUi) -> bool {
-    let WalletConnectParsedRequest::EthSendTransaction { .. } = &request.parsed else {
-        return false;
-    };
-    request
-        .item
-        .decoded_transaction
-        .as_ref()
-        .is_none_or(|decoded| {
-            matches!(
-                decoded.kind,
-                WalletConnectDecodedCallKind::ContractCall { .. }
-                    | WalletConnectDecodedCallKind::ContractCreation
-            )
-        })
 }
 
 pub(super) fn walletconnect_fee_projection(
@@ -414,9 +401,10 @@ pub(super) fn walletconnect_fee_projection(
 
 pub(super) fn walletconnect_transaction_estimate_request(
     request: &WalletConnectRequestUi,
-    chain_id: u64,
     effective_chain: wallet_ops::settings::EffectiveChainConfig,
+    gas_fee: PublicActionGasFeeSelection,
 ) -> Result<PublicAdvancedTransactionEstimateRequest, String> {
+    let chain_id = effective_chain.chain_id;
     let WalletConnectParsedRequest::EthSendTransaction { transaction } = &request.parsed else {
         return Err("WalletConnect request is not a transaction".to_owned());
     };
@@ -436,7 +424,7 @@ pub(super) fn walletconnect_transaction_estimate_request(
             value: tx_req.value.unwrap_or(U256::ZERO),
             data,
         },
-        gas_fee: PublicActionGasFeeSelection::Auto,
+        gas_fee,
         access_list: tx_req.access_list,
     })
 }
@@ -606,42 +594,28 @@ pub(super) async fn quote_walletconnect_fee_with_retry(
 
 pub(super) async fn simulate_walletconnect_transaction(
     request: PublicAdvancedTransactionEstimateRequest,
-    quote: PublicActionGasFeeQuote,
-    resolved: PublicActionResolvedGasFee,
+    quote: Option<PublicActionGasFeeQuote>,
     http: &HttpContext,
     operation: &OperationHttpClientSlot,
     rpc_reads: Option<&wallet_ops::DappRpcReadClient>,
-) -> WalletConnectSimulationResult {
-    let client = match operation.client().await {
-        Ok(client) => client,
-        Err(error) => {
-            return WalletConnectSimulationResult::Error(
-                WalletConnectSimulationError::Unavailable(Arc::from(error.to_string())),
-            );
-        }
-    };
-    match simulate_public_advanced_transaction_with_fee_and_reads(
-        request, quote, resolved, http, &client, rpc_reads,
-    )
-    .await
-    {
-        Ok(estimate) => WalletConnectSimulationResult::Complete(estimate),
-        Err(PublicAdvancedTransactionSimulationError::RpcRead(_)) => {
-            WalletConnectSimulationResult::Error(WalletConnectSimulationError::Unavailable(
-                Arc::from("RPC read is unavailable."),
-            ))
-        }
-        Err(PublicAdvancedTransactionSimulationError::Reverted(error)) => {
-            WalletConnectSimulationResult::Error(WalletConnectSimulationError::Reverted(Arc::from(
-                error,
-            )))
-        }
-        Err(PublicAdvancedTransactionSimulationError::Unavailable(error)) => {
-            WalletConnectSimulationResult::Error(WalletConnectSimulationError::Unavailable(
-                Arc::from(error),
-            ))
-        }
-    }
+) -> Result<PublicAdvancedTransactionEstimate, WalletConnectSimulationError> {
+    let client = operation
+        .client()
+        .await
+        .map_err(|error| WalletConnectSimulationError::Unavailable(Arc::from(error.to_string())))?;
+    simulate_dapp_transaction(request, quote, http, &client, rpc_reads)
+        .await
+        .map_err(|error| match error {
+            PublicAdvancedTransactionSimulationError::RpcRead(_) => {
+                WalletConnectSimulationError::Unavailable(Arc::from("RPC read is unavailable."))
+            }
+            PublicAdvancedTransactionSimulationError::Reverted(error) => {
+                WalletConnectSimulationError::Reverted(Arc::from(error))
+            }
+            PublicAdvancedTransactionSimulationError::Unavailable(error) => {
+                WalletConnectSimulationError::Unavailable(Arc::from(error))
+            }
+        })
 }
 
 fn parse_chain_id(value: &str) -> Result<u64, String> {

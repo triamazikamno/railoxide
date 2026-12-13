@@ -333,6 +333,11 @@ pub async fn submit_walletconnect_send_transaction(
             );
             ensure_not_executor_self_call(&signer, &tx_req)
                 .wrap_err("WalletConnect eth_sendTransaction")?;
+            let target = tx_req.to.and_then(|to| to.to().copied());
+            let decoded = request
+                .decoded_transaction
+                .as_ref()
+                .filter(|decoded| decoded.target == target);
             let activity = walletconnect_activity(
                 &request.vault_store,
                 &request.view_session,
@@ -340,38 +345,32 @@ pub async fn submit_walletconnect_send_transaction(
                 request.chain_id,
                 &request.dapp_name,
                 &tx_req,
-                request.decoded_transaction.as_ref(),
+                decoded,
             );
-            let operation_gas_limit =
-                request
-                    .decoded_transaction
-                    .as_ref()
-                    .and_then(|transaction| {
-                        super::gas::public_walletconnect_operation_gas_limit(
-                            &transaction.kind,
-                            chain.gas.gas_limit_buffer,
-                        )
-                    });
+            let operation_gas_limit = decoded.and_then(|transaction| {
+                super::gas::public_walletconnect_operation_gas_limit(
+                    transaction,
+                    chain.wrapped_native_token,
+                    chain.gas.gas_limit_buffer,
+                )
+            });
             let gas_fee = request.reviewed_fee.map_or(request.gas_fee, |fee| {
                 super::types::PublicActionGasFeeSelection::Custom {
                     max_fee_per_gas: fee.max_fee_per_gas,
                     max_priority_fee_per_gas: fee.max_priority_fee_per_gas,
                 }
             });
-            let reviewed_gas_limit = if operation_gas_limit.is_none() {
-                match request.reviewed_transaction {
-                    Some(reviewed) => {
-                        validate_walletconnect_reviewed_transaction(
-                            request.chain_id,
-                            from_address,
-                            &tx_req,
-                            reviewed.payload_fingerprint,
-                            reviewed.gas_limit,
-                        )?;
-                        Some(reviewed.gas_limit)
-                    }
-                    None => None,
-                }
+            let reviewed_gas_limit = if let (None, Some(reviewed)) =
+                (operation_gas_limit, request.reviewed_transaction)
+            {
+                validate_walletconnect_reviewed_transaction(
+                    request.chain_id,
+                    from_address,
+                    &tx_req,
+                    reviewed.payload_fingerprint,
+                    reviewed.gas_limit,
+                )?;
+                Some(reviewed.gas_limit)
             } else {
                 None
             };

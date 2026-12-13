@@ -296,7 +296,7 @@ fn configured_wrap_wins_at_the_root_and_inside_a_batch() {
     let registry = registry(WETH);
     let rates = TokenAnchorRateCache::new();
     let mut chain = chain(None);
-    for wrapped in [None, Some(WETH)] {
+    for wrapped in [None, Some(USDC), Some(WETH)] {
         chain.wrapped_native_token = wrapped;
         let mut context = context(&chain, &registry, &rates, &[], &[]);
         context.description = Some(&direct_tree);
@@ -304,7 +304,7 @@ fn configured_wrap_wins_at_the_root_and_inside_a_batch() {
         context.description = Some(&batch_tree);
         let nested = build_walletconnect_intent(&batch, context);
         let child = &described(&nested).children[0].interpretation;
-        if wrapped.is_some() {
+        if wrapped == Some(WETH) {
             assert_eq!(intent.action, WalletConnectIntentAction::Wrap);
             assert!(matches!(
                 child,

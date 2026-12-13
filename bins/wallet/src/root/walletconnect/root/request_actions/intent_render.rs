@@ -6,7 +6,7 @@ pub(super) fn append_walletconnect_simulation_risk(
     risks: &mut Vec<WalletConnectRisk>,
 ) {
     if let Some(state) = fee_state.filter(|state| state.request_key.as_ref() == request_key)
-        && let Some(risk) = walletconnect_simulation_risk(&state.status, state.error.as_deref())
+        && let Some(risk) = walletconnect_simulation_risk(&state.review)
     {
         risks.push(risk);
     }

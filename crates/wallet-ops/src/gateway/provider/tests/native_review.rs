@@ -271,17 +271,9 @@ async fn native_transaction_request_reaches_the_chain_only_over_its_client() {
         suggested_max_fee_per_gas: 100,
         suggested_max_priority_fee_per_gas: 2,
     };
-    let resolved = crate::resolve_public_action_gas_fee(
-        1,
-        crate::PublicShieldTransactionProfile::Railoxide,
-        crate::PublicAssetId::Native,
-        gas_fee,
-        Some(quote),
-    )
-    .unwrap();
     let vault_store = Arc::new(DesktopVaultStore::from_db(provider.store.db()));
     let mut review_and_submit = Box::pin(async {
-        crate::simulate_public_advanced_transaction_with_fee_and_reads(
+        crate::simulate_dapp_transaction(
             crate::PublicAdvancedTransactionEstimateRequest {
                 chain_id: 1,
                 effective_chain: chain.clone(),
@@ -294,8 +286,7 @@ async fn native_transaction_request_reaches_the_chain_only_over_its_client() {
                 gas_fee,
                 access_list: None,
             },
-            quote,
-            resolved,
+            Some(quote),
             &http,
             &client,
             Some(&reads),

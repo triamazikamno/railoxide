@@ -124,7 +124,7 @@ pub(in crate::public_wallet) async fn public_action_gas_fee_quote_from_candidate
     rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,
 ) -> Result<PublicActionGasFeeQuote> {
     let base_fee = observed_public_base_fee(candidates, chain_id, rpc_reads).await?;
-    let mut quote = crate::self_broadcast_gas_fee_quote_from_candidates_with_reads(
+    let quote = crate::self_broadcast_gas_fee_quote_from_candidates_with_reads(
         candidates,
         tokio::time::Instant::now(),
         network_mode,
@@ -132,6 +132,13 @@ pub(in crate::public_wallet) async fn public_action_gas_fee_quote_from_candidate
         rpc_reads.map(|reads| (reads, chain_id)),
     )
     .await?;
+    Ok(with_observed_base_fee(quote, base_fee))
+}
+
+pub(super) const fn with_observed_base_fee(
+    mut quote: PublicActionGasFeeQuote,
+    base_fee: Option<u128>,
+) -> PublicActionGasFeeQuote {
     quote.observed_fee_model = Some(if base_fee.is_some() {
         crate::EvmFeeModel::Eip1559
     } else {
@@ -142,12 +149,12 @@ pub(in crate::public_wallet) async fn public_action_gas_fee_quote_from_candidate
         quote.suggested_max_fee_per_gas = quote.rpc_gas_price;
         quote.suggested_max_priority_fee_per_gas = 0;
     }
-    Ok(quote)
+    quote
 }
 
 /// Tries ready candidates once each, including endpoints admitted while earlier ones fail,
 /// until one returns a header or discovery has ended.
-async fn observed_public_base_fee(
+pub(super) async fn observed_public_base_fee(
     candidates: &RpcCandidates,
     chain_id: u64,
     rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,

@@ -310,7 +310,29 @@ sol! {
     }
 }
 
+impl WalletConnectDecodedTransaction {
+    #[must_use]
+    pub fn effective_kind(&self, wrapped_native: Option<Address>) -> WalletConnectDecodedCallKind {
+        self.kind.clone().for_target(self.target, wrapped_native)
+    }
+}
+
 impl WalletConnectDecodedCallKind {
+    /// Resolve a syntactic call against the effective wrapper on the call's chain.
+    #[must_use]
+    pub fn for_target(self, target: Option<Address>, wrapped_native: Option<Address>) -> Self {
+        match self {
+            Self::WrappedDeposit | Self::WrappedWithdraw { .. }
+                if target.is_none() || target != wrapped_native =>
+            {
+                Self::ContractCall {
+                    selector: self.selector(),
+                }
+            }
+            _ => self,
+        }
+    }
+
     /// Syntactic built-ins for both actual and inferred calls. An unbound
     /// value cannot establish a native transfer.
     #[must_use]

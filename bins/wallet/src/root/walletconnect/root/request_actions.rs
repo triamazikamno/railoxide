@@ -1,10 +1,8 @@
 use super::super::account_select::public_account_walletconnect_label;
 use super::super::fee::{
-    WalletConnectFeeState, WalletConnectFeeStatus, WalletConnectReviewedFeeProjection,
-    validate_walletconnect_reviewed_fee_pairing, walletconnect_fee_retry_action_enabled,
-    walletconnect_fee_retrying, walletconnect_fee_state_projection,
-    walletconnect_request_can_simulate, walletconnect_request_fee_eligible,
-    walletconnect_request_raw_gas,
+    WalletConnectFeeReview, WalletConnectFeeState, WalletConnectReviewedFeeProjection,
+    WalletConnectSimulation, validate_walletconnect_reviewed_fee_pairing,
+    walletconnect_request_fee_eligible,
 };
 use super::super::helpers::{
     WALLETCONNECT_NETWORK_FEE_LABEL, WALLETCONNECT_RAW_REQUEST_LABEL,
@@ -144,26 +142,23 @@ mod tests {
     use alloy::primitives::B256;
     use std::sync::Arc;
 
-    fn fee_state(
-        request_key: &str,
-        status: WalletConnectFeeStatus,
-        error: Option<&str>,
-    ) -> WalletConnectFeeState {
+    fn fee_state(request_key: &str, review: WalletConnectFeeReview) -> WalletConnectFeeState {
+        use super::super::super::fee::WalletConnectGas;
         WalletConnectFeeState {
             request_key: Arc::from(request_key),
             review_token: 0,
             payload_fingerprint: B256::ZERO,
+            gas: WalletConnectGas {
+                operation_raw_gas: None,
+                buffer: 0,
+            },
             request_generation: 0,
-            dialog_generation: 0,
             editor_generation: 0,
             expiry_timestamp: None,
-            status,
-            error: error.map(Arc::from),
+            review,
             retry_attempt: 0,
             generation: 0,
-            simulation_requested: false,
-            simulation_retryable: false,
-            last_successful_display_projection: None,
+            simulation: WalletConnectSimulation::Idle,
         }
     }
 
@@ -234,8 +229,7 @@ mod tests {
     fn request_scoped_fee_risk_enrichment_adds_revert_but_not_unavailable() {
         let revert = fee_state(
             "request-key",
-            WalletConnectFeeStatus::WouldRevert,
-            Some("execution reverted"),
+            WalletConnectFeeReview::WouldRevert(Arc::from("execution reverted")),
         );
         let mut risks = Vec::new();
         append_walletconnect_simulation_risk("request-key", Some(&revert), &mut risks);
@@ -248,18 +242,14 @@ mod tests {
 
         let other_request = fee_state(
             "other-request-key",
-            WalletConnectFeeStatus::WouldRevert,
-            Some("execution reverted"),
+            WalletConnectFeeReview::WouldRevert(Arc::from("execution reverted")),
         );
         risks.clear();
         append_walletconnect_simulation_risk("request-key", Some(&other_request), &mut risks);
         assert_eq!(risks, [] as [WalletConnectRisk; 0]);
 
-        let unavailable = fee_state(
-            "request-key",
-            WalletConnectFeeStatus::UnavailableFailed,
-            Some("provider unavailable"),
-        );
+        let mut unavailable = fee_state("request-key", WalletConnectFeeReview::Unresolved);
+        unavailable.simulation = WalletConnectSimulation::Failed(Arc::from("provider unavailable"));
         risks.clear();
         append_walletconnect_simulation_risk("request-key", Some(&unavailable), &mut risks);
         assert_eq!(risks, [] as [WalletConnectRisk; 0]);

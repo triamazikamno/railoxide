@@ -10,7 +10,7 @@ use wallet_ops::{WalletConnectDecodedCallKind as Kind, is_bidi_control, sanitize
 
 use super::{
     EffectiveChainConfig, WalletConnectAmount, WalletConnectIntentContext, WalletConnectRisk,
-    is_trusted_wrapped_native, token_amount_on_chain, token_operation_risks,
+    token_amount_on_chain, token_operation_risks,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -220,15 +220,14 @@ impl<'a> Presentation<'a> {
         let Some(target) = call.to else {
             return Ok(None);
         };
-        let kind = Kind::from_calldata(&call.data, call.value);
         let wrapped = self
             .chain(call.chain_id)
-            .is_some_and(|chain| is_trusted_wrapped_native(chain, call.to));
+            .and_then(|chain| chain.wrapped_native_token);
+        let kind = Kind::from_calldata(&call.data, call.value).for_target(call.to, wrapped);
         let token_amount = match kind {
-            Kind::NativeTransfer => None,
-            Kind::WrappedDeposit if wrapped => None,
-            Kind::WrappedWithdraw { amount } if wrapped => Some(amount),
-            Kind::Erc20Transfer { amount, .. }
+            Kind::NativeTransfer | Kind::WrappedDeposit => None,
+            Kind::WrappedWithdraw { amount }
+            | Kind::Erc20Transfer { amount, .. }
             | Kind::Erc20TransferFrom { amount, .. }
             | Kind::Erc20Approve { amount, .. } => Some(amount),
             _ => return Ok(None),

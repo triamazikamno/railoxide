@@ -584,9 +584,53 @@ fn personal_sign_message_bytes_decode_only_explicit_hex_prefix() {
     );
 }
 
+fn assert_shared_approval_review(
+    request: &WalletConnectRequestUi,
+    parsed: WalletConnectParsedRequest,
+    context: super::super::intent::WalletConnectIntentContext<'_>,
+    account: alloy::primitives::Address,
+) {
+    use super::super::fee::WalletConnectGas;
+    use super::super::intent::{WalletConnectIntentAction, build_walletconnect_intent};
+    let mut relay = test_walletconnect_request("session-topic:7", request.item.expiry_timestamp);
+    relay.parsed = parsed;
+    relay.item = relay
+        .parsed
+        .pending_approval(
+            7,
+            "session-topic",
+            "Example",
+            "eip155:1",
+            account,
+            request.item.expiry_timestamp,
+        )
+        .unwrap();
+    let native_intent = build_walletconnect_intent(request, context);
+    let relay_intent = build_walletconnect_intent(&relay, context);
+    assert_eq!(native_intent.action, relay_intent.action);
+    assert_eq!(native_intent.hero, relay_intent.hero);
+    assert_eq!(native_intent.risks, relay_intent.risks);
+    assert_eq!(request.item.raw_details, relay.item.raw_details);
+    if let WalletConnectParsedRequest::EthSendTransaction { transaction } = &relay.parsed {
+        let wrap = transaction.to == context.chain.wrapped_native_token;
+        assert_eq!(
+            native_intent.action,
+            if wrap {
+                WalletConnectIntentAction::Wrap
+            } else {
+                WalletConnectIntentAction::ContractCall
+            }
+        );
+        for review in [request, &relay] {
+            let gas = WalletConnectGas::for_request(review, context.chains);
+            assert_eq!(gas.operation_raw_gas.is_some(), wrap);
+        }
+    }
+}
+
 #[tokio::test]
 async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity() {
-    use super::super::intent::{WalletConnectIntentContext, build_walletconnect_intent};
+    use super::super::intent::WalletConnectIntentContext;
     use wallet_ops::dapp_request::DappRequestControl;
     use wallet_ops::gateway::GatewayApprovalRequest;
     use wallet_ops::settings::{
@@ -636,6 +680,14 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
     for (method, params) in [
         ("personal_sign", json!(["0x68656c6c6f", account.address])),
         ("eth_signTypedData_v4", json!([account.address, typed_data])),
+        (
+            "eth_sendTransaction",
+            json!([{"from": account.address, "to": account.address, "data": "0xd0e30db0", "value": "0x1"}]),
+        ),
+        (
+            "eth_sendTransaction",
+            json!([{"from": account.address, "to": context.chain.wrapped_native_token, "data": "0xd0e30db0", "value": "0x1"}]),
+        ),
     ] {
         let parsed = wallet_ops::walletconnect::parse_dapp_request_for_account(
             0,
@@ -671,25 +723,7 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         };
         let request =
             super::super::root::gateway_pending_request(&approval, reads(), operation()).unwrap();
-        let mut legacy =
-            test_walletconnect_request("session-topic:7", request.item.expiry_timestamp);
-        legacy.parsed = parsed.clone();
-        legacy.item = parsed
-            .pending_approval(
-                7,
-                "session-topic",
-                "Example",
-                "eip155:1",
-                account.address,
-                request.item.expiry_timestamp,
-            )
-            .unwrap();
-        let native_intent = build_walletconnect_intent(&request, context);
-        let legacy_intent = build_walletconnect_intent(&legacy, context);
-        assert_eq!(native_intent.action, legacy_intent.action);
-        assert_eq!(native_intent.hero, legacy_intent.hero);
-        assert_eq!(native_intent.risks, legacy_intent.risks);
-        assert_eq!(request.item.raw_details, legacy.item.raw_details);
+        assert_shared_approval_review(&request, parsed, context, account.address);
         assert_eq!(
             request
                 .binding

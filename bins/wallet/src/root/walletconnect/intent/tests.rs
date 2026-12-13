@@ -11,25 +11,6 @@ use wallet_ops::vault::{
 };
 
 #[test]
-fn simulation_revert_becomes_distinct_risk_but_unavailable_does_not() {
-    let risk = walletconnect_simulation_risk(
-        &WalletConnectFeeStatus::WouldRevert,
-        Some("execution reverted"),
-    );
-    assert!(matches!(
-        risk,
-        Some(WalletConnectRisk::WouldRevert { ref reason }) if reason == "execution reverted"
-    ));
-    assert!(
-        walletconnect_simulation_risk(
-            &WalletConnectFeeStatus::UnavailableFailed,
-            Some("provider unavailable"),
-        )
-        .is_none()
-    );
-}
-
-#[test]
 fn approval_uses_spender_only_and_keeps_token_contract_out_of_primary_parties() {
     let account = Address::from([0x11; 20]);
     let token = Address::from([0x22; 20]);
@@ -339,7 +320,20 @@ fn walletconnect_authorization_summary_includes_reviewed_maximum_cost() {
         request.key.as_str(),
         request.review_token,
     );
-    reviewed.maximum_gas_cost = Some(U256::from(123_456_u64));
+    let (projection, _) = super::super::fee::walletconnect_fee_projection(
+        1,
+        21_000,
+        10_000,
+        None,
+        wallet_ops::PublicActionGasFeeSelection::Custom {
+            max_fee_per_gas: 20,
+            max_priority_fee_per_gas: 2,
+        },
+        None,
+        18,
+    )
+    .unwrap();
+    reviewed.review = WalletConnectFeeReview::Estimated(Box::new(projection));
     let rows = super::super::requests::walletconnect_request_authorization_summary_with_fee(
         &request,
         &intent,
@@ -617,14 +611,8 @@ fn token_hit_miss_and_cached_usd_are_explicit() {
 }
 
 #[test]
-fn native_and_wrapped_trust_use_the_configured_target() {
-    let wrapped = Address::from([0x33; 20]);
-    let chain = chain(Some(&wrapped.to_string()));
-    assert!(is_trusted_wrapped_native(&chain, Some(wrapped)));
-    assert!(!is_trusted_wrapped_native(
-        &chain,
-        Some(Address::from([0x44; 20]))
-    ));
+fn native_amount_uses_the_chain_currency_without_a_cached_price() {
+    let chain = chain(None);
     let registry = EffectiveTokenRegistry {
         tokens: BTreeMap::new(),
     };

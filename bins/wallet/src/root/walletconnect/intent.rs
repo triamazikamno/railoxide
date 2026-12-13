@@ -16,7 +16,7 @@ use crate::assets::WalletIconSource;
 use crate::root::{format_token_amount_for_display, token_display_metadata};
 
 use super::{
-    WalletConnectRequestUi, fee::WalletConnectFeeStatus,
+    WalletConnectRequestUi, fee::WalletConnectFeeReview,
     helpers::walletconnect_transaction_selector, requests::walletconnect_personal_message_bytes,
 };
 
@@ -427,11 +427,13 @@ pub(super) fn walletconnect_site_list_risk(
 }
 
 pub(super) fn walletconnect_simulation_risk(
-    status: &WalletConnectFeeStatus,
-    reason: Option<&str>,
+    review: &WalletConnectFeeReview,
 ) -> Option<WalletConnectRisk> {
-    matches!(status, WalletConnectFeeStatus::WouldRevert).then(|| WalletConnectRisk::WouldRevert {
-        reason: reason.unwrap_or("the transaction may fail").to_owned(),
+    let WalletConnectFeeReview::WouldRevert(reason) = review else {
+        return None;
+    };
+    Some(WalletConnectRisk::WouldRevert {
+        reason: reason.to_string(),
     })
 }
 
@@ -815,7 +817,9 @@ fn resolve_transaction(
     };
     let selected_account = request.item.account.expect("account-bound intent");
 
-    let Some(kind) = decoded.map(|decoded| &decoded.kind) else {
+    let Some(kind) =
+        decoded.map(|decoded| decoded.effective_kind(context.chain.wrapped_native_token))
+    else {
         if resolved.attached_native.is_some() {
             resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
                 .map(WalletIconSource::embedded);
@@ -842,7 +846,7 @@ fn resolve_transaction(
         return resolved;
     };
 
-    match kind {
+    match &kind {
         WalletConnectDecodedCallKind::NativeTransfer
             if target.is_some() && !native_value.is_zero() =>
         {
@@ -962,9 +966,7 @@ fn resolve_transaction(
                 context.public_address_book,
             ));
         }
-        WalletConnectDecodedCallKind::WrappedDeposit
-            if is_trusted_wrapped_native(context.chain, target) =>
-        {
+        WalletConnectDecodedCallKind::WrappedDeposit => {
             resolved.action = WalletConnectIntentAction::Wrap;
             resolved.amount = native_amount_as_amount(context, native_value);
             resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
@@ -978,9 +980,7 @@ fn resolve_transaction(
                 selected_account,
             );
         }
-        WalletConnectDecodedCallKind::WrappedWithdraw { amount: raw }
-            if is_trusted_wrapped_native(context.chain, target) =>
-        {
+        WalletConnectDecodedCallKind::WrappedWithdraw { amount: raw } => {
             resolved.action = WalletConnectIntentAction::Unwrap;
             (resolved.amount, resolved.icon) = resolve_token_amount(context, target, *raw, false);
             resolved.hero_summary = WalletConnectHeroSummary::Amount;
@@ -992,9 +992,7 @@ fn resolve_transaction(
                 selected_account,
             );
         }
-        WalletConnectDecodedCallKind::WrappedDeposit
-        | WalletConnectDecodedCallKind::WrappedWithdraw { .. }
-        | WalletConnectDecodedCallKind::ContractCall { .. }
+        WalletConnectDecodedCallKind::ContractCall { .. }
         | WalletConnectDecodedCallKind::NativeTransfer => {
             add_contract_call(
                 &mut resolved,
@@ -1007,7 +1005,7 @@ fn resolve_transaction(
         }
     }
     resolved.risks.extend(token_operation_risks(
-        kind,
+        &kind,
         resolved.attached_native.as_ref(),
         selected_account,
     ));
@@ -1234,15 +1232,6 @@ fn native_amount_as_amount(
         display: native.display,
         usd: native.usd,
     }
-}
-
-fn is_trusted_wrapped_native(config: &EffectiveChainConfig, target: Option<Address>) -> bool {
-    let Some(target) = target else {
-        return false;
-    };
-    config
-        .wrapped_native_token
-        .is_some_and(|wrapped| wrapped == target)
 }
 
 fn party_for(

@@ -99,6 +99,42 @@ impl WalletRoot {
         self.walletconnect_fee_state_changed_by_editor(cx);
     }
 
+    pub(in crate::root) fn reconcile_walletconnect_fees(
+        &mut self,
+        route_changes: &[u64],
+        cx: &Context<'_, Self>,
+    ) {
+        let Some(state) = self.walletconnect.walletconnect_fee_state.as_mut() else {
+            return;
+        };
+        let Some(request) = self
+            .walletconnect
+            .pending_requests
+            .get(state.request_key.as_ref())
+        else {
+            return;
+        };
+        let current = WalletConnectGas::for_request(request, &self.effective_chain_configs);
+        let route_changed = parse_caip2_chain_id(&request.item.chain_id)
+            .is_some_and(|id| route_changes.contains(&id));
+        if !route_changed && state.gas == current {
+            self.refresh_walletconnect_fee_usd_values();
+            return;
+        }
+        state.gas = current;
+        // Invalidate outstanding reviews and simulations just as a fee edit would.
+        let key = Arc::clone(&state.request_key);
+        let editor = &mut self.walletconnect.walletconnect_gas_fee;
+        let refresh = route_changed || editor.refreshing;
+        if route_changed {
+            editor.quote = None;
+        }
+        self.walletconnect_fee_editor_changed(cx);
+        if refresh {
+            self.refresh_walletconnect_gas_fee_quote(key, cx);
+        }
+    }
+
     pub(in crate::root) fn refresh_walletconnect_fee_usd_values(&mut self) {
         let Some(state) = self.walletconnect.walletconnect_fee_state.as_mut() else {
             return;
@@ -118,13 +154,8 @@ impl WalletRoot {
                     .cached_native_usd_micro_value(id, projection.maximum_gas_cost)
             });
         };
-        if let Some(projection) = &mut state.last_successful_display_projection {
+        if let WalletConnectFeeReview::Estimated(projection) = &mut state.review {
             revalue(projection);
-        }
-        match &mut state.status {
-            WalletConnectFeeStatus::EstimatedFromOperation(projection)
-            | WalletConnectFeeStatus::Simulated(projection) => revalue(projection),
-            _ => {}
         }
     }
 
@@ -136,40 +167,30 @@ impl WalletRoot {
         };
         state.invalidate();
         state.editor_generation = self.walletconnect.walletconnect_gas_fee.refresh_id;
-        state.error = None;
+        let editor = &mut self.walletconnect.walletconnect_gas_fee;
+        editor.error = None;
+        editor.quote_error = None;
+        let Some(raw_gas) = state.gas.operation_raw_gas else {
+            return;
+        };
         let Some(request) = self
             .walletconnect
             .pending_requests
             .get(state.request_key.as_ref())
-            .cloned()
         else {
             return;
         };
-        let Some(raw_gas) = walletconnect_request_raw_gas(&request) else {
-            state.status = WalletConnectFeeStatus::AwaitingSimulation;
+        let Ok(chain_id) = parse_chain_id(&request.item.chain_id) else {
             return;
         };
-        let Ok(selection) = self.walletconnect.walletconnect_gas_fee.selection(cx) else {
-            state.status = WalletConnectFeeStatus::UnavailableFailed;
+        let Ok(selection) = editor.selection(cx) else {
             return;
         };
-        let chain_id = match parse_chain_id(&request.item.chain_id) {
-            Ok(chain_id) => chain_id,
-            Err(error) => {
-                state.status = WalletConnectFeeStatus::UnavailableFailed;
-                state.error = Some(Arc::from(error));
-                return;
-            }
-        };
-        let gas_limit_buffer = self
-            .effective_chain_configs
-            .get(chain_id)
-            .map_or(0, |chain| chain.gas.gas_limit_buffer);
         match walletconnect_fee_projection(
             chain_id,
             raw_gas,
-            gas_limit_buffer,
-            self.walletconnect.walletconnect_gas_fee.quote,
+            state.gas.buffer,
+            editor.quote,
             selection,
             self.public_broadcaster_anchor_cache
                 .cached_native_usd_rate(chain_id),
@@ -178,12 +199,9 @@ impl WalletRoot {
                 .map_or(18, |chain| chain.native_currency.decimals),
         ) {
             Ok((projection, _)) => {
-                state.apply_successful_operation_projection(projection);
+                state.review = WalletConnectFeeReview::Estimated(Box::new(projection));
             }
-            Err(error) => {
-                state.status = WalletConnectFeeStatus::UnavailableFailed;
-                state.error = Some(Arc::from(error));
-            }
+            Err(error) => editor.quote_error = Some(Arc::from(error)),
         }
     }
 }
