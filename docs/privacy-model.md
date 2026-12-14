@@ -104,6 +104,20 @@ Matching happens on your device, and the site's host is not sent anywhere to che
 - A site in the paired browser is checked by the origin the browser reports. A WalletConnect dapp declares its own URL, so a phishing dapp can give a real site's address and pass the check. The warning still appears when a dapp declares a listed host.
 - The wallet shows nothing for a site no list covers. That doesn't make the site safe. Lists miss new phishing sites, and the wallet uses only the lists its source publishes.
 
+## Dapp Transaction Descriptions
+
+When you review a transaction from WalletConnect or the paired browser, RailOxide uses its built-in interpretations first. For other contract calls, it looks for a community description in a snapshot of Ethereum’s ERC-7730 registry compiled into the wallet. The [bundled revision](../crates/erc7730/generated/SOURCES.md) covers all 2,160 indexed deployments across 152 chains and all 3,301 call formats, including inherited formats. New contracts and changes after that revision may be missing.
+
+Lookup and formatting happen on your device, even before sync or with indexed artifacts turned off. The wallet uses local settings and address book entries and ignores descriptions supplied by the dapp. It makes no network requests to look up descriptions, contract code, token details, names or prices, even when it finds no match.
+
+The usual network activity for fees and submission still applies. Choosing **Simulate on network** sends transaction details to the configured RPC provider. If you approve a generic contract call, the wallet estimates gas before signing, even if you skipped simulation.
+
+Community descriptions can be wrong or omit operations, even when every displayed call decodes. A contract can change what it does without changing its address. Check the actual target, attached native value and raw request. A match does not verify the contract or guarantee what will happen.
+
+The chain, contract, function selector and full call data must match. If the contract is unlisted, the data has extra bytes or the call exceeds decoding limits, you can still review the undecoded call and inspect the raw data.
+
+In a batch, **Partially decoded transaction** means some details are unknown. You can still inspect the recognized operations and the raw data for unknown calls. The wallet infers nested calls and their risks from the community description. If it cannot reliably separate the calls, it leaves the enclosing call undecoded.
+
 ## Browser Extension
 
 A paired browser extension is wallet UI. It can show the selected accounts and their balances and edit chain settings, including RPC endpoints that bypass Tor. If you turn on Allow unlocking for the pairing, which is off by default, it can also unlock the wallet with the vault password and any mnemonic passphrase typed into it. Its own confirmations, such as the one for bypassing Tor, run in the browser. Settings saved from the extension stay after you remove the pairing. The pairing credential is stored unencrypted in the browser profile and in the desktop app's settings, so a program running under your OS account can copy it and act as the paired browser, including reading private balances while the wallet is unlocked. Pair only browsers you control, and if you remove a pairing because you stopped trusting that browser, review Settings > Chains.

@@ -584,14 +584,48 @@ fn personal_sign_message_bytes_decode_only_explicit_hex_prefix() {
     );
 }
 
+const BLUR_POOL: alloy::primitives::Address =
+    alloy::primitives::address!("0000000000a39bb272e79075ade125fd351887ac");
+
+fn shared_approval_cases(
+    account: alloy::primitives::Address,
+    wrapper: Option<alloy::primitives::Address>,
+) -> [(&'static str, Value); 5] {
+    let typed_data = json!({
+        "types": {"EIP712Domain": [{"name":"chainId","type":"uint256"}], "Message": [{"name":"contents","type":"string"}]},
+        "domain": {"chainId": 1}, "primaryType": "Message", "message": {"contents": "Approve this message"}
+    });
+    [
+        ("personal_sign", json!(["0x68656c6c6f", account])),
+        ("eth_signTypedData_v4", json!([account, typed_data])),
+        (
+            "eth_sendTransaction",
+            json!([{"from": account, "to": account, "data": "0xd0e30db0", "value": "0x1"}]),
+        ),
+        (
+            "eth_sendTransaction",
+            json!([{"from": account, "to": wrapper, "data": "0xd0e30db0", "value": "0x1"}]),
+        ),
+        (
+            "eth_sendTransaction",
+            json!([{
+                "from": account, "to": BLUR_POOL,
+                "data": "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000007"
+            }]),
+        ),
+    ]
+}
+
 fn assert_shared_approval_review(
     request: &WalletConnectRequestUi,
     parsed: WalletConnectParsedRequest,
     context: super::super::intent::WalletConnectIntentContext<'_>,
     account: alloy::primitives::Address,
 ) {
-    use super::super::fee::WalletConnectGas;
-    use super::super::intent::{WalletConnectIntentAction, build_walletconnect_intent};
+    use super::super::fee::{
+        WalletConnectFeeState, WalletConnectGas, walletconnect_request_payload_fingerprint,
+    };
+    use super::super::intent::{WalletConnectIntentAction, build_walletconnect_review_intent};
     let mut relay = test_walletconnect_request("session-topic:7", request.item.expiry_timestamp);
     relay.parsed = parsed;
     relay.item = relay
@@ -605,25 +639,28 @@ fn assert_shared_approval_review(
             request.item.expiry_timestamp,
         )
         .unwrap();
-    let native_intent = build_walletconnect_intent(request, context);
-    let relay_intent = build_walletconnect_intent(&relay, context);
+    let native_intent = build_walletconnect_review_intent(request, context);
+    let relay_intent = build_walletconnect_review_intent(&relay, context);
     assert_eq!(native_intent.action, relay_intent.action);
     assert_eq!(native_intent.hero, relay_intent.hero);
     assert_eq!(native_intent.risks, relay_intent.risks);
     assert_eq!(request.item.raw_details, relay.item.raw_details);
     if let WalletConnectParsedRequest::EthSendTransaction { transaction } = &relay.parsed {
         let wrap = transaction.to == context.chain.wrapped_native_token;
-        assert_eq!(
-            native_intent.action,
-            if wrap {
-                WalletConnectIntentAction::Wrap
-            } else {
-                WalletConnectIntentAction::ContractCall
-            }
-        );
+        let described = native_intent.hero.summary.description().is_some();
+        assert_eq!(described, transaction.to == Some(BLUR_POOL));
+        let action = if wrap {
+            WalletConnectIntentAction::Wrap
+        } else {
+            WalletConnectIntentAction::ContractCall
+        };
+        assert_eq!(native_intent.action, action);
         for review in [request, &relay] {
             let gas = WalletConnectGas::for_request(review, context.chains);
             assert_eq!(gas.operation_raw_gas.is_some(), wrap);
+            let fingerprint = walletconnect_request_payload_fingerprint(review).unwrap();
+            let fee = WalletConnectFeeState::new(review, fingerprint, gas, 0, 0);
+            assert_eq!(fee.offers_simulation(), !wrap);
         }
     }
 }
@@ -634,7 +671,8 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
     use wallet_ops::dapp_request::DappRequestControl;
     use wallet_ops::gateway::GatewayApprovalRequest;
     use wallet_ops::settings::{
-        EffectiveTokenRegistry, WalletSettings, build_effective_chain_configs,
+        EffectiveTokenRegistry, IndexedArtifactSettings, WalletSettings,
+        build_effective_chain_configs,
     };
     use wallet_ops::vault::GatewayPermission;
 
@@ -653,7 +691,11 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         wallet_ops::RpcOrigin::dapp("paired-browser", "https://example.com/path?q=1#fragment")
             .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_mins(5);
-    let chains = build_effective_chain_configs(&WalletSettings::default()).unwrap();
+    let settings = WalletSettings {
+        indexed_artifacts: IndexedArtifactSettings::disabled_preset(),
+        ..WalletSettings::default()
+    };
+    let chains = build_effective_chain_configs(&settings).unwrap();
     let http = wallet_ops::HttpContext::with_rpc_client_for_tests(
         reqwest::Client::new(),
         wallet_ops::WalletNetworkMode::Direct,
@@ -673,22 +715,9 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         public_address_book: &[],
         site_lists: &wallet_ops::HeldSiteLists::default(),
     };
-    let typed_data = json!({
-        "types": {"EIP712Domain": [{"name":"chainId","type":"uint256"}], "Message": [{"name":"contents","type":"string"}]},
-        "domain": {"chainId": 1}, "primaryType": "Message", "message": {"contents": "Approve this message"}
-    });
-    for (method, params) in [
-        ("personal_sign", json!(["0x68656c6c6f", account.address])),
-        ("eth_signTypedData_v4", json!([account.address, typed_data])),
-        (
-            "eth_sendTransaction",
-            json!([{"from": account.address, "to": account.address, "data": "0xd0e30db0", "value": "0x1"}]),
-        ),
-        (
-            "eth_sendTransaction",
-            json!([{"from": account.address, "to": context.chain.wrapped_native_token, "data": "0xd0e30db0", "value": "0x1"}]),
-        ),
-    ] {
+    for (method, params) in
+        shared_approval_cases(account.address, context.chain.wrapped_native_token)
+    {
         let parsed = wallet_ops::walletconnect::parse_dapp_request_for_account(
             0,
             method,

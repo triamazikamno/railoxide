@@ -331,21 +331,24 @@ fn walletconnect_wrap_limits_require_the_configured_target() {
     }
 }
 
-fn deposit_request(
+fn wrap_selector_request(
     store: Arc<DesktopVaultStore>,
     view_session: Arc<DesktopViewSession>,
     account: &PublicAccountMetadata,
-    target: Address,
+    tx_req: &TransactionRequest,
     chain: EffectiveChainConfig,
     reviewed: Option<u64>,
 ) -> WalletConnectSendTransactionRequest {
-    let data = PublicWrappedNative::depositCall {}.abi_encode();
-    let tx_req = TransactionRequest::default()
-        .with_to(target)
-        .with_value(U256::ONE)
-        .with_input(Bytes::copy_from_slice(&data));
+    let decoded = crate::WalletConnectDecodedTransaction {
+        target: tx_req.to(),
+        native_value: tx_req.value.unwrap_or_default(),
+        kind: WalletConnectDecodedCallKind::from_calldata(
+            tx_req.input.input().unwrap(),
+            tx_req.value,
+        ),
+    };
     let payload_fingerprint =
-        walletconnect_transaction_payload_fingerprint(1, account.address, &tx_req);
+        walletconnect_transaction_payload_fingerprint(1, account.address, tx_req);
     WalletConnectSendTransactionRequest {
         executor_owner: None,
         request_control: None,
@@ -362,28 +365,48 @@ fn deposit_request(
         trezor_pin_matrix_provider: None,
         public_account_uuid: account.public_account_uuid.clone(),
         dapp_name: "Dapp".to_owned(),
-        tx_req,
-        decoded_transaction: Some(crate::WalletConnectDecodedTransaction {
-            target: Some(target),
-            native_value: U256::ONE,
-            kind: WalletConnectDecodedCallKind::from_calldata(&data, Some(U256::ONE)),
-        }),
+        tx_req: tx_req.clone(),
+        decoded_transaction: Some(decoded),
         reviewed_transaction: reviewed.map(|gas_limit| WalletConnectReviewedTransaction {
             payload_fingerprint,
             gas_limit,
         }),
-        reviewed_fee: None,
+        reviewed_fee: reviewed.map(|_| WalletConnectReviewedFee {
+            max_fee_per_gas: 150,
+            max_priority_fee_per_gas: 4,
+        }),
         gas_fee: PublicActionGasFeeSelection::Auto,
         expiry_timestamp: None,
         event_tx: None,
     }
 }
 
-#[tokio::test]
-async fn walletconnect_deposit_uses_fixed_estimated_or_rechecked_gas() {
+fn assert_signed_transaction(
+    raw: &Value,
+    tx: &TransactionRequest,
+    expected_gas: u64,
+    reviewed_fee: Option<WalletConnectReviewedFee>,
+) {
     use alloy::consensus::{Transaction, TxEnvelope};
     use alloy::eips::Decodable2718;
 
+    let signed: Bytes = serde_json::from_value(raw.clone()).unwrap();
+    let envelope = TxEnvelope::decode_2718(&mut signed.as_ref()).unwrap();
+    assert_eq!(envelope.gas_limit(), expected_gas);
+    assert_eq!(envelope.to(), tx.to());
+    assert_eq!(envelope.value(), tx.value.unwrap_or_default());
+    assert_eq!(envelope.input(), tx.input.input().unwrap());
+    if let Some(fee) = reviewed_fee {
+        assert_eq!(envelope.max_fee_per_gas(), fee.max_fee_per_gas);
+        assert_eq!(
+            envelope.max_priority_fee_per_gas(),
+            Some(fee.max_priority_fee_per_gas)
+        );
+    }
+}
+
+#[tokio::test]
+async fn walletconnect_wrap_selectors_preserve_payload_and_reviewed_fees() {
     let (root_dir, db, store, view_session) = public_action_request_parts();
     let account = store
         .import_public_account(
@@ -395,40 +418,47 @@ async fn walletconnect_deposit_uses_fixed_estimated_or_rechecked_gas() {
         )
         .unwrap();
     let target = Address::repeat_byte(2);
+    let deposit = TransactionRequest::default()
+        .with_to(target)
+        .with_value(U256::ONE)
+        .with_input(PublicWrappedNative::depositCall {}.abi_encode());
+    let amount = U256::from(7);
+    let blur_withdrawal = TransactionRequest::default()
+        .with_to(address!("0000000000a39bb272e79075ade125fd351887ac"))
+        .with_input(PublicWrappedNative::withdrawCall { amount }.abi_encode());
     let http = HttpContext::direct_for_tests();
     let client = http.operation_http_client().await.unwrap();
-    for (wrapper, reviewed, expected) in [
-        (Some(target), None, Some(58_000)),
-        (Some(Address::repeat_byte(3)), None, Some(108_000)),
-        (None, Some(120_000), Some(120_000)),
-        (None, Some(99_999), None),
+    for (tx, wrapper, reviewed, expected) in [
+        (&deposit, Some(target), None, Some(58_000)),
+        (&deposit, Some(Address::repeat_byte(3)), None, Some(108_000)),
+        (&blur_withdrawal, None, Some(120_000), Some(120_000)),
+        (&deposit, None, Some(99_999), None),
     ] {
         let server = MockRpcServer::spawn(false, 100_000).await;
         let mut chain = effective_chain_for_rpc(&server.url, 8_000);
         chain.wrapped_native_token = wrapper;
         let (event_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-        let mut request = deposit_request(
+        let mut request = wrap_selector_request(
             store.clone(),
             view_session.clone(),
             &account,
-            target,
+            tx,
             chain,
             reviewed,
         );
         request.event_tx = Some(event_tx);
+        let reviewed_fee = request.reviewed_fee;
         let result = submit_walletconnect_send_transaction(request, &http, &client).await;
         let calls = server.calls();
         assert_eq!(
             rpc_calls_for(&calls, "eth_estimateGas").len(),
-            usize::from(wrapper != Some(target))
+            usize::from(wrapper != tx.to())
         );
         let sends = rpc_calls_for(&calls, "eth_sendRawTransaction");
         if let Some(expected) = expected {
             // The mock returns a different hash, so inspect the actual signed bytes it received.
             assert_eq!(sends.len(), 1, "{result:?}");
-            let signed: Bytes = serde_json::from_value(sends[0].params[0].clone()).unwrap();
-            let envelope = TxEnvelope::decode_2718(&mut signed.as_ref()).unwrap();
-            assert_eq!(envelope.gas_limit(), expected);
+            assert_signed_transaction(&sends[0].params[0], tx, expected, reviewed_fee);
         } else {
             assert!(matches!(
                 result
