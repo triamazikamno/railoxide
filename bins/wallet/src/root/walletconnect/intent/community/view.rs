@@ -11,7 +11,9 @@ use gpui_component::{
 use gpui_kit::TestSupportExt as _;
 use ui::{
     clipboard::clipboard_with_toast,
-    controls::{app_button_base, app_muted_text, app_strong_text, app_text},
+    controls::{
+        AppNoticeTone, app_button_base, app_muted_text, app_notice, app_strong_text, app_text,
+    },
     theme::{self, APP_MONO_FONT_FAMILY},
 };
 
@@ -45,7 +47,7 @@ impl Description {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_1()
+                    .gap_2()
                     .child(
                         h_flex()
                             .w_full()
@@ -54,13 +56,7 @@ impl Description {
                             .child(review::heading(self.intent.clone()).flex_1().min_w_0())
                             .child(decoded_tag()),
                     )
-                    .child(
-                        app_muted_text(disclaimer)
-                            .text_size(px(11.))
-                            .whitespace_normal()
-                            .id("community-disclaimer")
-                            .test_support(),
-                    ),
+                    .child(Disclaimer(disclaimer)),
             )
             .when(self.partial, |this| {
                 this.child(
@@ -119,6 +115,18 @@ impl Description {
             }
         }
         body.children((next_call..self.children.len()).map(hidden_call))
+    }
+}
+
+// A notice, so the caveat does not read as one more field label.
+#[derive(IntoElement)]
+struct Disclaimer(&'static str);
+
+impl RenderOnce for Disclaimer {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        app_notice(AppNoticeTone::Info, self.0, cx)
+            .id("community-disclaimer")
+            .test_support()
     }
 }
 
