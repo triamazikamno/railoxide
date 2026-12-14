@@ -102,27 +102,23 @@ impl WalletRoot {
             .walletconnect_fee_state
             .as_ref()
             .filter(|state| state.request_key.as_ref() == request.key);
-        let mut intent = build_walletconnect_intent(request, intent_context);
+        let mut intent = build_walletconnect_review_intent(request, intent_context);
         append_walletconnect_simulation_risk(request.key.as_ref(), fee_state, &mut intent.risks);
-        let fee_significance = fee_state
-            .and_then(|state| {
-                walletconnect_fee_state_projection(
-                    state,
-                    self.walletconnect.walletconnect_gas_fee.refreshing,
-                )
-            })
-            .map(|projection| {
-                classify_walletconnect_fee_significance(
-                    projection.expected_native_usd_micro_value,
-                    walletconnect_moving_usd_micro_value(
-                        parse_display_chain_id(&request.item.chain_id),
-                        intent.action,
-                        &intent.amount,
-                        intent.attached_native.as_ref(),
-                        intent_context.anchor_rates,
-                    ),
-                )
-            });
+        let fee_significance =
+            fee_state
+                .and_then(|state| state.review.projection())
+                .map(|projection| {
+                    classify_walletconnect_fee_significance(
+                        projection.expected_native_usd_micro_value,
+                        walletconnect_moving_usd_micro_value(
+                            parse_display_chain_id(&request.item.chain_id),
+                            intent.action,
+                            &intent.amount,
+                            intent.attached_native.as_ref(),
+                            intent_context.anchor_rates,
+                        ),
+                    )
+                });
         let disclosure_state = self
             .walletconnect
             .request_disclosure_state(request.key.as_str());
@@ -167,7 +163,7 @@ impl WalletRoot {
             ));
         }
         content = content
-            .child(render_walletconnect_intent_card(
+            .child(render_walletconnect_intent_cards(
                 &request.key,
                 &intent,
                 &self.effective_chain_configs,
@@ -186,8 +182,10 @@ impl WalletRoot {
                         root,
                         request,
                         fee_state,
-                        self.walletconnect.walletconnect_gas_fee.refreshing,
                         disclosure_state.network_fee_open,
+                        self.walletconnect
+                            .request_actions
+                            .contains(request.key.as_str()),
                         &self.walletconnect.walletconnect_gas_fee,
                         fee_significance,
                     ))
@@ -200,11 +198,7 @@ impl WalletRoot {
                     WalletConnectRequestDisclosure::TransactionDetails,
                     WALLETCONNECT_TRANSACTION_DETAILS_LABEL,
                     disclosure_state.transaction_details_open,
-                    render_walletconnect_transaction_details(
-                        transaction,
-                        &request.key,
-                        content_width,
-                    ),
+                    render_walletconnect_transaction_details(transaction, &request.key),
                 ))
             })
             .child(render_walletconnect_request_disclosure(
@@ -450,6 +444,8 @@ impl WalletRoot {
             .ok_or("The request chain is not available in the current wallet settings.")?;
         Ok(WalletConnectIntentContext {
             chain,
+            chains: &self.effective_chain_configs,
+            description: None,
             selected_chain_id: self.last_evm_chain,
             token_registry: &self.effective_token_registry,
             anchor_rates: &self.public_broadcaster_anchor_cache,

@@ -123,6 +123,7 @@ pub(super) fn test_walletconnect_request(
             test_walletconnect_session("session-topic").session_uuid,
         ),
         parsed: WalletConnectParsedRequest::EthAccounts,
+        description: PendingTransactionDescription::default(),
         item: WalletConnectPendingRequest {
             id: 7,
             topic: "session-topic".to_owned(),
@@ -136,4 +137,33 @@ pub(super) fn test_walletconnect_request(
         },
         account_source: Some(PublicAccountSource::Imported),
     }
+}
+
+pub(super) fn with_request_window(
+    cx: &mut gpui::TestAppContext,
+    exercise: impl FnOnce(&Entity<WalletRoot>, &mut gpui::VisualTestContext, &tokio::runtime::Runtime),
+) {
+    let path = temp_db_root();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        ui::theme::apply_zenburn_component_theme(cx);
+    });
+    let mut root = None;
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let entity = crate::root::tests::public_accounts::fixture_root(&path, &runtime, window, cx);
+        root = Some(entity.clone());
+        gpui_component::Root::new(entity, window, cx)
+    });
+    let root = root.unwrap();
+    exercise(&root, cx, &runtime);
+    cx.update(|window, _| window.remove_window());
+    drop(host);
+    drop(root);
+    cx.run_until_parked();
+    fs::remove_dir_all(path).unwrap();
 }

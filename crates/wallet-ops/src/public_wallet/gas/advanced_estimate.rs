@@ -59,7 +59,7 @@ pub async fn estimate_public_advanced_transaction_with_fee(
     validate_advanced_transaction_estimate_request(&request)?;
     advanced_estimate_report(
         estimate_public_advanced_transaction_with_own_candidates(
-            request, quote, resolved, http, client, None,
+            request, quote, resolved, http, client,
         )
         .await,
     )
@@ -84,28 +84,11 @@ pub async fn simulate_public_advanced_transaction_with_fee(
     client: &OperationHttpClient,
 ) -> std::result::Result<PublicAdvancedTransactionEstimate, PublicAdvancedTransactionSimulationError>
 {
-    simulate_public_advanced_transaction_with_fee_and_reads(
-        request, quote, resolved, http, client, None,
-    )
-    .await
-}
-
-pub async fn simulate_public_advanced_transaction_with_fee_and_reads(
-    request: PublicAdvancedTransactionEstimateRequest,
-    quote: PublicActionGasFeeQuote,
-    resolved: PublicActionResolvedGasFee,
-    http: &HttpContext,
-    client: &OperationHttpClient,
-    rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,
-) -> std::result::Result<PublicAdvancedTransactionEstimate, PublicAdvancedTransactionSimulationError>
-{
     validate_advanced_transaction_estimate_request(&request).map_err(|error| {
         PublicAdvancedTransactionSimulationError::Unavailable(error.to_string())
     })?;
-    estimate_public_advanced_transaction_with_own_candidates(
-        request, quote, resolved, http, client, rpc_reads,
-    )
-    .await
+    estimate_public_advanced_transaction_with_own_candidates(request, quote, resolved, http, client)
+        .await
 }
 
 fn validate_advanced_transaction_estimate_request(
@@ -120,17 +103,75 @@ fn validate_advanced_transaction_estimate_request(
     Ok(())
 }
 
-/// A standalone estimate owns its candidate source, on the Sensitive route isolated over
-/// `client`.
-async fn estimate_public_advanced_transaction_with_own_candidates(
+/// Resolve the dapp's selected fees against an observed chain model. Custom fees need
+/// only a header when the editor has no quote, never an automatic fee sample.
+pub async fn simulate_dapp_transaction(
     request: PublicAdvancedTransactionEstimateRequest,
-    quote: PublicActionGasFeeQuote,
-    resolved: PublicActionResolvedGasFee,
+    quote: Option<PublicActionGasFeeQuote>,
     http: &HttpContext,
     client: &OperationHttpClient,
     rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,
 ) -> std::result::Result<PublicAdvancedTransactionEstimate, PublicAdvancedTransactionSimulationError>
 {
+    validate_advanced_transaction_estimate_request(&request)
+        .map_err(|error| unavailable_simulation_error(&error.to_string()))?;
+    let candidates = advanced_estimate_candidates(&request, http, client, rpc_reads).await?;
+    let quote = match (
+        quote.filter(|quote| quote.observed_fee_model.is_some()),
+        request.gas_fee,
+    ) {
+        (Some(quote), _) => quote,
+        (
+            None,
+            PublicActionGasFeeSelection::Custom {
+                max_fee_per_gas, ..
+            },
+        ) => {
+            let base_fee = observed_public_base_fee(&candidates, request.chain_id, rpc_reads)
+                .await
+                .map_err(|error| match error.downcast::<crate::RpcBrokerError>() {
+                    Ok(error) => PublicAdvancedTransactionSimulationError::RpcRead(error),
+                    Err(_) => {
+                        unavailable_simulation_error("Could not observe the chain fee model.")
+                    }
+                })?;
+            with_observed_base_fee(
+                SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas),
+                base_fee,
+            )
+        }
+        (None, PublicActionGasFeeSelection::Auto) => {
+            return Err(unavailable_simulation_error(
+                "Automatic fee quote is not ready.",
+            ));
+        }
+    };
+    let resolved = resolve_public_action_gas_fee(
+        request.chain_id,
+        PublicShieldTransactionProfile::Railoxide,
+        PublicAssetId::Native,
+        request.gas_fee,
+        Some(quote),
+    )
+    .map_err(|error| unavailable_simulation_error(&error.to_string()))?;
+    estimate_public_advanced_transaction_with_fee_core(
+        &candidates,
+        request,
+        quote,
+        resolved,
+        rpc_reads,
+    )
+    .await
+}
+
+/// A standalone estimate owns its candidate source, on the Sensitive route isolated over
+/// `client`.
+async fn advanced_estimate_candidates(
+    request: &PublicAdvancedTransactionEstimateRequest,
+    http: &HttpContext,
+    client: &OperationHttpClient,
+    rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,
+) -> std::result::Result<RpcCandidates, PublicAdvancedTransactionSimulationError> {
     let unavailable =
         |_: eyre::Report| unavailable_simulation_error("RPC providers are unavailable.");
     let chain = public_chain_runtime_config(request.chain_id, &request.effective_chain)
@@ -140,17 +181,22 @@ async fn estimate_public_advanced_transaction_with_own_candidates(
         .for_class(RpcTrafficClass::Sensitive)
         .map_err(|error| unavailable(error.into()))?
         .isolated(client.clone());
-    let candidates = public_fee_candidates(http, &route, rpc_reads)
+    public_fee_candidates(http, &route, rpc_reads)
         .await
-        .map_err(unavailable)?;
-    estimate_public_advanced_transaction_with_fee_core(
-        &candidates,
-        request,
-        quote,
-        resolved,
-        rpc_reads,
-    )
-    .await
+        .map_err(unavailable)
+}
+
+async fn estimate_public_advanced_transaction_with_own_candidates(
+    request: PublicAdvancedTransactionEstimateRequest,
+    quote: PublicActionGasFeeQuote,
+    resolved: PublicActionResolvedGasFee,
+    http: &HttpContext,
+    client: &OperationHttpClient,
+) -> std::result::Result<PublicAdvancedTransactionEstimate, PublicAdvancedTransactionSimulationError>
+{
+    let candidates = advanced_estimate_candidates(&request, http, client, None).await?;
+    estimate_public_advanced_transaction_with_fee_core(&candidates, request, quote, resolved, None)
+        .await
 }
 
 /// Tries ready candidates once each, including endpoints admitted while earlier ones fail,

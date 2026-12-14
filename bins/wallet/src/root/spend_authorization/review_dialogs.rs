@@ -81,15 +81,14 @@ impl WalletRoot {
         let focus_content = content.clone();
         let dialog_content = content.clone();
         window.open_wallet_dialog(cx, move |dialog, window, cx| {
-            let dialog_width =
-                (window.viewport_size().width * 0.92).min(SPEND_AUTHORIZATION_DIALOG_WIDTH);
+            let dialog_width = spend_authorization_dialog_width(window);
             let content_width = secondary_dialog_content_width(dialog_width);
             let close_content = dialog_content.clone();
             let identity = Rc::downgrade(&lease);
             let _ = &attention;
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height(window))
                 .title(spend_authorization_title(&dialog_title, title_network))
                 .on_close(move |_event, _window, cx| {
@@ -98,17 +97,14 @@ impl WalletRoot {
                     }
                     close_content.update(cx, SpendAuthorizationDialogContent::cancel);
                 })
-                .child(spend_authorization_dialog_body(
-                    dialog_content.clone(),
-                    content_width,
-                    window,
-                ))
+                .child(dialog_content.clone())
                 // The footer stays in view while the content scrolls.
                 .footer(
                     dialog_content
                         .read(cx)
                         .render_footer(&dialog_content)
-                        .w(content_width),
+                        .w(content_width)
+                        .max_w_full(),
                 )
         });
         cx.defer_in(window, move |_root, window, cx| {

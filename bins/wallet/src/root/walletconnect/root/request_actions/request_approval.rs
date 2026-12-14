@@ -8,6 +8,11 @@ impl WalletRoot {
         request_key: &str,
     ) -> Option<(WalletConnectRequestUi, wallet_ops::OperationHttpClientSlot)> {
         let request = self.walletconnect.pending_requests.get_mut(request_key)?;
+        // The canned requests have no network operation, including for simulation.
+        #[cfg(debug_assertions)]
+        if crate::root::walletconnect::ui_fixture::is_fixture_request(request) {
+            return None;
+        }
         let operation = request
             .operation
             .get_or_insert_with(|| wallet_ops::OperationHttpClientSlot::new(self.http.clone()))
@@ -127,9 +132,9 @@ impl WalletRoot {
         else {
             return;
         };
-        // Debug UI fixture: the canned request has no session to answer, so Approve stops here.
+        // The description fixtures can preview authorization. Both dialogs refuse their keys.
         #[cfg(debug_assertions)]
-        if crate::root::walletconnect::ui_fixture::is_fixture_request(&request) {
+        if crate::root::walletconnect::ui_fixture::stops_before_authorization(&request) {
             self.walletconnect.error = Some(Arc::from(
                 "The debug UI fixture's request can't be approved.",
             ));
@@ -193,7 +198,7 @@ impl WalletRoot {
                         return;
                     }
                 };
-                let mut intent = build_walletconnect_intent(&request, context);
+                let mut intent = build_walletconnect_review_intent(&request, context);
                 append_walletconnect_simulation_risk(
                     request.key.as_ref(),
                     self.walletconnect.walletconnect_fee_state.as_ref(),
@@ -209,6 +214,41 @@ impl WalletRoot {
         }
     }
 
+    pub(in crate::root::walletconnect) fn begin_walletconnect_submission(
+        &mut self,
+        request_key: &str,
+        review_token: u64,
+    ) {
+        if let Some(state) = self
+            .walletconnect
+            .walletconnect_fee_state
+            .as_mut()
+            .filter(|state| state.matches_review(request_key, review_token))
+        {
+            state.simulation = WalletConnectSimulation::Idle;
+        }
+        self.begin_walletconnect_request_action(request_key, review_token);
+    }
+
+    pub(super) fn begin_walletconnect_request_action(
+        &mut self,
+        request_key: &str,
+        review_token: u64,
+    ) {
+        if self
+            .walletconnect
+            .walletconnect_fee_state
+            .as_ref()
+            .is_some_and(|state| state.matches_review(request_key, review_token))
+        {
+            self.walletconnect.walletconnect_fee_quote_task = None;
+            self.walletconnect.walletconnect_gas_fee.refreshing = false;
+        }
+        self.walletconnect
+            .request_actions
+            .insert(request_key.to_owned());
+    }
+
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(in crate::root) fn submit_walletconnect_request_authorized(
         &mut self,
@@ -222,7 +262,7 @@ impl WalletRoot {
         if self.walletconnect.request_actions.contains(request_key) {
             return;
         }
-        let Some((request, operation)) = self.walletconnect_request_with_operation(request_key)
+        let Some((mut request, operation)) = self.walletconnect_request_with_operation(request_key)
         else {
             return;
         };
@@ -264,17 +304,16 @@ impl WalletRoot {
             cx.notify();
             return;
         };
-        let request = match self.revalidate_walletconnect_pending_request(
-            &request,
+        match self.revalidate_walletconnect_pending_request(
+            &mut request,
             vault_store.as_ref(),
             view_session.as_ref(),
             current_unix_seconds(),
         ) {
-            Ok((request, route)) => {
+            Ok(route) => {
                 self.walletconnect
                     .request_routes
                     .insert(request.key.clone(), route);
-                request
             }
             Err(error) => {
                 let response_sender = match self.walletconnect_response_sender(&request, cx) {
@@ -294,7 +333,7 @@ impl WalletRoot {
                 );
                 return;
             }
-        };
+        }
         let response_sender = match self.walletconnect_response_sender(&request, cx) {
             Ok(context) => context,
             Err(error) => {
@@ -371,20 +410,7 @@ impl WalletRoot {
             );
             event_tx
         });
-        if self
-            .walletconnect
-            .walletconnect_fee_state
-            .as_ref()
-            .is_some_and(|state| {
-                state.request_key.as_ref() == request_key && state.review_token == review_token
-            })
-        {
-            self.walletconnect.walletconnect_fee_quote_task = None;
-            self.walletconnect.walletconnect_gas_fee.refreshing = false;
-        }
-        self.walletconnect
-            .request_actions
-            .insert(request_key.to_owned());
+        self.begin_walletconnect_submission(request_key, review_token);
         self.walletconnect.error = None;
         tracing::info!(
             target: "wallet::root::walletconnect",
@@ -398,6 +424,8 @@ impl WalletRoot {
         let native_control = request.request_control.clone();
         let executor_owner = parse_caip2_chain_id(&request.item.chain_id)
             .and_then(|chain_id| self.executor_owner_for_public_chain(chain_id));
+        // Signing can outlive the pending entry after a disconnect.
+        request.description = PendingTransactionDescription::default();
         let join = self.spawn_public_transaction_submission(effective_chain.chain_id, async move {
             Box::pin(approve_walletconnect_request_task(
                 request,

@@ -1,0 +1,30 @@
+[package]
+name = "erc7730"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+alloy.workspace = true
+chrono.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+alloy = { workspace = true, features = ["dyn-abi", "json-abi"] }
+eyre.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "3"
+
+[[example]]
+name = "compile"
+test = true
+
+[[example]]
+name = "conformance"
+test = true
+
+[lints]
+workspace = true

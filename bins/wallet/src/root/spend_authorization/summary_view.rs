@@ -415,6 +415,11 @@ fn render_spend_authorization_compact_row(
     row: &SpendAuthorizationSummaryRow,
     cx: &App,
 ) -> gpui::Div {
+    if let Some(field) = &row.review_field {
+        return field
+            .render(("wallet-spend-auth-copy", row_index), &row.label)
+            .py_1();
+    }
     let value = render_spend_authorization_compact_row_value(row_index, row);
     let label = match &row.label_network {
         Some(label) => spend_authorization_row_label(label, app_muted_text),
@@ -697,7 +702,7 @@ fn spend_authorization_row_label(
 pub(super) fn spend_authorization_title(title: &str, network: Option<u64>) -> gpui::Div {
     let title = app_strong_text(title.to_owned());
     let Some(chain_id) = network else {
-        return title;
+        return title.pr_6().whitespace_normal();
     };
     div()
         .min_w_0()

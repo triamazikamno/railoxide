@@ -3,14 +3,11 @@ use super::*;
 impl WalletRoot {
     pub(in crate::root::walletconnect) fn revalidate_walletconnect_pending_request(
         &self,
-        request: &WalletConnectRequestUi,
+        request: &mut WalletConnectRequestUi,
         store: &DesktopVaultStore,
         view_session: &DesktopViewSession,
         now: u64,
-    ) -> Result<
-        (WalletConnectRequestUi, WalletConnectRequestRoute),
-        WalletConnectSessionRequestFailure,
-    > {
+    ) -> Result<WalletConnectRequestRoute, WalletConnectSessionRequestFailure> {
         if let Some(control) = &request.request_control {
             let failure = || WalletConnectSessionRequestFailure {
                 kind: WalletConnectRequestErrorKind::Unauthorized,
@@ -75,7 +72,7 @@ impl WalletRoot {
             })?;
             self.ensure_walletconnect_chain_enabled(&request.item.chain_id)?;
             control.ensure_current().map_err(|_| failure())?;
-            return Ok((request.clone(), route));
+            return Ok(route);
         }
         walletconnect_validate_pending_request_expiry(request.item.expiry_timestamp, now)?;
         let session_uuid = request
@@ -168,22 +165,12 @@ impl WalletRoot {
             });
         };
         item.expiry_timestamp = request.item.expiry_timestamp;
-        let route = WalletConnectRequestRoute::from_session(&session);
-        Ok((
-            WalletConnectRequestUi {
-                request_control: None,
-                rpc_reads: None,
-                operation: request.operation.clone(),
-                key: request.key.clone(),
-                review_token: request.review_token,
-                binding,
-                session_identity: request.session_identity.clone(),
-                parsed: request.parsed.clone(),
-                item,
-                account_source: Some(account_source),
-            },
-            route,
-        ))
+        // Refresh the session-derived fields on the submission copy. Its reviewed
+        // envelope and pending description still belong to the same request.
+        request.binding = binding;
+        request.item = item;
+        request.account_source = Some(account_source);
+        Ok(WalletConnectRequestRoute::from_session(&session))
     }
 
     pub(in crate::root::walletconnect) fn publish_invalid_walletconnect_pending_request(
@@ -241,23 +228,37 @@ impl WalletRoot {
         cx.notify();
     }
 
+    fn prepare_walletconnect_rejection(
+        &mut self,
+        request_key: &str,
+    ) -> Option<WalletConnectRequestUi> {
+        let wallet = &mut self.walletconnect;
+        if wallet.request_actions.contains(request_key) {
+            return None;
+        }
+        let request = wallet.pending_requests.get(request_key)?;
+        // Reject withdraws consent even if we cannot prepare the response.
+        if let Some(state) = wallet
+            .walletconnect_fee_state
+            .as_mut()
+            .filter(|state| state.matches_review(request_key, request.review_token))
+            && state.simulation_pending()
+        {
+            state.simulation = WalletConnectSimulation::Idle;
+        }
+        Some(request.clone())
+    }
+
     pub(in crate::root::walletconnect) fn reject_walletconnect_request(
         &mut self,
         request_key: &str,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.walletconnect.request_actions.contains(request_key) {
-            return;
-        }
-        let Some(request) = self
-            .walletconnect
-            .pending_requests
-            .get(request_key)
-            .cloned()
-        else {
+        let Some(request) = self.prepare_walletconnect_rejection(request_key) else {
             return;
         };
+        let review_token = request.review_token;
         let response_sender = match self.walletconnect_response_sender(&request, cx) {
             Ok(context) => context,
             Err(error) => {
@@ -272,10 +273,8 @@ impl WalletRoot {
             message: "User rejected WalletConnect request".to_owned(),
         });
         let native = request.request_control.is_some();
+        self.begin_walletconnect_request_action(request_key, review_token);
         let request_key = request_key.to_owned();
-        self.walletconnect
-            .request_actions
-            .insert(request_key.clone());
         tracing::info!(
             target: "wallet::root::walletconnect",
             request_key = %walletconnect_request_key_log_label(&request_key),
@@ -314,6 +313,7 @@ impl WalletRoot {
                             "WalletConnect relay is reconnecting; rejection was not sent. The request remains pending so you can retry.",
                         ));
                         root.walletconnect.error = Some(Arc::from(error));
+                        root.recover_walletconnect_quote_after_reject(&request_key, review_token, cx);
                     }
                     Ok(Err(error)) => {
                         root.walletconnect.remove_pending_request(&request_key);
@@ -335,6 +335,7 @@ impl WalletRoot {
                         root.walletconnect.error = Some(Arc::from(format!(
                             "WalletConnect rejection task failed: {error}"
                         )));
+                        root.recover_walletconnect_quote_after_reject(&request_key, review_token, cx);
                     }
                 }
                 root.sync_platform_attention();

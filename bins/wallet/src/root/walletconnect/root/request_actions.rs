@@ -1,10 +1,8 @@
 use super::super::account_select::public_account_walletconnect_label;
 use super::super::fee::{
-    WalletConnectFeeState, WalletConnectFeeStatus, WalletConnectReviewedFeeProjection,
-    validate_walletconnect_reviewed_fee_pairing, walletconnect_fee_retry_action_enabled,
-    walletconnect_fee_retrying, walletconnect_fee_state_projection,
-    walletconnect_request_can_simulate, walletconnect_request_fee_eligible,
-    walletconnect_request_raw_gas,
+    WalletConnectFeeReview, WalletConnectFeeState, WalletConnectReviewedFeeProjection,
+    WalletConnectSimulation, validate_walletconnect_reviewed_fee_pairing,
+    walletconnect_request_fee_eligible,
 };
 use super::super::helpers::{
     WALLETCONNECT_NETWORK_FEE_LABEL, WALLETCONNECT_RAW_REQUEST_LABEL,
@@ -13,16 +11,17 @@ use super::super::helpers::{
 };
 use super::super::intent::{
     WalletConnectAmount, WalletConnectHeroSummary, WalletConnectIntentAction,
-    WalletConnectIntentContext, WalletConnectIntentView, WalletConnectParty,
-    WalletConnectPartyRole, WalletConnectRisk, build_walletconnect_intent,
+    WalletConnectIntentContext, WalletConnectIntentView, WalletConnectParty, WalletConnectRisk,
+    build_walletconnect_intent, build_walletconnect_review_intent,
     classify_walletconnect_fee_significance, walletconnect_approximate_usd_label,
-    walletconnect_moving_usd_micro_value, walletconnect_party_address_label,
-    walletconnect_party_badge_label, walletconnect_party_role_label,
+    walletconnect_moving_usd_micro_value, walletconnect_party_role_label,
+    walletconnect_risks_grant_unlimited_allowance,
     walletconnect_selected_account_provenance_visible, walletconnect_should_render_token_contract,
     walletconnect_simulation_risk, walletconnect_site_list_risk, walletconnect_site_list_warning,
     walletconnect_token_contract_recognition,
 };
 use super::super::render::walletconnect_disclosure_content;
+use super::super::review;
 use super::*;
 use crate::root::gas_fee::{
     Eip1559GasFeeEditorState, Eip1559GasFeeTarget, format_gwei, render_eip1559_gas_fee_editor,
@@ -43,7 +42,7 @@ mod request_revalidation;
 pub(super) use intent_render::render_walletconnect_intent_risk;
 use intent_render::{
     append_walletconnect_simulation_risk, render_walletconnect_address_row,
-    render_walletconnect_intent_card, render_walletconnect_request_provenance,
+    render_walletconnect_intent_cards, render_walletconnect_request_provenance,
 };
 #[cfg(test)]
 use request_fee_details::walletconnect_dapp_gas_price;
@@ -76,13 +75,6 @@ const fn walletconnect_request_footer_action_state(
             && !hardware_request
             && !hardware_typed_data_hash_fallback,
     }
-}
-
-/// The only risk the footer reads: an unlimited allowance makes Approve a danger action.
-fn walletconnect_risks_grant_unlimited_allowance(risks: &[WalletConnectRisk]) -> bool {
-    risks
-        .iter()
-        .any(|risk| matches!(risk, WalletConnectRisk::UnlimitedAllowance { .. }))
 }
 
 pub(in crate::root::walletconnect) fn gateway_pending_request(
@@ -133,6 +125,7 @@ pub(in crate::root::walletconnect) fn gateway_pending_request(
             id: approval.id.clone(),
         },
         parsed: approval.parsed.clone(),
+        description: PendingTransactionDescription::default(),
         item,
         account_source: approval
             .authorization
@@ -150,26 +143,23 @@ mod tests {
     use alloy::primitives::B256;
     use std::sync::Arc;
 
-    fn fee_state(
-        request_key: &str,
-        status: WalletConnectFeeStatus,
-        error: Option<&str>,
-    ) -> WalletConnectFeeState {
+    fn fee_state(request_key: &str, review: WalletConnectFeeReview) -> WalletConnectFeeState {
+        use super::super::super::fee::WalletConnectGas;
         WalletConnectFeeState {
             request_key: Arc::from(request_key),
             review_token: 0,
             payload_fingerprint: B256::ZERO,
+            gas: WalletConnectGas {
+                operation_raw_gas: None,
+                buffer: 0,
+            },
             request_generation: 0,
-            dialog_generation: 0,
             editor_generation: 0,
             expiry_timestamp: None,
-            status,
-            error: error.map(Arc::from),
+            review,
             retry_attempt: 0,
             generation: 0,
-            simulation_requested: false,
-            simulation_retryable: false,
-            last_successful_display_projection: None,
+            simulation: WalletConnectSimulation::Idle,
         }
     }
 
@@ -240,8 +230,7 @@ mod tests {
     fn request_scoped_fee_risk_enrichment_adds_revert_but_not_unavailable() {
         let revert = fee_state(
             "request-key",
-            WalletConnectFeeStatus::WouldRevert,
-            Some("execution reverted"),
+            WalletConnectFeeReview::WouldRevert(Arc::from("execution reverted")),
         );
         let mut risks = Vec::new();
         append_walletconnect_simulation_risk("request-key", Some(&revert), &mut risks);
@@ -254,18 +243,14 @@ mod tests {
 
         let other_request = fee_state(
             "other-request-key",
-            WalletConnectFeeStatus::WouldRevert,
-            Some("execution reverted"),
+            WalletConnectFeeReview::WouldRevert(Arc::from("execution reverted")),
         );
         risks.clear();
         append_walletconnect_simulation_risk("request-key", Some(&other_request), &mut risks);
         assert_eq!(risks, [] as [WalletConnectRisk; 0]);
 
-        let unavailable = fee_state(
-            "request-key",
-            WalletConnectFeeStatus::UnavailableFailed,
-            Some("provider unavailable"),
-        );
+        let mut unavailable = fee_state("request-key", WalletConnectFeeReview::Unresolved);
+        unavailable.simulation = WalletConnectSimulation::Failed(Arc::from("provider unavailable"));
         risks.clear();
         append_walletconnect_simulation_risk("request-key", Some(&unavailable), &mut risks);
         assert_eq!(risks, [] as [WalletConnectRisk; 0]);

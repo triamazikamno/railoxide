@@ -30,6 +30,7 @@ use ui::controls::{
     FullWidthSelectItems, app_button, app_button_base, app_input, app_muted_text, app_strong_text,
 };
 use ui::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_SIZE};
+use wallet_ops::dapp_request::PendingTransactionDescription;
 use wallet_ops::{
     HardwareTrezorPinMatrixProvider, HttpContext, PublicActionSessionEvent,
     PublicActionSessionEventSender, PublicBalanceSnapshot, TokenAnchorRateCache,
@@ -94,6 +95,7 @@ mod intent;
 mod relay;
 mod render;
 mod requests;
+mod review;
 mod root;
 #[cfg(debug_assertions)]
 mod ui_fixture;
@@ -106,7 +108,12 @@ pub(in crate::root) use account_select::{
     normalized_walletconnect_account_uuid, walletconnect_account_matches_search,
     walletconnect_account_select_items,
 };
+pub(in crate::root) use intent::community::Description as CommunityDescription;
 pub(in crate::root) use render::walletconnect_logo_with_presence;
+use review::ReviewAddress;
+pub(in crate::root) use review::ReviewField;
+#[cfg(debug_assertions)]
+pub(in crate::root) use ui_fixture::is_fixture_key as is_fixture_walletconnect_key;
 #[cfg(debug_assertions)]
 pub(in crate::root) use ui_fixture::site_lists as ui_fixture_site_lists;
 
@@ -667,6 +674,7 @@ impl WalletConnectCompletedRequestUi {
         // their own clients.
         request.operation = None;
         request.rpc_reads = None;
+        request.description = PendingTransactionDescription::default();
         let status = walletconnect_completed_request_status(outcome);
         Self {
             request,

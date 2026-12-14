@@ -13,6 +13,7 @@ use alloy::sol_types::SolCall as _;
 use gpui::Context;
 use railgun_ui::known_tokens_for_chain;
 use serde_json::json;
+use wallet_ops::dapp_request::PendingTransactionDescription;
 use wallet_ops::vault::{
     PublicAccountMetadata, PublicAccountScope, PublicAccountSource, PublicAccountStatus,
     WalletConnectPeerMetadata,
@@ -27,12 +28,17 @@ use super::{
     DappRequestAccount, DappRequestBinding, DappSessionIdentity, WalletConnectProposalUi,
     WalletConnectRequestUi, WalletRoot,
 };
-use crate::root::private_swap::{UiFixtureListedSite, ui_fixture_walletconnect_listed_site};
+use crate::root::private_swap::{
+    WalletConnectFixture as Fixture, ui_fixture_walletconnect_request,
+};
 
 sol! {
     interface FixtureErc20 {
         function approve(address spender, uint256 amount) external;
     }
+    function setLimits(address adapter, uint256 assets, uint256 share);
+    struct Entry { address to; uint256 value; bytes data; }
+    function batchExecute(Entry[] calls);
 }
 
 const KEY: &str = "fixture:walletconnect-request";
@@ -63,7 +69,20 @@ pub(super) const FEE_QUOTE: PublicActionGasFeeQuote = PublicActionGasFeeQuote {
 /// Whether `request` is one of the fixture's canned ones. A relay request's key starts with its
 /// hex topic and a gateway one's with `gateway:`, so none starts with `KEY`.
 pub(super) fn is_fixture_request(request: &WalletConnectRequestUi) -> bool {
-    request.key.starts_with(KEY)
+    is_fixture_key(&request.key)
+}
+
+pub(in crate::root) fn is_fixture_key(key: &str) -> bool {
+    key.starts_with(KEY)
+}
+
+/// Only the contract-call fixtures may preview spend authorization.
+pub(super) fn stops_before_authorization(request: &WalletConnectRequestUi) -> bool {
+    is_fixture_request(request)
+        && !matches!(
+            ui_fixture_walletconnect_request(),
+            Some(Fixture::Complete | Fixture::Undecoded | Fixture::ListedPartial)
+        )
 }
 
 impl WalletRoot {
@@ -71,18 +90,15 @@ impl WalletRoot {
     /// unlocked wallet renders, so the request dialog opens on them.
     pub(in crate::root) fn stage_ui_fixture_walletconnect_request(&mut self) {
         static STAGED: AtomicBool = AtomicBool::new(false);
-        let listed = ui_fixture_walletconnect_listed_site();
-        if listed == Some(UiFixtureListedSite::Proposal) {
-            if !STAGED.swap(true, Ordering::Relaxed) {
-                self.walletconnect.pending_proposal = Some(fixture_proposal());
-            }
-            return;
-        }
-        let Some((method, copies)) = crate::root::private_swap::ui_fixture_walletconnect_request()
-            .filter(|_| !STAGED.swap(true, Ordering::Relaxed))
+        let Some(fixture) =
+            ui_fixture_walletconnect_request().filter(|_| !STAGED.swap(true, Ordering::Relaxed))
         else {
             return;
         };
+        if fixture == Fixture::ListedProposal {
+            self.walletconnect.pending_proposal = Some(fixture_proposal());
+            return;
+        }
         let Some(request) = self
             .public_accounts
             .iter()
@@ -91,7 +107,7 @@ impl WalletRoot {
                     && account.status == PublicAccountStatus::Active
                     && account.is_available_on_chain(1)
             })
-            .and_then(|account| fixture_request(account, method, listed))
+            .and_then(|account| fixture_request(account, fixture))
         else {
             tracing::warn!(
                 "the debug UI fixture couldn't stage its dapp request, which needs an active \
@@ -99,14 +115,15 @@ impl WalletRoot {
             );
             return;
         };
-        if copies == 1 {
+        if fixture != Fixture::Flood {
             self.walletconnect
                 .pending_requests
                 .insert(KEY.to_owned(), request);
             return;
         }
-        for copy in 1..=copies {
+        for copy in 1..=3 {
             let mut request = request.clone();
+            request.description = PendingTransactionDescription::default();
             request.key = format!("{KEY}:{copy}");
             request.session_identity =
                 DappSessionIdentity::walletconnect(FLOOD_SESSION_UUID.to_owned());
@@ -137,7 +154,7 @@ impl WalletRoot {
 /// In a `walletconnect-listed:` mode, held lists in which a stand-in `MetaMask` list names
 /// `LISTED_HOST`. `None` in every other mode.
 pub(in crate::root) fn site_lists() -> Option<Arc<HeldSiteLists>> {
-    ui_fixture_walletconnect_listed_site()?;
+    ui_fixture_walletconnect_request().filter(|fixture| fixture.listed())?;
     Some(Arc::new(HeldSiteLists::new([(
         SiteListProvider {
             id: "metamask-eth-phishing-detect".to_owned(),
@@ -151,33 +168,75 @@ pub(in crate::root) fn site_lists() -> Option<Arc<HeldSiteLists>> {
     )])))
 }
 
-/// For `eth_sendTransaction`, an unlimited approval of Ethereum's WETH to `PERMIT2` from
-/// `account`, or in `walletconnect-listed:send` a send of 0.01 ETH to `RECIPIENT`; for
-/// `eth_signTypedData_v4`, a Permit2 `PermitSingle` of WETH to `ROUTER`. A
-/// `walletconnect-listed:` request comes from `LISTED_HOST`.
-fn fixture_request(
-    account: &PublicAccountMetadata,
-    method: &str,
-    listed: Option<UiFixtureListedSite>,
-) -> Option<WalletConnectRequestUi> {
-    let weth = known_tokens_for_chain(1)
-        .find(|token| token.symbol == "WETH")?
-        .token;
-    let params = if method == "eth_signTypedData_v4" {
-        json!([account.address, permit_single(weth)])
-    } else if listed == Some(UiFixtureListedSite::Send) {
-        let value = U256::from(10_000_000_000_000_000_u64);
-        json!([{ "from": account.address, "to": RECIPIENT, "value": value }])
-    } else {
-        let data = Bytes::from(
+fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json::Value {
+    let value = U256::from(10_000_000_000_000_000_u64);
+    let approval = || {
+        Bytes::from(
             FixtureErc20::approveCall {
                 spender: PERMIT2,
                 amount: U256::MAX,
             }
             .abi_encode(),
-        );
-        json!([{ "from": account.address, "to": weth, "data": data }])
+        )
     };
+    let opaque = Bytes::from_static(&[0xde, 0xad, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78]);
+    match fixture {
+        Fixture::TypedData => json!([from, permit_single(weth)]),
+        Fixture::ListedSend => json!([{ "from": from, "to": RECIPIENT, "value": value }]),
+        Fixture::Complete => {
+            let vault = address!("073db5f29d670e66bde5c520c12d4f4faeaac39d");
+            let data = Bytes::from(
+                setLimitsCall {
+                    adapter: RECIPIENT,
+                    assets: U256::from(1_250_500_000_u64),
+                    share: U256::from(125_000_000_000_000_000_u64),
+                }
+                .abi_encode(),
+            );
+            json!([{ "from": from, "to": vault, "data": data }])
+        }
+        Fixture::ListedPartial => {
+            let safe = address!("2cc8475177918e8C4d840150b68815A4b6f0f5f3");
+            let data = Bytes::from(
+                batchExecuteCall {
+                    calls: vec![
+                        Entry {
+                            to: weth,
+                            value: U256::ZERO,
+                            data: approval(),
+                        },
+                        Entry {
+                            to: RECIPIENT,
+                            value,
+                            data: opaque,
+                        },
+                    ],
+                }
+                .abi_encode(),
+            );
+            json!([{ "from": from, "to": safe, "value": value, "data": data }])
+        }
+        Fixture::Undecoded => json!([{ "from": from, "to": RECIPIENT, "data": opaque }]),
+        Fixture::Approval | Fixture::ListedApproval | Fixture::Flood => {
+            json!([{ "from": from, "to": weth, "data": approval() }])
+        }
+        Fixture::ListedProposal => unreachable!("proposals have no request"),
+    }
+}
+
+pub(super) fn fixture_request(
+    account: &PublicAccountMetadata,
+    fixture: Fixture,
+) -> Option<WalletConnectRequestUi> {
+    let weth = known_tokens_for_chain(1)
+        .find(|token| token.symbol == "WETH")?
+        .token;
+    let method = if fixture == Fixture::TypedData {
+        "eth_signTypedData_v4"
+    } else {
+        "eth_sendTransaction"
+    };
+    let params = fixture_params(fixture, account.address, weth);
     let parsed = parse_walletconnect_session_request(1, method, &params).ok()?;
     let item = parsed.desktop_approval(
         1,
@@ -201,7 +260,7 @@ fn fixture_request(
                 owning_private_wallet_uuid,
             }),
             peer_name: "Uniswap".to_owned(),
-            peer_url: if listed.is_some() {
+            peer_url: if fixture.listed() {
                 format!("https://{LISTED_HOST}")
             } else {
                 "https://app.uniswap.org".to_owned()
@@ -212,6 +271,7 @@ fn fixture_request(
             id: KEY.to_owned(),
         },
         parsed,
+        description: PendingTransactionDescription::default(),
         item,
         account_source: Some(account.source),
         request_control: None,

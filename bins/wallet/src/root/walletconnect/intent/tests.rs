@@ -1,31 +1,15 @@
+mod community;
+
 use super::*;
 use crate::root::dapp_request::{DappRequestBinding, DappSessionIdentity};
 use crate::root::spend_authorization::spend_authorization_can_use_cached_password;
 use serde_json::json;
 use std::collections::BTreeMap;
+use wallet_ops::dapp_request::PendingTransactionDescription;
 use wallet_ops::settings::EffectiveTokenInfo;
 use wallet_ops::vault::{
     PublicAccountScope, PublicAccountSource, PublicAccountStatus, WalletConnectPeerMetadata,
 };
-
-#[test]
-fn simulation_revert_becomes_distinct_risk_but_unavailable_does_not() {
-    let risk = walletconnect_simulation_risk(
-        &WalletConnectFeeStatus::WouldRevert,
-        Some("execution reverted"),
-    );
-    assert!(matches!(
-        risk,
-        Some(WalletConnectRisk::WouldRevert { ref reason }) if reason == "execution reverted"
-    ));
-    assert!(
-        walletconnect_simulation_risk(
-            &WalletConnectFeeStatus::UnavailableFailed,
-            Some("provider unavailable"),
-        )
-        .is_none()
-    );
-}
 
 #[test]
 fn approval_uses_spender_only_and_keeps_token_contract_out_of_primary_parties() {
@@ -337,7 +321,20 @@ fn walletconnect_authorization_summary_includes_reviewed_maximum_cost() {
         request.key.as_str(),
         request.review_token,
     );
-    reviewed.maximum_gas_cost = Some(U256::from(123_456_u64));
+    let (projection, _) = super::super::fee::walletconnect_fee_projection(
+        1,
+        21_000,
+        10_000,
+        None,
+        wallet_ops::PublicActionGasFeeSelection::Custom {
+            max_fee_per_gas: 20,
+            max_priority_fee_per_gas: 2,
+        },
+        None,
+        18,
+    )
+    .unwrap();
+    reviewed.review = WalletConnectFeeReview::Estimated(Box::new(projection));
     let rows = super::super::requests::walletconnect_request_authorization_summary_with_fee(
         &request,
         &intent,
@@ -422,8 +419,12 @@ fn context<'a>(
     accounts: &'a [PublicAccountMetadata],
     address_book: &'a [PublicAddressBookEntry],
 ) -> WalletConnectIntentContext<'a> {
+    static NO_CHAINS: std::sync::LazyLock<EffectiveChainRegistry> =
+        std::sync::LazyLock::new(|| std::iter::empty().collect());
     WalletConnectIntentContext {
         chain,
+        chains: &NO_CHAINS,
+        description: None,
         selected_chain_id: chain.chain_id,
         token_registry: registry,
         anchor_rates: rates,
@@ -477,6 +478,7 @@ fn request_with(
         },
         session_identity: DappSessionIdentity::walletconnect("session-uuid".to_owned()),
         parsed,
+        description: PendingTransactionDescription::default(),
         item: WalletConnectPendingRequest {
             id: 7,
             topic: "session-topic".to_owned(),
@@ -611,14 +613,8 @@ fn token_hit_miss_and_cached_usd_are_explicit() {
 }
 
 #[test]
-fn native_and_wrapped_trust_use_the_configured_target() {
-    let wrapped = Address::from([0x33; 20]);
-    let chain = chain(Some(&wrapped.to_string()));
-    assert!(is_trusted_wrapped_native(&chain, Some(wrapped)));
-    assert!(!is_trusted_wrapped_native(
-        &chain,
-        Some(Address::from([0x44; 20]))
-    ));
+fn native_amount_uses_the_chain_currency_without_a_cached_price() {
+    let chain = chain(None);
     let registry = EffectiveTokenRegistry {
         tokens: BTreeMap::new(),
     };
@@ -791,7 +787,10 @@ fn undecoded_attached_native_value_uses_chain_hero_model() {
 
     assert!(matches!(
         intent.hero.summary,
-        WalletConnectHeroSummary::UndecodedCall { .. }
+        WalletConnectHeroSummary::ContractCall {
+            description: None,
+            ..
+        }
     ));
     assert_eq!(intent.authorization, "Contract call");
     assert!(intent.attached_native.is_some());

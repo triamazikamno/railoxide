@@ -1,5 +1,6 @@
 use super::fixtures::*;
 use super::*;
+use gpui_kit::test::TestWindowExt as _;
 
 #[test]
 fn request_dialog_nav_reports_position_and_edges() {
@@ -191,4 +192,503 @@ fn raw_request_text_escapes_bidi_controls_and_round_trips() {
 
     assert!(!text.contains(['\u{202e}', '\u{61c}']));
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+}
+
+fn relay_deposit(
+    root: &WalletRoot,
+    account: &PublicAccountMetadata,
+    target: alloy::primitives::Address,
+) -> WalletConnectRequestUi {
+    let store = root.vault_store.as_ref().unwrap();
+    let view = root.view_session.as_ref().unwrap();
+    let mut session = test_walletconnect_session("review");
+    session
+        .selected_public_account_uuid
+        .clone_from(&account.public_account_uuid);
+    session
+        .approved_namespaces
+        .get_mut("eip155")
+        .unwrap()
+        .accounts = vec![format!("eip155:1:{}", account.address)];
+    store.store_walletconnect_session(view, &session).unwrap();
+    let params = json!({
+        "chainId": "eip155:1",
+        "request": {"method": "eth_sendTransaction", "params": [{
+            "from": account.address, "to": target, "data": "0xd0e30db0", "value": "0x1"
+        }]}
+    });
+    let message = WalletConnectRelayMessage {
+        topic: session.session_topic.clone(),
+        message: String::new(),
+    };
+    let Ok(SessionMessageOutcome::Pending(request)) = process_walletconnect_session_request_message(
+        store,
+        view,
+        &session,
+        &message,
+        &BTreeSet::from([1]),
+        7,
+        &params,
+        current_unix_seconds(),
+    ) else {
+        panic!("expected pending relay request");
+    };
+    *request
+}
+
+fn queue_deposits(
+    root: &mut WalletRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, WalletRoot>,
+) -> (wallet_ops::gateway::GatewayHandle, PublicAccountMetadata) {
+    use wallet_ops::dapp_request::DappRequestControl;
+    use wallet_ops::gateway::{GatewayApprovalAccount, GatewayApprovalRequest};
+    use wallet_ops::vault::GatewayPermission;
+
+    let handle = root.gateway.take_shutdown_handle().unwrap();
+    let account = root
+        .vault_store
+        .as_ref()
+        .unwrap()
+        .import_public_account(
+            "public list test password",
+            root.view_session.as_ref().unwrap(),
+            TEST_IMPORTED_PRIVATE_KEY,
+            None,
+            true,
+        )
+        .unwrap();
+    let mut chain = root.effective_chain_configs.get(1).unwrap().clone();
+    let weth = chain.wrapped_native_token.take().unwrap();
+    root.effective_chain_configs = std::iter::once(chain).collect();
+    let relay = relay_deposit(root, &account, weth);
+    let origin = wallet_ops::RpcOrigin::dapp("paired-browser", "https://example.com").unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_mins(5);
+    let approval = Arc::new(GatewayApprovalRequest {
+        id: "deposit".into(),
+        deadline,
+        origin: origin.clone(),
+        authorization: Some(GatewayApprovalAccount {
+            permission: GatewayPermission {
+                permission_id: "grant".into(),
+                origin,
+                public_account_uuid: account.public_account_uuid.clone(),
+                public_account_scope: account.scope.clone(),
+                owning_private_wallet_uuid: None,
+                chain_id: 1,
+            },
+            account: account.clone(),
+        }),
+        chain_id: 1,
+        parsed: relay.parsed.clone(),
+        control: DappRequestControl::new(deadline, || Ok(())),
+    });
+    root.walletconnect
+        .pending_requests
+        .insert(relay.key.clone(), relay);
+    root.reconcile_gateway_approvals(&handle, &[approval], cx);
+    assert_eq!(root.gateway_request_summaries().len(), 1);
+    assert!(
+        root.walletconnect
+            .pending_requests
+            .values()
+            .all(|r| r.description.cached_for_test().is_none())
+    );
+    root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+    (handle, account)
+}
+
+fn replace_completed_deposit(
+    root: &mut WalletRoot,
+    account: &PublicAccountMetadata,
+    revalidated: &WalletConnectRequestUi,
+) {
+    let relay = root
+        .walletconnect
+        .remove_pending_request("review:7")
+        .unwrap();
+    assert!(std::ptr::eq(
+        relay.description.cached_for_test().unwrap(),
+        revalidated.description.cached_for_test().unwrap()
+    ));
+    let outcome = WalletConnectRequestApprovalOutcome::expired(true, None, None);
+    let completed = WalletConnectCompletedRequestUi::from_outcome(relay, &outcome);
+    assert!(completed.request.description.cached_for_test().is_none());
+
+    // A new envelope may reuse an old key once replay suppression has aged out.
+    let replacement = relay_deposit(root, account, account.address);
+    assert!(replacement.description.cached_for_test().is_none());
+    root.walletconnect
+        .pending_requests
+        .insert(replacement.key.clone(), replacement);
+}
+
+fn draw_review(cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn check_software_authorization(root: &Entity<WalletRoot>, cx: &mut gpui::VisualTestContext) {
+    draw_review(cx);
+    cx.update(|window, _| {
+        window
+            .within("community-review:7")
+            .find("community-disclaimer");
+    });
+    assert!(
+        cx.debug_bounds("walletconnect-request-risk-review:7-0")
+            .is_none()
+    );
+    let reviewed = root.update_in(cx, |root, window, cx| {
+        let description = root.walletconnect.pending_requests["review:7"]
+            .description
+            .clone();
+        assert!(matches!(description.cached_for_test(), Some(Some(_))));
+        root.approve_walletconnect_request("review:7", window, cx);
+        description
+    });
+    draw_review(cx);
+    cx.update(|window, _| {
+        window
+            .within("authorization-community")
+            .find("community-disclaimer");
+    });
+    assert!(
+        cx.debug_bounds("wallet-spend-auth-lifetime-select")
+            .is_some()
+    );
+    root.update_in(cx, |root, window, cx| {
+        window.close_dialog(cx);
+        let current = &root.walletconnect.pending_requests["review:7"].description;
+        assert!(std::ptr::eq(
+            reviewed.cached_for_test().unwrap(),
+            current.cached_for_test().unwrap()
+        ));
+    });
+}
+
+#[gpui::test]
+fn transaction_descriptions_follow_pending_reviews_across_transports(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_request_window(cx, |root, cx, runtime| {
+        let (handle, account) = root.update_in(cx, queue_deposits);
+        check_software_authorization(root, cx);
+        let revalidated = root.update_in(cx, |root, window, cx| {
+            let pending = &root.walletconnect.pending_requests;
+            assert!(
+                pending["gateway:deposit"]
+                    .description
+                    .cached_for_test()
+                    .is_none()
+            );
+            let relay = &pending["review:7"];
+            let mut checked = relay.clone();
+            let Ok(_) = root.revalidate_walletconnect_pending_request(
+                &mut checked,
+                root.vault_store.as_ref().unwrap(),
+                root.view_session.as_ref().unwrap(),
+                current_unix_seconds(),
+            ) else {
+                panic!("could not revalidate the same relay request");
+            };
+            root.navigate_walletconnect_request_dialog("gateway:deposit", window, cx);
+            checked
+        });
+        draw_review(cx);
+        root.update_in(cx, |root, window, cx| {
+            let gateway = &root.walletconnect.pending_requests["gateway:deposit"];
+            let hit = gateway.description.cached_for_test().unwrap();
+            assert!(hit.is_some());
+            assert!(!std::ptr::eq(
+                hit,
+                revalidated.description.cached_for_test().unwrap()
+            ));
+            root.navigate_walletconnect_request_dialog("review:7", window, cx);
+        });
+        draw_review(cx);
+        root.update_in(cx, |root, window, cx| {
+            replace_completed_deposit(root, &account, &revalidated);
+            root.navigate_walletconnect_request_dialog("review:7", window, cx);
+        });
+        draw_review(cx);
+        cx.update(|window, _| assert!(window.try_find("community-disclaimer").is_none()));
+        assert!(
+            cx.debug_bounds("walletconnect-request-risk-review:7-0")
+                .is_some()
+        );
+        root.update_in(cx, |root, window, cx| {
+            assert!(matches!(
+                root.walletconnect.pending_requests["review:7"]
+                    .description
+                    .cached_for_test(),
+                Some(None)
+            ));
+            root.clear_walletconnect_request_dialog_state(window, cx);
+        });
+        runtime.block_on(handle.shutdown()).unwrap();
+    });
+}
+
+#[cfg(debug_assertions)]
+fn stage_partial_request(root: &mut WalletRoot, key: &str) {
+    use crate::root::private_swap::WalletConnectFixture;
+
+    let mut request = ui_fixture::fixture_request(
+        &root.public_accounts[1],
+        WalletConnectFixture::ListedPartial,
+    )
+    .unwrap();
+    request.key = key.into();
+    root.walletconnect
+        .pending_requests
+        .insert(key.into(), request);
+}
+
+#[cfg(debug_assertions)]
+fn inspect_calldata_with_enter(cx: &mut gpui::VisualTestContext, section: &'static str) {
+    cx.update(|window, cx| {
+        for _ in 0..32 {
+            window.press("tab", cx);
+            if window.within(section).find("toggle-calldata").focused() == Some(true) {
+                break;
+            }
+        }
+        let mut section = window.within(section);
+        assert_eq!(section.find("toggle-calldata").focused(), Some(true));
+        section.press("enter", cx);
+        // Expanding the last call can put its bytes below the review viewport.
+        section.scroll(
+            "toggle-calldata",
+            gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-200.))),
+            cx,
+        );
+        section.click("copy-calldata", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "0xdeadbeef12345678"
+        );
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn hardware_executor_authorization_keeps_partial_batch_and_inferred_risks(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_request_window(cx, |root, cx, _| {
+        cx.simulate_resize(gpui::size(px(900.), px(1700.)));
+        root.update_in(cx, |root, window, cx| {
+            root.wallet_options = vec![crate::root::WalletOption {
+                wallet_id: root.selected_wallet_id.clone().unwrap(),
+                source: WalletSource::LedgerDerived,
+            }];
+            root.wallet_metadata[0].hardware_descriptor =
+                Some(HardwareDerivationDescriptor::ledger_eip1024_v1(
+                    parse_bip32_path("m/44'/60'/0'/0/0").unwrap(),
+                    0,
+                    "ledger:evm:0x1111111111111111111111111111111111111111".into(),
+                    HardwareWalletSyncIntent::CreateNew,
+                ));
+            let account = &mut root.public_accounts[1];
+            account.source = PublicAccountSource::ExecutorDerived(
+                serde_json::from_value(json!({
+                    "chain_id": 1,
+                    "index": 1,
+                    "operation": wallet_ops::vault::ExecutorOperationId::random().unwrap(),
+                }))
+                .unwrap(),
+            );
+            stage_partial_request(root, "review:7");
+            root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+        });
+        draw_review(cx);
+        root.update_in(cx, |root, window, cx| {
+            root.approve_walletconnect_request("review:7", window, cx);
+        });
+        draw_review(cx);
+        let submit_label = cx.update(|window, cx| {
+            let mut section = window.within("authorization-community");
+            section.find("community-disclaimer");
+            let mut approval = section.within(("inferred-call", 0_usize));
+            approval.click("Spender", cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+            );
+            window
+                .find("wallet-hardware-spend-auth-submit")
+                .label()
+                .unwrap()
+                .to_owned()
+        });
+        inspect_calldata_with_enter(cx, "authorization-community");
+        cx.update(|window, _| {
+            // Starting authorization would disable the button or put it in retry mode.
+            let submit = window.find("wallet-hardware-spend-auth-submit");
+            assert_ne!(submit.disabled(), Some(true));
+            assert_eq!(submit.label(), Some(submit_label.as_str()));
+        });
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn enter_inspects_calldata_in_review_and_password_dialog(cx: &mut gpui::TestAppContext) {
+    with_request_window(cx, |root, cx, _| {
+        cx.simulate_resize(gpui::size(px(900.), px(1700.)));
+        root.update_in(cx, |root, window, cx| {
+            stage_partial_request(root, "review:7");
+            root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+        });
+        draw_review(cx);
+        inspect_calldata_with_enter(cx, "community-review:7");
+        root.update_in(cx, |root, window, cx| {
+            root.approve_walletconnect_request("review:7", window, cx);
+        });
+        draw_review(cx);
+        cx.simulate_resize(gpui::size(px(900.), px(750.)));
+        draw_review(cx);
+        cx.update(|window, cx| window.click("wallet-spend-auth-submit", cx));
+        draw_review(cx);
+        let error = cx.debug_bounds("wallet-spend-auth-error").unwrap();
+        cx.update(|window, _| {
+            let submit = window.find("wallet-spend-auth-submit").bounds();
+            assert!(error.bottom() <= submit.top() && submit.bottom() < px(750.));
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(1700.)));
+        draw_review(cx);
+        inspect_calldata_with_enter(cx, "authorization-community");
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn resizing_a_request_keeps_approval_and_opaque_values_inside_the_dialog(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_request_window(cx, |root, cx, _| {
+        cx.simulate_resize(gpui::size(px(900.), px(780.)));
+        root.update_in(cx, |root, window, cx| {
+            stage_partial_request(root, "review:7");
+            root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+        });
+        draw_review(cx);
+        cx.simulate_resize(gpui::size(px(450.), px(780.)));
+        draw_review(cx);
+        cx.update(|window, _| {
+            let right = window.find("community-disclaimer").bounds().right();
+            assert!(right < px(450.));
+            for (call, id) in [
+                (0_usize, "Spender"),
+                (0, "amount"),
+                (1, "Target"),
+                (1, "selector"),
+            ] {
+                let button = window.within(("inferred-call", call)).find(id).bounds();
+                assert!(button.right() <= right);
+            }
+        });
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn short_spend_review_can_scroll_from_warnings_to_validation(cx: &mut gpui::TestAppContext) {
+    with_request_window(cx, |root, cx, _| {
+        cx.simulate_resize(gpui::size(px(900.), px(750.)));
+        root.update_in(cx, |root, window, cx| {
+            root.spend_authorization_lifetime =
+                crate::root::SpendAuthorizationLifetime::FiveMinutes;
+            stage_partial_request(root, "review:7");
+            root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+        });
+        draw_review(cx);
+        root.update_in(cx, |root, window, cx| {
+            root.approve_walletconnect_request("review:7", window, cx);
+        });
+        draw_review(cx);
+        cx.update(|window, cx| window.click("wallet-spend-auth-submit", cx));
+        draw_review(cx);
+        for (width, height) in [(900., 280.), (320., 515.), (320., 510.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            draw_review(cx);
+            let scroll = |cx: &mut gpui::VisualTestContext, delta| {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: gpui::point(px(width / 2.), px(height / 2.)),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
+                    ..Default::default()
+                });
+                draw_review(cx);
+            };
+            let disclaimer = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, _| {
+                    window
+                        .within("authorization-community")
+                        .find("community-disclaimer")
+                        .bounds()
+                })
+            };
+            let start = disclaimer(cx);
+            scroll(cx, -4000.);
+            let error = cx.debug_bounds("wallet-spend-auth-error").unwrap();
+            let cancel = cx.update(|window, _| window.find("wallet-spend-auth-cancel").bounds());
+            assert!(error.top() > px(0.) && error.bottom() <= cancel.top());
+            assert!(disclaimer(cx).bottom() < px(0.));
+            scroll(cx, 4000.);
+            assert_eq!(disclaimer(cx), start);
+        }
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn keyboard_navigation_starts_each_batch_at_its_warnings(cx: &mut gpui::TestAppContext) {
+    with_request_window(cx, |root, cx, _| {
+        cx.simulate_resize(gpui::size(px(900.), px(750.)));
+        root.update_in(cx, |root, window, cx| {
+            for key in ["review:7", "review:8", "review:9"] {
+                stage_partial_request(root, key);
+            }
+            root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+        });
+        draw_review(cx);
+        cx.update(|window, cx| {
+            window.press("tab", cx);
+            assert_eq!(
+                window.find("walletconnect-request-next").focused(),
+                Some(true)
+            );
+            let first = window.find("community-disclaimer").bounds().origin.y;
+            window.scroll(
+                "community-disclaimer",
+                gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-460.))),
+                cx,
+            );
+            assert!(window.find("community-disclaimer").bounds().origin.y < first);
+            window.press("right", cx);
+            let second = window
+                .within("community-review:8")
+                .find("community-disclaimer");
+            assert_eq!(second.bounds().origin.y, first);
+            window.press("right", cx);
+            let third = window
+                .within("community-review:9")
+                .find("community-disclaimer");
+            assert_eq!(third.bounds().origin.y, first);
+            window.press("left", cx);
+            window.press("left", cx);
+            let back = window
+                .within("community-review:7")
+                .find("community-disclaimer");
+            assert_eq!(back.bounds().origin.y, first);
+        });
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+    });
 }

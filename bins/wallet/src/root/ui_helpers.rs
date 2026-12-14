@@ -14,7 +14,22 @@ use ui::controls::{app_button_base, app_muted_text, app_strong_text, app_text};
 use ui::icons;
 use ui::theme::{self, APP_FONT_FAMILY, APP_TEXT_SIZE};
 
-use crate::assets::WalletIconSource;
+use crate::assets::{RailgunActionIcon, WalletIconSource};
+
+/// The corner mark of a call shown decoded.
+pub(super) fn decoded_tag() -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .child(
+            Icon::new(RailgunActionIcon::Sparkles)
+                .with_size(px(13.0))
+                .text_color(rgb(theme::PRIMARY)),
+        )
+        .child(app_muted_text("DECODED").text_size(px(10.0)))
+}
 
 pub(super) fn input_enter_scope(
     enabled: bool,
@@ -145,6 +160,13 @@ impl ConfirmationDialogProps {
             confirm_variant: ButtonVariant::Primary,
         }
     }
+}
+
+/// For dialogs with explicit action buttons. Decline the dialog-wide Confirm
+/// and let GPUI deliver Enter to the focused control, including disclosures.
+pub(super) fn confirm_focused_control(_: &gpui::ClickEvent, _: &mut Window, cx: &mut App) -> bool {
+    cx.propagate();
+    false
 }
 
 pub(super) fn dialog_footer(ok_text: impl Into<SharedString>, show_cancel: bool) -> DialogFooter {

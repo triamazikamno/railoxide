@@ -14,6 +14,7 @@ use gpui_component::{
     input::{InputEvent, InputState},
     select::{SearchableVec, SelectEvent},
     spinner::Spinner,
+    v_flex,
 };
 use ui::controls::{app_button, app_muted_shimmer_text, app_muted_text, app_notice};
 #[cfg(feature = "hardware")]
@@ -60,7 +61,6 @@ pub(super) struct SpendAuthorizationDialogContent {
     cancelled: bool,
     pub(super) review_authorization:
         Option<(SpendAuthorizationScope, DesktopPrivateSpendAuthorization)>,
-    review_focus: gpui::FocusHandle,
     pub(super) device_auth: Option<DeviceAuthPrompt>,
     pub(super) device_auth_pending: bool,
     lease: Weak<Cell<bool>>,
@@ -96,15 +96,39 @@ pub(super) struct HardwareSpendAuthorizationDialogContent {
     error: Option<Arc<str>>,
 }
 
+#[cfg(debug_assertions)]
+fn fixture_refusal(intent: &SpendAuthorizationIntent) -> Option<Arc<str>> {
+    let SpendAuthorizationIntent::WalletConnectRequest { request_key, .. } = intent else {
+        return None;
+    };
+    crate::root::walletconnect::is_fixture_walletconnect_key(request_key)
+        .then(|| "The debug UI fixture's request can't be approved.".into())
+}
+
 impl HardwareSpendAuthorizationDialogContent {
-    #[allow(clippy::missing_const_for_fn)]
     pub(super) fn new(
         root: Entity<WalletRoot>,
         completion: HardwareSpendAuthorizationCompletion,
         gas_review: Option<HardwareGasPaymentReview>,
-        summary: SpendAuthorizationSummary,
+        mut summary: SpendAuthorizationSummary,
         device_label: &'static str,
     ) -> Self {
+        if completion.is_walletconnect_request() {
+            summary.detail = format!(
+                "Review the request here. Your {device_label} approves only key derivation. \
+                 RailOxide uses the temporary key to sign the request on this computer."
+            )
+            .into();
+            summary.confirm_label = format!("Approve derivation on {device_label}").into();
+            summary.warnings.push(
+                "Anyone who captures the derived seed can spend your private funds and control every executor account derived from it.".into()
+            );
+        } else {
+            summary.confirm_label = format!("Approve on {device_label}").into();
+            summary.warnings.push(format!(
+                "Your {device_label} shows only a Railgun derivation request, not these details. Check them here before you approve."
+            ).into());
+        }
         Self {
             root,
             completion,
@@ -158,7 +182,7 @@ impl HardwareSpendAuthorizationDialogContent {
         let dialog = dialog.clone();
         let pending = self.pending;
         let submit_label = if pending || self.error.is_none() {
-            format!("Approve on {}", self.device_label)
+            self.summary.confirm_label.to_string()
         } else {
             "Try again".to_owned()
         };
@@ -186,15 +210,30 @@ impl HardwareSpendAuthorizationDialogContent {
             )
     }
 
-    #[allow(clippy::needless_pass_by_ref_mut)]
-    pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn begin_authorization(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if self.pending {
-            return;
+            return false;
+        }
+        #[cfg(debug_assertions)]
+        if let HardwareSpendAuthorizationCompletion::Continue(intent) = &self.completion
+            && let Some(message) = fixture_refusal(intent)
+        {
+            self.error = Some(message);
+            cx.notify();
+            return false;
         }
         self.pending = true;
         self.cancelled = false;
         self.error = None;
         cx.notify();
+        true
+    }
+
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub(super) fn start(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.begin_authorization(cx) {
+            return;
+        }
 
         #[cfg(not(feature = "hardware"))]
         {
@@ -408,7 +447,6 @@ impl SpendAuthorizationDialogContent {
             pending: false,
             cancelled: false,
             review_authorization: None,
-            review_focus: cx.focus_handle(),
             device_auth: None,
             device_auth_pending: false,
             lease,
@@ -420,14 +458,14 @@ impl SpendAuthorizationDialogContent {
     }
 
     pub(super) fn focus_password(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.review_authorization.is_some() {
-            self.review_focus.focus(window, cx);
-            return;
+        // Leave prepared terms focused on the dialog. A repeat from the previous
+        // password submission must never arm the new approval button.
+        if self.review_authorization.is_none() && !super::compact_spend_review(window) {
+            self.password_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
         }
-        self.password_input
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
     }
 
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -526,6 +564,27 @@ impl SpendAuthorizationDialogContent {
         cx.notify();
     }
 
+    fn password_store(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Arc<wallet_ops::vault::DesktopVaultStore>> {
+        if !self.is_open() {
+            return None;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(message) = fixture_refusal(&self.intent) {
+            self.error = Some(message);
+            cx.notify();
+            return None;
+        }
+        let store = self.root.read(cx).vault_store.clone();
+        if store.is_none() {
+            self.error = Some("Wallet vault storage is unavailable".into());
+            cx.notify();
+        }
+        store
+    }
+
     fn submit_password(
         &mut self,
         password: Zeroizing<String>,
@@ -533,15 +592,10 @@ impl SpendAuthorizationDialogContent {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.is_open() {
-            return;
-        }
-        let root = self.root.read(cx);
-        let Some(store) = root.vault_store.clone() else {
-            self.error = Some("Wallet vault storage is unavailable".into());
-            cx.notify();
+        let Some(store) = self.password_store(cx) else {
             return;
         };
+        let root = self.root.read(cx);
         let approved_scope = root.current_spend_authorization_scope();
         let approved_generation = root.active_wallet_generation;
         // Check the password before dismissing the review or starting an operation.
@@ -659,7 +713,6 @@ impl SpendAuthorizationDialogContent {
                     "wallet-spend-auth-submit",
                     self.summary.confirm_label.to_string(),
                 )
-                .track_focus(&self.review_focus)
                 .primary()
                 .flex_none()
                 .loading(self.pending)
@@ -672,7 +725,7 @@ impl SpendAuthorizationDialogContent {
 }
 
 impl gpui::Render for SpendAuthorizationDialogContent {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let dialog = cx.entity();
         let payload_dialog = dialog.clone();
         let row_group_dialog = dialog.clone();
@@ -684,27 +737,20 @@ impl gpui::Render for SpendAuthorizationDialogContent {
         });
         let row_group = self.render_row_group(row_group_dialog, cx);
         let details = self.render_details(dialog, cx);
-        render_spend_authorization_dialog_body(&self.summary, row_group, details, cx)
-            .children(
-                self.summary
-                    .warnings
-                    .iter()
-                    .enumerate()
-                    .map(|(index, warning)| {
-                        Alert::warning(
-                            SharedString::from(format!("wallet-spend-auth-warning-{index}")),
-                            warning.to_string(),
-                        )
-                        .small()
-                    }),
+        let review = render_spend_authorization_dialog_body(&self.summary, row_group, details, cx)
+            .children(payload);
+        let width =
+            super::secondary_dialog_content_width(super::spend_authorization_dialog_width(window));
+        if self.review_authorization.is_some() {
+            return super::spend_authorization_dialog_body(review, width, window);
+        }
+        let form = self
+            .render_password_entry(
+                v_flex().w_full().max_w(width).flex_none().gap_2(),
+                &device_auth_dialog,
             )
-            .children(payload)
-            .when(self.review_authorization.is_none(), |this| {
-                self.render_password_entry(this, &device_auth_dialog)
-            })
             .when(
-                self.review_authorization.is_none()
-                    && self.lifetime.requires_reusable_authorization_warning(),
+                self.lifetime.requires_reusable_authorization_warning(),
                 |this| {
                     this.child(
                         Alert::warning(
@@ -722,7 +768,14 @@ impl gpui::Render for SpendAuthorizationDialogContent {
                         .text_color(rgb(theme::DANGER))
                         .debug_selector(|| "wallet-spend-auth-error".into()),
                 )
-            })
+            });
+        if super::compact_spend_review(window) {
+            // The dialog already scrolls its body within the space left by the
+            // title and footer, even when both wrap. Avoid a second viewport.
+            review.flex_none().max_w(width).child(form)
+        } else {
+            super::spend_authorization_dialog_body(review, width, window).child(form)
+        }
     }
 }
 
@@ -802,8 +855,7 @@ impl SpendAuthorizationDialogContent {
     }
 }
 
-/// The start of a spend authorization dialog's content: the steps, the detail, the summary,
-/// the context and the notice.
+/// Both authorization routes show the wallet's warnings before any community interpretation.
 fn render_spend_authorization_dialog_body(
     summary: &SpendAuthorizationSummary,
     row_group: Option<AnyElement>,
@@ -828,6 +880,17 @@ fn render_spend_authorization_dialog_body(
         .when_some(summary.notice.as_ref(), |this, (tone, text)| {
             this.child(app_notice(*tone, text.to_string(), cx))
         })
+        .children(summary.warnings.iter().enumerate().map(|(index, warning)| {
+            Alert::warning(
+                SharedString::from(format!("wallet-spend-auth-warning-{index}")),
+                warning.to_string(),
+            )
+            .small()
+        }))
+        .when_some(
+            summary.community_description.as_deref(),
+            |this, description| this.child(description.render_section("authorization-community")),
+        )
 }
 
 impl gpui::Render for HardwareSpendAuthorizationDialogContent {
@@ -858,20 +921,7 @@ impl gpui::Render for HardwareSpendAuthorizationDialogContent {
         let trezor_pin_matrix_prompt: Option<AnyElement> = None;
 
         render_spend_authorization_dialog_body(&self.summary, row_group, details, cx)
-            .children(self.summary.warnings.iter().enumerate().map(|(index, warning)| {
-                Alert::warning(
-                    SharedString::from(format!("wallet-hardware-spend-auth-warning-{index}")),
-                    warning.to_string(),
-                )
-                .small()
-            }))
             .children(payload)
-            .child(Alert::warning(
-                "wallet-hardware-spend-custody-warning",
-                format!(
-                    "Your {device} shows only a Railgun derivation request, not these details. Check them here before you approve."
-                ),
-            ).small())
             .when(show_trezor_app_passphrase, |this| {
                 #[cfg(feature = "hardware")]
                 {

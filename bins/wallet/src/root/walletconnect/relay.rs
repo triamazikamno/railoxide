@@ -7,7 +7,6 @@ use super::{
         walletconnect_session_expired, walletconnect_session_relay_processable,
         walletconnect_session_request_expiry_timestamp, walletconnect_topic_log_label,
     },
-    requests::walletconnect_request_key,
     *,
 };
 use wallet_ops::dapp_request::MAX_APPROVAL_PARAMS_LEN;
@@ -1181,18 +1180,7 @@ pub(super) fn process_walletconnect_session_request_message(
             "walletconnect request requires approval"
         );
         return Ok(SessionMessageOutcome::Pending(Box::new(
-            WalletConnectRequestUi {
-                request_control: None,
-                rpc_reads: None,
-                operation: None,
-                key: walletconnect_request_key(&message.topic, request_id),
-                review_token: walletconnect_request_id_seed(),
-                binding: DappRequestBinding::from_walletconnect_session(session),
-                session_identity: DappSessionIdentity::walletconnect(session.session_uuid.clone()),
-                parsed,
-                item,
-                account_source: Some(account_source),
-            },
+            WalletConnectRequestUi::from_relay(session, parsed, item, account_source),
         )));
     }
     let mut post_response_requests = Vec::new();

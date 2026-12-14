@@ -49,18 +49,15 @@ pub(super) fn render_walletconnect_request_disclosure(
 pub(super) fn render_walletconnect_transaction_details(
     details: &crate::root::walletconnect::intent::WalletConnectTransactionDetails<'_>,
     request_key: &str,
-    content_width: Pixels,
 ) -> gpui::Div {
     let transaction = details.transaction;
     let mut content = div().w_full().min_w(px(0.0)).flex().flex_col().gap_1();
     if let Some(target) = transaction.to {
         content = content.child(render_walletconnect_address_row(
             "Target",
-            None,
             target,
-            Some("Contract target"),
+            "Contract target",
             request_key,
-            content_width,
         ));
     } else {
         content = content.child(walletconnect_kv_row(
@@ -134,16 +131,17 @@ pub(super) fn render_walletconnect_network_fee(
     root: &Entity<WalletRoot>,
     request: &WalletConnectRequestUi,
     fee_state: Option<&crate::root::walletconnect::fee::WalletConnectFeeState>,
-    refreshing: bool,
     open: bool,
+    submitting: bool,
     fee_editor: &Eip1559GasFeeEditorState,
     significance: Option<crate::root::walletconnect::intent::WalletConnectFeeSignificance>,
 ) -> gpui::Div {
     let request_key = request.key.clone();
-    let status = fee_state.map(|state| state.status);
-    let error = fee_state
-        .and_then(|state| state.error.as_ref())
-        .map(ToString::to_string);
+    let retry = fee_state.and_then(|state| state.retry(fee_editor));
+    let simulation_error = fee_state.and_then(|state| match &state.simulation {
+        WalletConnectSimulation::Failed(error) => Some(error),
+        _ => None,
+    });
     let mut row = div().w_full().min_w(px(0.0)).flex().flex_col().gap_1();
     let mut value = div()
         .min_w(px(0.0))
@@ -155,47 +153,29 @@ pub(super) fn render_walletconnect_network_fee(
         .text_align(gpui::TextAlign::Right)
         .text_size(APP_TEXT_SIZE)
         .line_height(relative(1.0));
-    let simulation_disclosure = status == Some(WalletConnectFeeStatus::AwaitingSimulation);
-    let simulation_in_flight = fee_state.is_some_and(|state| state.simulation_requested);
-    if let Some(projection) =
-        fee_state.and_then(|state| walletconnect_fee_state_projection(state, refreshing))
-    {
-        value = value.child(walletconnect_fee_cost_value(
-            native_currency,
-            projection.expected_gas_cost,
-            projection.expected_native_usd_micro_value,
-            significance,
-            false,
-        ));
-    } else {
-        match status {
-            Some(WalletConnectFeeStatus::WouldRevert) => {
-                value = value.child(
-                    div()
-                        .text_size(APP_TEXT_SIZE)
-                        .line_height(relative(1.0))
-                        .text_color(rgb(theme::DANGER))
-                        .child("Would revert"),
-                );
-            }
-            Some(WalletConnectFeeStatus::AwaitingSimulation) => {}
-            Some(WalletConnectFeeStatus::UnavailableFailed) => {
-                value = value.child(app_muted_text("Unavailable"));
-            }
-            Some(WalletConnectFeeStatus::Fetching) | None => {
-                value = value.child(app_muted_shimmer_text("Fetching fee data..."));
-            }
-            Some(
-                WalletConnectFeeStatus::EstimatedFromOperation(_)
-                | WalletConnectFeeStatus::Simulated(_),
-            ) => unreachable!("typed fee projections are handled above"),
+    let simulation_in_flight = fee_state.is_some_and(WalletConnectFeeState::simulation_pending);
+    value = match fee_state.map(|state| &state.review) {
+        Some(WalletConnectFeeReview::Estimated(projection)) => {
+            value.child(walletconnect_fee_cost_value(
+                native_currency,
+                projection.expected_gas_cost,
+                projection.expected_native_usd_micro_value,
+                significance,
+                false,
+            ))
         }
-    }
-    let can_simulate = walletconnect_request_can_simulate(request)
-        && !matches!(
-            status,
-            Some(WalletConnectFeeStatus::Simulated(_) | WalletConnectFeeStatus::WouldRevert)
-        );
+        Some(WalletConnectFeeReview::WouldRevert(_)) => {
+            value.child(app_muted_text("Would revert").text_color(rgb(theme::DANGER)))
+        }
+        _ if retry.is_some() => value.child(app_muted_text("Unavailable")),
+        None => value.child(app_muted_shimmer_text("Fetching fee data...")),
+        Some(WalletConnectFeeReview::Unresolved)
+            if fee_editor.refreshing && !simulation_in_flight =>
+        {
+            value.child(app_muted_shimmer_text("Fetching fee data..."))
+        }
+        Some(WalletConnectFeeReview::Unresolved) => value.child(app_muted_text("Unknown")),
+    };
     let toggle_root = root.clone();
     let toggle_key = request_key.clone();
     let toggle = app_button_base(SharedString::from(format!(
@@ -228,9 +208,7 @@ pub(super) fn render_walletconnect_network_fee(
         .justify_end()
         .gap_2()
         .child(value);
-    let simulation_action_visible = can_simulate
-        && (simulation_disclosure || fee_state.is_none_or(|state| !state.simulation_retryable));
-    if simulation_action_visible {
+    if fee_state.is_some_and(WalletConnectFeeState::offers_simulation) {
         let simulate_root = root.clone();
         let key = request_key.clone();
         right_group = right_group.child(
@@ -243,7 +221,7 @@ pub(super) fn render_walletconnect_network_fee(
             .loading(simulation_in_flight)
             .child(gpui_component::Icon::new(IconName::Info).with_size(px(14.0)))
             .tooltip("Simulation sends transaction details to the configured RPC.")
-            .disabled(simulation_in_flight)
+            .disabled(submitting || simulation_in_flight)
             .on_click(move |_event, _window, cx| {
                 cx.stop_propagation();
                 simulate_root.update(cx, |root, cx| {
@@ -252,19 +230,9 @@ pub(super) fn render_walletconnect_network_fee(
             }),
         );
     }
-    if matches!(status, Some(WalletConnectFeeStatus::UnavailableFailed)) {
+    if retry.is_some() {
         let retry_root = root.clone();
         let key = Arc::<str>::from(request_key.as_str());
-        let retrying = fee_state.is_some_and(|state| {
-            walletconnect_fee_retrying(state.retry_attempt, refreshing, state.simulation_requested)
-        });
-        let retry_blocked = !fee_state.is_some_and(|state| {
-            walletconnect_fee_retry_action_enabled(
-                state.status,
-                refreshing,
-                state.simulation_requested,
-            )
-        });
         right_group = right_group.child(
             app_button(
                 SharedString::from(format!("walletconnect-retry-fee-{request_key}")),
@@ -272,8 +240,7 @@ pub(super) fn render_walletconnect_network_fee(
             )
             .outline()
             .small()
-            .loading(retrying)
-            .disabled(retry_blocked)
+            .disabled(submitting)
             .on_click(move |_event, _window, cx| {
                 cx.stop_propagation();
                 let key = Arc::clone(&key);
@@ -283,10 +250,6 @@ pub(super) fn render_walletconnect_network_fee(
             }),
         );
     }
-    let simulation_failed = fee_state.is_some_and(|state| {
-        matches!(state.status, WalletConnectFeeStatus::UnavailableFailed)
-            && state.simulation_retryable
-    });
     row = row.child(
         Collapsible::new()
             .open(open)
@@ -307,16 +270,17 @@ pub(super) fn render_walletconnect_network_fee(
                 root.clone(),
                 request,
                 fee_state,
-                refreshing,
                 fee_editor,
                 significance,
             )),
     );
-    if simulation_failed && let Some(error) = error.filter(|error| !error.is_empty()) {
+    if let Some(error) = simulation_error
+        .filter(|error| !error.is_empty() && fee_editor.quote_error.as_ref() != Some(error))
+    {
         row = row.child(
             Alert::error(
                 SharedString::from(format!("walletconnect-simulation-error-{request_key}")),
-                error,
+                error.to_string(),
             )
             .small(),
         );
@@ -340,15 +304,12 @@ fn render_walletconnect_fee_details(
     root: Entity<WalletRoot>,
     request: &WalletConnectRequestUi,
     fee_state: Option<&crate::root::walletconnect::fee::WalletConnectFeeState>,
-    refreshing: bool,
     fee_editor: &Eip1559GasFeeEditorState,
     significance: Option<crate::root::walletconnect::intent::WalletConnectFeeSignificance>,
 ) -> gpui::Div {
-    let raw_gas_limit = walletconnect_request_raw_gas(request);
+    let raw_gas_limit = fee_state.and_then(|state| state.gas.operation_raw_gas);
     let mut details = div().w_full().min_w(px(0.0)).flex().flex_col().gap_1();
-    if let Some(projection) =
-        fee_state.and_then(|state| walletconnect_fee_state_projection(state, refreshing))
-    {
+    if let Some(projection) = fee_state.and_then(|state| state.review.projection()) {
         details = details
             .child(walletconnect_kv_element_row(
                 "Gas usage",

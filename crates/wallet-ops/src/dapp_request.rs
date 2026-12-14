@@ -1,7 +1,7 @@
 //! Ephemeral authority for a desktop-owned dapp request.
-use crate::RpcBrokerError;
+use crate::{RpcBrokerError, WalletConnectParsedRequest};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
 use tokio::{sync::watch, time::Instant};
@@ -11,6 +11,33 @@ use tokio::{sync::watch, time::Instant};
 pub const MAX_APPROVALS: usize = 16;
 /// Largest request params, as compact JSON bytes, a dapp transport holds for approval.
 pub const MAX_APPROVAL_PARAMS_LEN: usize = 1024 * 1024;
+
+/// One immutable envelope per pending desktop request. Clones used for
+/// authorization and revalidation share both successful decodes and misses.
+#[derive(Clone, Default)]
+pub struct PendingTransactionDescription(Arc<OnceLock<Option<erc7730::Description>>>);
+
+impl PendingTransactionDescription {
+    #[must_use]
+    pub fn for_review(
+        &self,
+        request: &WalletConnectParsedRequest,
+        chain_id: u64,
+    ) -> Option<&erc7730::Description> {
+        let WalletConnectParsedRequest::EthSendTransaction { transaction } = request else {
+            return None;
+        };
+        self.0
+            .get_or_init(|| transaction.community_description(chain_id))
+            .as_ref()
+    }
+
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn cached_for_test(&self) -> Option<&Option<erc7730::Description>> {
+        self.0.get()
+    }
+}
 
 #[derive(Clone)]
 pub struct DappRequestControl(Arc<Control>);

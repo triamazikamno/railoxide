@@ -243,14 +243,6 @@ async fn admitted_dapp_reads_preserve_fee_and_simulation_policy_and_cover_prefli
         max_fee_per_gas: 100,
         max_priority_fee_per_gas: 2,
     };
-    let resolved = resolve_public_action_gas_fee(
-        1,
-        PublicShieldTransactionProfile::Railoxide,
-        PublicAssetId::Native,
-        gas_fee,
-        Some(quote),
-    )
-    .unwrap();
     let request = || PublicAdvancedTransactionEstimateRequest {
         chain_id: 1,
         effective_chain: chain.clone(),
@@ -263,26 +255,14 @@ async fn admitted_dapp_reads_preserve_fee_and_simulation_policy_and_cover_prefli
         gas_fee,
         access_list: Some(AccessList::default()),
     };
-    let native = simulate_public_advanced_transaction_with_fee(
-        request(),
-        quote,
-        resolved,
-        &http,
-        &http.operation_http_client().await.unwrap(),
-    )
-    .await
-    .unwrap();
+    let client = http.operation_http_client().await.unwrap();
+    let native = simulate_dapp_transaction(request(), None, &http, &client, None)
+        .await
+        .unwrap();
     let before = server.calls().len();
-    let admitted = simulate_public_advanced_transaction_with_fee_and_reads(
-        request(),
-        quote,
-        resolved,
-        &http,
-        &http.operation_http_client().await.unwrap(),
-        Some(&reads),
-    )
-    .await
-    .unwrap();
+    let admitted = simulate_dapp_transaction(request(), Some(quote), &http, &client, Some(&reads))
+        .await
+        .unwrap();
     assert_eq!(admitted, native);
     let calls = server.calls();
     assert_eq!(calls.len() - before, 1);
@@ -391,6 +371,55 @@ async fn admitted_dapp_reads_preserve_fee_and_simulation_policy_and_cover_prefli
 }
 
 #[tokio::test]
+async fn custom_dapp_simulation_uses_gas_price_only_after_observing_a_legacy_header() {
+    let server = MockRpcServer::spawn(false, 42_000).await;
+    let chain = effective_chain_for_rpc(&server.url, 8_000);
+    let from = Address::repeat_byte(1);
+    let to = Address::repeat_byte(2);
+    let request = PublicAdvancedTransactionEstimateRequest {
+        chain_id: 1,
+        effective_chain: chain,
+        from,
+        intent: PublicTransactionIntent::Raw {
+            to: Some(to),
+            value: U256::ONE,
+            data: PublicWrappedNative::depositCall {}.abi_encode().into(),
+        },
+        gas_fee: PublicActionGasFeeSelection::Custom {
+            max_fee_per_gas: 100,
+            max_priority_fee_per_gas: 2,
+        },
+        access_list: None,
+    };
+    let reads = DappRpcReadClient::new(move |_, read| {
+        if read.method() == "eth_getBlockByNumber" {
+            let block: alloy::rpc::types::Block = alloy::rpc::types::Block::default();
+            return Box::pin(async move { Ok(json!(block)) });
+        }
+        let tx = TransactionRequest::default()
+            .with_chain_id(1)
+            .with_from(from)
+            .with_to(to)
+            .with_value(U256::ONE)
+            .with_input(PublicWrappedNative::depositCall {}.abi_encode())
+            .with_gas_price(100);
+        assert_eq!(
+            read,
+            RpcRead::from_method_params("eth_estimateGas", json!([tx, "pending"]), 1).unwrap()
+        );
+        Box::pin(async { Ok(json!("0x186a0")) })
+    });
+    let http = HttpContext::direct_for_tests();
+    let client = http.operation_http_client().await.unwrap();
+    let estimate = simulate_dapp_transaction(request, None, &http, &client, Some(&reads))
+        .await
+        .unwrap();
+    assert_eq!(estimate.max_priority_fee_per_gas, 0);
+    assert_eq!(estimate.max_gas_cost, U256::from(108_000 * 100));
+    assert!(server.calls().is_empty());
+}
+
+#[tokio::test]
 async fn admitted_dapp_read_rejections_stop_retries_without_provider_fallback() {
     use crate::RpcBrokerError;
 
@@ -422,14 +451,6 @@ async fn admitted_dapp_read_rejections_stop_retries_without_provider_fallback() 
         suggested_max_fee_per_gas: 100,
         suggested_max_priority_fee_per_gas: 2,
     };
-    let resolved = resolve_public_action_gas_fee(
-        1,
-        PublicShieldTransactionProfile::Railoxide,
-        PublicAssetId::Native,
-        gas_fee,
-        Some(quote),
-    )
-    .unwrap();
     for rejection in [
         RpcBrokerError::OriginRejected,
         RpcBrokerError::AdmissionRejected,
@@ -449,7 +470,7 @@ async fn admitted_dapp_read_rejections_stop_retries_without_provider_fallback() 
             .unwrap_err();
         assert_eq!(error.downcast_ref::<RpcBrokerError>(), Some(&rejection));
         count.store(0, Ordering::SeqCst);
-        let error = simulate_public_advanced_transaction_with_fee_and_reads(
+        let error = simulate_dapp_transaction(
             PublicAdvancedTransactionEstimateRequest {
                 chain_id: 1,
                 effective_chain: chain.clone(),
@@ -462,8 +483,7 @@ async fn admitted_dapp_read_rejections_stop_retries_without_provider_fallback() 
                 gas_fee,
                 access_list: None,
             },
-            quote,
-            resolved,
+            Some(quote),
             &http,
             &http.operation_http_client().await.unwrap(),
             Some(&reads),

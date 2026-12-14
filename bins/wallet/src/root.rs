@@ -174,7 +174,7 @@ use tokens::{
 use ui_helpers::{
     ConfirmationDialogProps, app_panel, app_refresh_button, app_status_tag, app_step_row,
     app_stepper_container, centered_message, confirmation_dialog, copyable_mono_field, count_label,
-    dialog_content_max_height, dialog_max_height, labeled_field, rgb_with_alpha,
+    decoded_tag, dialog_content_max_height, dialog_max_height, labeled_field, rgb_with_alpha,
     secondary_dialog_content_width, token_label_row,
 };
 use utxo::{

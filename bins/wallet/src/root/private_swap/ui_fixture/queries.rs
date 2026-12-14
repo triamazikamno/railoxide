@@ -17,10 +17,7 @@ pub(in crate::root::private_swap) fn active() -> bool {
             Mode::UpdateCheck(_)
                 | Mode::Logs
                 | Mode::FirstStartOldNotice
-                | Mode::WalletConnectRequest
-                | Mode::WalletConnectTypedData
-                | Mode::WalletConnectFlood
-                | Mode::WalletConnectListed(_)
+                | Mode::WalletConnect(_)
                 | Mode::Pool(_)
         )
     })

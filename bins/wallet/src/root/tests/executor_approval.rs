@@ -131,3 +131,67 @@ fn executor_self_funded_approval_bounds_gas_and_protocol_fees() {
         }
     ));
 }
+
+#[gpui::test]
+fn prepared_review_requires_deliberate_confirmation_after_a_fee_increase(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::root::spend_authorization::{
+        SpendAuthorizationIntent, SpendAuthorizationSummaryRow,
+    };
+    use gpui_component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use wallet_ops::DesktopPrivateSpendAuthorization;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    let fee = SpendAuthorizationSummaryRow::new("Maximum fee", "126").with_amount_change(
+        Some(U256::from(125)),
+        U256::from(126),
+        true,
+        |amount| amount.to_string(),
+    );
+    root.update_in(cx, |root, window, cx| {
+        // The missing form lets an explicit submit close the review without signing.
+        let key = UnshieldAssetKey::new(1, Address::repeat_byte(1));
+        root.open_prepared_spend_review(
+            SpendAuthorizationIntent::PrivateUnshield(key, None, None, None, None),
+            SpendAuthorizationSummary::new("Updated unshield", "", vec![fee]),
+            DesktopPrivateSpendAuthorization::VaultPassword(zeroize::Zeroizing::default()),
+            window,
+            cx,
+        );
+    });
+    cx.update(gpui_kit::test::TestWindowExt::render_frame);
+    // X11 also delivers repeated presses without the held flag.
+    for is_held in [true, false] {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    }
+    cx.update(|window, cx| {
+        for _ in 0..6 {
+            window.press("tab", cx);
+            if window.find("wallet-spend-auth-submit").focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(
+            window.find("wallet-spend-auth-submit").focused(),
+            Some(true)
+        );
+        window.press("enter", cx);
+        assert!(!window.has_active_dialog(cx));
+        window.remove_window();
+    });
+}

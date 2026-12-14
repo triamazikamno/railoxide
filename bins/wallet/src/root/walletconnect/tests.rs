@@ -28,6 +28,8 @@ mod proposal;
 
 mod approval;
 
+mod fee_simulation;
+
 mod request_progress;
 
 mod request_expiry;

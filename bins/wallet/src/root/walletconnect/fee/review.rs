@@ -2,6 +2,19 @@
 use super::*;
 
 impl WalletRoot {
+    fn walletconnect_fee_state_for_review(
+        &self,
+        request: &WalletConnectRequestUi,
+        fingerprint: B256,
+    ) -> Result<&WalletConnectFeeState, String> {
+        let gas = WalletConnectGas::for_request(request, &self.effective_chain_configs);
+        self.walletconnect
+            .walletconnect_fee_state
+            .as_ref()
+            .filter(|state| state.matches_request(request, fingerprint) && state.gas == gas)
+            .ok_or_else(|| "WalletConnect fee review is no longer current.".to_owned())
+    }
+
     pub(in crate::root::walletconnect) fn capture_walletconnect_reviewed_fee(
         &self,
         request: &WalletConnectRequestUi,
@@ -12,78 +25,14 @@ impl WalletRoot {
         }
         let payload_fingerprint = walletconnect_request_payload_fingerprint(request)?;
         let selection = self.walletconnect.walletconnect_gas_fee.selection(cx)?;
-        let state = self
-            .walletconnect
-            .walletconnect_fee_state
-            .as_ref()
-            .filter(|state| state.request_key.as_ref() == request.key);
-        let state_projection = state.and_then(WalletConnectFeeState::authoritative_projection);
-        let chain_id = parse_chain_id(&request.item.chain_id)?;
-        let raw_gas_limit = walletconnect_request_raw_gas(request);
-        let gas_limit_buffer = self
-            .effective_chain_configs
-            .get(chain_id)
-            .map_or(0, |chain| chain.gas.gas_limit_buffer);
-        let projection = state_projection.or_else(|| {
-            let raw_gas_limit = raw_gas_limit?;
-            let quote = self.walletconnect.walletconnect_gas_fee.quote;
-            walletconnect_fee_projection(
-                chain_id,
-                raw_gas_limit,
-                gas_limit_buffer,
-                quote,
-                selection,
-                self.public_broadcaster_anchor_cache
-                    .cached_native_usd_rate(chain_id),
-                self.effective_chain_configs
-                    .get(chain_id)?
-                    .native_currency
-                    .decimals,
-            )
-            .ok()
-            .map(|(projection, _)| projection)
-        });
-        let basis = projection.map_or(WalletConnectReviewedFeeBasis::Unresolved, |projection| {
-            match projection.source {
-                PublicActionFeeSource::OperationTable => {
-                    WalletConnectReviewedFeeBasis::OperationTable
-                }
-                PublicActionFeeSource::NetworkSimulation => {
-                    WalletConnectReviewedFeeBasis::NetworkSimulation
-                }
-            }
-        });
-        let (selected_max_fee_per_gas, selected_max_priority_fee_per_gas) = projection.map_or_else(
-            || match selection {
-                PublicActionGasFeeSelection::Custom {
-                    max_fee_per_gas,
-                    max_priority_fee_per_gas,
-                } => (Some(max_fee_per_gas), Some(max_priority_fee_per_gas)),
-                PublicActionGasFeeSelection::Auto => (None, None),
-            },
-            |projection| {
-                (
-                    Some(projection.max_fee_per_gas),
-                    Some(projection.max_priority_fee_per_gas),
-                )
-            },
-        );
+        let state = self.walletconnect_fee_state_for_review(request, payload_fingerprint)?;
         Ok(WalletConnectReviewedFeeProjection {
             request_key: Arc::from(request.key.as_str()),
             review_token: request.review_token,
             payload_fingerprint,
-            editor_generation: self.walletconnect.walletconnect_gas_fee.refresh_id,
+            editor_generation: state.editor_generation,
             selection,
-            selected_max_fee_per_gas,
-            selected_max_priority_fee_per_gas,
-            raw_gas_limit: projection
-                .map(|projection| projection.raw_gas_limit)
-                .or(raw_gas_limit),
-            gas_limit: projection.map(|projection| projection.gas_limit),
-            source: projection.map(|projection| projection.source),
-            expected_gas_cost: projection.map(|projection| projection.expected_gas_cost),
-            maximum_gas_cost: projection.map(|projection| projection.maximum_gas_cost),
-            basis,
+            review: state.review.authorization_terms(),
         })
     }
 
@@ -124,65 +73,15 @@ impl WalletRoot {
                 "WalletConnect fee selection changed after review; review it again.".to_owned(),
             );
         }
-        let Some(state) = self
-            .walletconnect
-            .walletconnect_fee_state
-            .as_ref()
-            .filter(|state| state.request_key.as_ref() == request.key)
-        else {
-            return Err("WalletConnect fee review is no longer available.".to_owned());
-        };
-        if state.review_token != request.review_token || state.payload_fingerprint != fingerprint {
-            return Err("WalletConnect fee review is no longer current.".to_owned());
-        }
+        let state = self.walletconnect_fee_state_for_review(request, fingerprint)?;
         if state.editor_generation != self.walletconnect.walletconnect_gas_fee.refresh_id {
             return Err("WalletConnect fee review is no longer current.".to_owned());
         }
-        if state.simulation_requested || matches!(state.status, WalletConnectFeeStatus::WouldRevert)
-        {
+        if state.review.authorization_terms() != reviewed.review {
             return Err(
-                "WalletConnect simulation changed after review; review it again.".to_owned(),
+                "WalletConnect fee estimate or simulation changed after review. Review it again."
+                    .to_owned(),
             );
-        }
-        let current_projection = state.authoritative_projection();
-        match reviewed.basis {
-            WalletConnectReviewedFeeBasis::Unresolved => {
-                if current_projection.is_some()
-                    && matches!(
-                        state.status,
-                        WalletConnectFeeStatus::Simulated(_) | WalletConnectFeeStatus::WouldRevert
-                    )
-                {
-                    return Err(
-                        "WalletConnect simulation changed after review; review it again."
-                            .to_owned(),
-                    );
-                }
-            }
-            WalletConnectReviewedFeeBasis::OperationTable => {
-                if !matches!(
-                    state.status,
-                    WalletConnectFeeStatus::EstimatedFromOperation(_)
-                ) || !current_projection
-                    .is_some_and(|projection| projection_matches_review(projection, reviewed))
-                {
-                    return Err(
-                        "WalletConnect fee estimate changed after review; review it again."
-                            .to_owned(),
-                    );
-                }
-            }
-            WalletConnectReviewedFeeBasis::NetworkSimulation => {
-                if !matches!(state.status, WalletConnectFeeStatus::Simulated(_))
-                    || !current_projection
-                        .is_some_and(|projection| projection_matches_review(projection, reviewed))
-                {
-                    return Err(
-                        "WalletConnect simulation changed after review; review it again."
-                            .to_owned(),
-                    );
-                }
-            }
         }
         Ok(())
     }
@@ -225,29 +124,23 @@ impl WalletRoot {
             self.discard_walletconnect_fee_state(window, cx);
             return;
         }
-        // Debug UI fixture: the canned request's chain isn't activated, and its fee is a fixed
-        // estimate in place of a quote.
-        #[cfg(debug_assertions)]
-        if crate::root::walletconnect::ui_fixture::is_fixture_request(&request) {
-            self.attach_ui_fixture_walletconnect_fee_state(&request, window, cx);
-            return;
-        }
         let Ok(payload_fingerprint) = walletconnect_request_payload_fingerprint(&request) else {
             self.discard_walletconnect_fee_state(window, cx);
             return;
         };
-        if let Ok(chain_id) = parse_chain_id(&request.item.chain_id) {
+        let chain_id = parse_chain_id(&request.item.chain_id).ok();
+        // The debug fixture uses a canned quote and never activates its chain.
+        #[cfg(debug_assertions)]
+        let chain_id = chain_id
+            .filter(|_| !crate::root::walletconnect::ui_fixture::is_fixture_request(&request));
+        if let Some(chain_id) = chain_id {
             self.activate_chain_background(chain_id);
         }
         if self
             .walletconnect
             .walletconnect_fee_state
             .as_ref()
-            .is_some_and(|state| {
-                state.request_key.as_ref() == request_key
-                    && state.review_token == request.review_token
-                    && state.payload_fingerprint == payload_fingerprint
-            })
+            .is_some_and(|state| state.matches_request(&request, payload_fingerprint))
         {
             return;
         }
@@ -263,51 +156,11 @@ impl WalletRoot {
         self.walletconnect.walletconnect_fee_state = Some(WalletConnectFeeState::new(
             &request,
             payload_fingerprint,
+            WalletConnectGas::for_request(&request, &self.effective_chain_configs),
             request_generation,
-            self.walletconnect.request_dialog_refresh_generation,
             editor_generation,
         ));
         self.refresh_walletconnect_gas_fee_quote(request_key_arc, cx);
-    }
-
-    /// Debug UI fixture: attach the canned request's fee state as `attach_walletconnect_fee_state`
-    /// does, without activating its chain, and show its fixed estimate in place of a quote.
-    #[cfg(debug_assertions)]
-    fn attach_ui_fixture_walletconnect_fee_state(
-        &mut self,
-        request: &WalletConnectRequestUi,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        // The canned transaction is well formed, so this always has a fingerprint.
-        let Ok(payload_fingerprint) = walletconnect_request_payload_fingerprint(request) else {
-            return;
-        };
-        if self
-            .walletconnect
-            .walletconnect_fee_state
-            .as_ref()
-            .is_some_and(|state| {
-                state.request_key.as_ref() == request.key
-                    && state.review_token == request.review_token
-                    && state.payload_fingerprint == payload_fingerprint
-            })
-        {
-            return;
-        }
-        self.walletconnect_fee_lifecycle_reset(window, cx);
-        self.walletconnect.walletconnect_fee_request_generation = self
-            .walletconnect
-            .walletconnect_fee_request_generation
-            .wrapping_add(1);
-        self.walletconnect.walletconnect_fee_state = Some(WalletConnectFeeState::new(
-            request,
-            payload_fingerprint,
-            self.walletconnect.walletconnect_fee_request_generation,
-            self.walletconnect.request_dialog_refresh_generation,
-            self.walletconnect.walletconnect_gas_fee.refresh_id,
-        ));
-        self.install_ui_fixture_walletconnect_fee(cx);
     }
 
     /// Debug UI fixture: apply the canned request's fixed quote as a successful refresh does,

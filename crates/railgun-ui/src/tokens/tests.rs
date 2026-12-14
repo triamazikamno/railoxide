@@ -58,6 +58,23 @@ fn display_amounts_group_thousands_and_input_amounts_do_not() {
 }
 
 #[test]
+fn formatting_never_wraps_the_decimal_scale() {
+    let tenth = uint!(10_U256).pow(U256::from(77));
+    assert_eq!(format_scaled_amount(tenth, 78), "0.1");
+    assert_eq!(format_token_amount(tenth, 78), "0.1");
+    assert_eq!(format_token_amount_ceiling(tenth, 78), "0.1");
+    assert_eq!(
+        format_scaled_amount(U256::ONE, u8::MAX),
+        format!("0.{}1", "0".repeat(254))
+    );
+    // A unit still fits at 76 decimals, but 100 units do not.
+    assert_eq!(
+        format_token_amount(tenth - tenth / uint!(20_U256), 76),
+        "9.5"
+    );
+}
+
+#[test]
 fn format_uses_two_decimals_between_one_and_hundred() {
     assert_eq!(format_token_amount(uint!(12_345_600_U256), 6), "12.35");
 }

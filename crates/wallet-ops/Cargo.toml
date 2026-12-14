@@ -39,6 +39,7 @@ coins-bip32 = "0.13"
 coins-ledger = { workspace = true, optional = true }
 dapp-gateway-protocol = { path = "../dapp-gateway-protocol" }
 ed25519-dalek = { workspace = true }
+erc7730 = { path = "../erc7730" }
 eyre = { workspace = true }
 getrandom = { workspace = true }
 futures-util = { workspace = true, features = ["sink"] }

@@ -1,5 +1,6 @@
 use super::*;
 use gpui::StatefulInteractiveElement as _;
+use gpui_component::v_flex;
 use std::time::Duration;
 use ui::dialog::WalletDialogExt as _;
 
@@ -137,10 +138,10 @@ impl WalletRoot {
         self.attach_walletconnect_fee_state(request_key.as_ref(), window, cx);
         self.start_walletconnect_request_dialog_refresh(cx);
         let root = cx.entity();
-        let dialog_width = (window.viewport_size().width * 0.92).min(px(620.0));
-        let dialog_max_height = (window.viewport_size().height * 0.88).min(px(820.0));
-        let content_width = secondary_dialog_content_width(dialog_width);
-        window.open_wallet_dialog(cx, move |dialog, _window, cx| {
+        window.open_wallet_dialog(cx, move |dialog, window, cx| {
+            let dialog_width = (window.viewport_size().width * 0.92).min(px(620.0));
+            let dialog_max_height = (window.viewport_size().height * 0.88).min(px(820.0));
+            let content_width = secondary_dialog_content_width(dialog_width);
             let close_root = root.clone();
             let content_root = root.clone();
             let footer_root = root.clone();
@@ -148,8 +149,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Dapp request"))
-                // A footer otherwise gives Enter a default confirm-and-close path.
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .footer(
                     gpui_component::dialog::DialogFooter::new().children(
                         footer_root
@@ -163,20 +163,45 @@ impl WalletRoot {
                         cx.notify();
                     });
                 })
-                .child(
-                    content_root
-                        .read(cx)
-                        .render_walletconnect_request_dialog_content(
+                .content(move |mut body, _, cx| {
+                    let wallet = content_root.read(cx);
+                    let mut viewport = v_flex()
+                        .size_full()
+                        .overflow_y_scrollbar()
+                        .id(wallet.walletconnect_review_scroll_id());
+                    // Keep the dialog inset inside the scrollbar, as in the default body.
+                    viewport.style().padding = std::mem::take(&mut body.style().padding);
+                    body.overflow_hidden().rounded_none().child(viewport.child(
+                        wallet.render_walletconnect_request_dialog_content(
                             &content_root,
                             content_width,
                             cx,
                         ),
-                )
+                    ))
+                })
         });
         cx.defer_in(window, |root, window, cx| {
             root.walletconnect.request_dialog_focus.focus(window, cx);
         });
         cx.notify();
+    }
+
+    // The default dialog scroller survives navigation. Give each pending review its own
+    // viewport, including when a new request reuses an earlier key.
+    fn walletconnect_review_scroll_id(&self) -> SharedString {
+        let state = &self.walletconnect;
+        let Some(request) = state
+            .request_dialog_key
+            .as_deref()
+            .and_then(|key| state.pending_requests.get(key))
+        else {
+            return "walletconnect-request-result".into();
+        };
+        format!(
+            "walletconnect-review-{}-{}",
+            request.review_token, request.key
+        )
+        .into()
     }
 
     fn start_walletconnect_request_dialog_refresh(&mut self, cx: &Context<'_, Self>) {
@@ -241,13 +266,12 @@ impl WalletRoot {
     ) -> gpui::Stateful<gpui::Div> {
         let keyboard_root = root.clone();
         let focus_handle = self.walletconnect.request_dialog_focus.clone();
-        let mut content = div()
+        let mut content = v_flex()
             .id("walletconnect-request-content")
             .role(gpui::accesskit::Role::Group)
             .aria_label("WalletConnect request")
             .w(content_width)
-            .flex()
-            .flex_col()
+            .max_w_full()
             .gap_3()
             .track_focus(&focus_handle.tab_stop(true))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -434,16 +458,24 @@ impl WalletRoot {
         {
             return;
         }
-        let current_key = self.walletconnect.request_dialog_key.clone();
-        if let Some(current_key) = current_key.as_deref()
-            && current_key != request_key
-        {
-            self.walletconnect.dismiss_request_dialog(current_key);
+        if let Some(current_key) = self.walletconnect.request_dialog_key.clone() {
+            if self
+                .walletconnect
+                .completed_request_dialogs
+                .remove(current_key.as_ref())
+                .is_some()
+            {
+                self.walletconnect.error = None;
+            } else if current_key.as_ref() != request_key {
+                self.walletconnect.dismiss_request_dialog(&current_key);
+            }
         }
         self.walletconnect.request_dialog_key = Some(Arc::from(request_key));
         self.walletconnect.request_dialog_open = true;
         self.walletconnect.request_dialog_deferred_logged = false;
         self.attach_walletconnect_fee_state(request_key, window, cx);
+        // The new viewport replaces its controls, including the focused navigation button.
+        self.walletconnect.request_dialog_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -454,7 +486,6 @@ impl WalletRoot {
     ) -> gpui::Div {
         let close_root = root.clone();
         let next_root = root.clone();
-        let current_key = Arc::<str>::from(completed.request.key.as_str());
         let next_key =
             first_walletconnect_pending_request_key(&self.walletconnect.pending_requests);
         let status_alert = match completed.status {
@@ -540,19 +571,10 @@ impl WalletRoot {
                             .outline()
                             .small()
                             .on_click(move |_event, window, cx| {
-                                let next_key = next_key.clone();
-                                let current_key = Arc::clone(&current_key);
                                 next_root.update(cx, |root, cx| {
-                                    root.walletconnect
-                                        .completed_request_dialogs
-                                        .remove(current_key.as_ref());
-                                    root.walletconnect.request_dialog_key =
-                                        Some(Arc::from(next_key.as_str()));
-                                    root.walletconnect.request_dialog_open = true;
-                                    root.walletconnect.request_dialog_deferred_logged = false;
-                                    root.walletconnect.error = None;
-                                    root.attach_walletconnect_fee_state(&next_key, window, cx);
-                                    cx.notify();
+                                    root.navigate_walletconnect_request_dialog(
+                                        &next_key, window, cx,
+                                    );
                                 });
                             }),
                     )

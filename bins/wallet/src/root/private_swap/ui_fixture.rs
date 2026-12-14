@@ -557,6 +557,10 @@
 //!   Approve shows "The debug UI fixture's request can't be approved." and does nothing else,
 //!   and Reject fails for lack of a route and sends nothing. A swap form doesn't take this mode
 //!   as active.
+//! - `walletconnect-request:complete` shows adapter allocation limits with a USDC amount and
+//!   percentage. `walletconnect-request:undecoded` shows unknown calldata. These two modes and
+//!   `walletconnect-listed:partial` preview authorization on Approve. Both the password and
+//!   hardware-backed executor dialogs refuse confirmation before authorizing a spend.
 //! - `walletconnect-typed-data` is `walletconnect-request` with an `eth_signTypedData_v4`
 //!   Permit2 `PermitSingle` in place of the transaction: the wallet doesn't recognize it, so
 //!   the dialog shows its unknown-effect warning and Permit2 as the verifying contract. It has
@@ -570,6 +574,7 @@
 //!   warning. `send` is `walletconnect-request` from `https://uniswap-claim.example` with a
 //!   send of 0.01 ETH in place of the approval, so the warning is the only risk. `approval` is
 //!   `walletconnect-request` from that site, with the unlimited allowance below the warning.
+//!   `partial` batches an unlimited WETH approval and an opaque call with 0.01 ETH.
 //!   `proposal` stages a `WalletConnect` session proposal from that site in memory, with no
 //!   pairing, which the `WalletConnect` dialog shows once it is opened from the toolbar.
 //!   Connect dapp and Reject show "The debug UI fixture's proposal can't be answered." and
@@ -677,7 +682,7 @@ pub(in crate::root) use wallet_stand_ins::{
     fill_logs, hardware_derive, holds_delivery, holds_send_review, locked_sell_value, send_asset,
     setup_swap_token, shows_utxos, sponsored_signer_accounts, sponsored_signers, stops_unshield,
     tor_rotation, tron, unshield_asset, update_check, utxo_finality_context, utxo_rows,
-    walletconnect_listed_site, walletconnect_request,
+    walletconnect_request,
 };
 pub(super) use wallet_stand_ins::{max_asset, refund_sell_asset};
 
@@ -741,21 +746,30 @@ enum Mode {
     UpdateCheck(UpdateCheck),
     Logs,
     FirstStartOldNotice,
-    WalletConnectRequest,
-    WalletConnectTypedData,
-    WalletConnectFlood,
-    WalletConnectListed(ListedSite),
+    WalletConnect(WalletConnectFixture),
 }
 
-/// What a `walletconnect-listed:` mode shows from a site on a stand-in `MetaMask` phishing list.
+/// A canned dapp request or session proposal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::root) enum ListedSite {
-    /// A native send, which carries no other risk.
-    Send,
-    /// The `walletconnect-request` approval, whose unlimited allowance follows the warning.
+pub(in crate::root) enum WalletConnectFixture {
     Approval,
-    /// A `WalletConnect` session proposal.
-    Proposal,
+    TypedData,
+    Flood,
+    Complete,
+    Undecoded,
+    ListedSend,
+    ListedApproval,
+    ListedPartial,
+    ListedProposal,
+}
+
+impl WalletConnectFixture {
+    pub(in crate::root) const fn listed(self) -> bool {
+        matches!(
+            self,
+            Self::ListedSend | Self::ListedApproval | Self::ListedPartial | Self::ListedProposal
+        )
+    }
 }
 
 /// The canned result an `update-check:` mode shows.

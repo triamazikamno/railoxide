@@ -77,6 +77,13 @@ pub(in crate::root) enum HardwareSpendAuthorizationCompletion {
 }
 
 impl HardwareSpendAuthorizationCompletion {
+    pub(super) const fn is_walletconnect_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Continue(SpendAuthorizationIntent::WalletConnectRequest { .. })
+        )
+    }
+
     pub(super) fn private_intent(&self) -> Option<SpendAuthorizationIntent> {
         match self {
             Self::Continue(intent) | Self::ExecutorWithGasPayer { intent, .. } => {
@@ -383,6 +390,7 @@ impl WalletRoot {
         };
         let root = cx.entity();
         let device_label = hardware_device_label(descriptor.device_kind);
+        let dapp_request = completion.is_walletconnect_request();
         let gas_review = self.hardware_gas_payment_review(&completion, cx);
         let dialog_title = summary.title.to_string();
         let title_network = summary.title_network;
@@ -409,7 +417,12 @@ impl WalletRoot {
                 .title(spend_authorization_title(&dialog_title, title_network))
                 .on_ok({
                     let content = content.clone();
-                    move |_event, window, cx| {
+                    move |event, window, cx| {
+                        if dapp_request {
+                            return crate::root::ui_helpers::confirm_focused_control(
+                                event, window, cx,
+                            );
+                        }
                         content.update(cx, |content, cx| content.start(window, cx));
                         false
                     }

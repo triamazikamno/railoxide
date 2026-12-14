@@ -1,3 +1,5 @@
+use gpui_component::{h_flex, v_flex};
+
 use super::*;
 
 pub(super) fn append_walletconnect_simulation_risk(
@@ -6,7 +8,7 @@ pub(super) fn append_walletconnect_simulation_risk(
     risks: &mut Vec<WalletConnectRisk>,
 ) {
     if let Some(state) = fee_state.filter(|state| state.request_key.as_ref() == request_key)
-        && let Some(risk) = walletconnect_simulation_risk(&state.status, state.error.as_deref())
+        && let Some(risk) = walletconnect_simulation_risk(&state.review)
     {
         risks.push(risk);
     }
@@ -61,17 +63,39 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
     div().w_full().debug_selector(|| selector).child(alert)
 }
 
-pub(super) fn render_walletconnect_intent_card(
+/// The wallet's facts, then any community description as a card of its own.
+pub(super) fn render_walletconnect_intent_cards(
     request_key: &str,
     intent: &WalletConnectIntentView<'_>,
     chains: &EffectiveChainRegistry,
     content_width: Pixels,
 ) -> gpui::Div {
-    let mut card = div()
+    v_flex()
         .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
+        .min_w_0()
+        .gap_2()
+        .child(render_walletconnect_intent_card(
+            request_key,
+            intent,
+            chains,
+            content_width,
+        ))
+        .when_some(intent.hero.summary.description(), |this, description| {
+            this.child(
+                description.render_section(SharedString::from(format!("community-{request_key}"))),
+            )
+        })
+}
+
+fn render_walletconnect_intent_card(
+    request_key: &str,
+    intent: &WalletConnectIntentView<'_>,
+    chains: &EffectiveChainRegistry,
+    content_width: Pixels,
+) -> gpui::Div {
+    let mut card = v_flex()
+        .w_full()
+        .min_w_0()
         .gap_3()
         .rounded_md()
         .border_1()
@@ -79,19 +103,13 @@ pub(super) fn render_walletconnect_intent_card(
         .bg(rgb(theme::SURFACE_ELEVATED))
         .p(px(12.0))
         .child(
-            div()
+            h_flex()
                 .w_full()
-                .min_w(px(0.0))
-                .flex()
+                .min_w_0()
                 .flex_wrap()
-                .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    app_strong_text(intent.hero.verb)
-                        .text_size(px(18.0))
-                        .whitespace_normal(),
-                )
+                .child(review::heading(intent.hero.verb))
                 .when(
                     intent.action != WalletConnectIntentAction::ChainSwitch,
                     |this| {
@@ -111,27 +129,20 @@ pub(super) fn render_walletconnect_intent_card(
     {
         card = card.child(render_walletconnect_address_row(
             "Token contract",
-            None,
             token,
-            Some(walletconnect_token_contract_recognition(&intent.amount)),
+            walletconnect_token_contract_recognition(&intent.amount),
             request_key,
-            content_width,
         ));
     }
 
     let party_count = intent.parties.len();
-    let mut party_flow = div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .pt(px(6.0));
+    let mut party_flow = v_flex().w_full().min_w_0().gap_3().pt(px(6.0));
     for (index, party) in intent.parties.iter().enumerate() {
         party_flow = party_flow.child(render_walletconnect_party_row(
             party,
             request_key,
             content_width,
+            intent.hero.summary.description().is_some(),
         ));
         if intent.action.allows_party_connector() && index + 1 < party_count {
             party_flow = party_flow.child(
@@ -142,13 +153,11 @@ pub(super) fn render_walletconnect_intent_card(
             );
         }
     }
-    if party_count > 0 {
-        card = card.child(party_flow);
-    }
+    card = card.when(party_count > 0, |card| card.child(party_flow));
     if let Some(attached_native) = intent.attached_native.as_ref()
         && !matches!(
             &intent.hero.summary,
-            WalletConnectHeroSummary::UndecodedCall { .. }
+            WalletConnectHeroSummary::ContractCall { .. }
         )
     {
         card = card.child(
@@ -159,8 +168,8 @@ pub(super) fn render_walletconnect_intent_card(
             .whitespace_normal(),
         );
     }
-    if let Some(effect) = intent.hero.approval_effect.as_deref() {
-        card = card.child(
+    card.when_some(intent.hero.approval_effect.as_deref(), |card, effect| {
+        card.child(
             Alert::new(
                 SharedString::from(format!("walletconnect-approval-effect-{request_key}")),
                 effect.to_owned(),
@@ -168,9 +177,17 @@ pub(super) fn render_walletconnect_intent_card(
             .small()
             .text_size(APP_TEXT_SIZE)
             .text_color(rgb(theme::TEXT_MUTED)),
-        );
-    }
-    card
+        )
+    })
+    .when(
+        intent.hero.summary.description().is_some() && intent.attached_native.is_none(),
+        |card| {
+            card.child(review::field(
+                "Native value",
+                review::amount(intent.native_currency.format_amount(U256::ZERO), false),
+            ))
+        },
+    )
 }
 
 fn walletconnect_intent_chain_display(
@@ -196,12 +213,7 @@ fn render_walletconnect_intent_hero(
     match &intent.hero.summary {
         WalletConnectHeroSummary::Amount => {
             let (label, danger) = walletconnect_intent_amount_label(&intent.amount);
-            body = body.child(
-                app_strong_text(label)
-                    .text_size(px(22.0))
-                    .text_color(rgb(if danger { theme::DANGER } else { theme::TEXT }))
-                    .whitespace_normal(),
-            );
+            body = body.child(review::amount(label, danger).text_size(px(22.0)));
             if let Some(context) = intent.usd_context.as_deref() {
                 body = body.child(app_muted_text(walletconnect_approximate_usd_label(context)));
             }
@@ -216,12 +228,7 @@ fn render_walletconnect_intent_hero(
         WalletConnectHeroSummary::TypedData(summary) => {
             if matches!(intent.action, WalletConnectIntentAction::Approve) {
                 let (label, danger) = walletconnect_intent_amount_label(&intent.amount);
-                body = body.child(
-                    app_strong_text(label)
-                        .text_size(px(22.0))
-                        .text_color(rgb(if danger { theme::DANGER } else { theme::TEXT }))
-                        .whitespace_normal(),
-                );
+                body = body.child(review::amount(label, danger).text_size(px(22.0)));
                 if let Some(context) = intent.usd_context.as_deref() {
                     body = body.child(app_muted_text(walletconnect_approximate_usd_label(context)));
                 }
@@ -238,13 +245,10 @@ fn render_walletconnect_intent_hero(
                 summary.primary_type
             )));
         }
-        WalletConnectHeroSummary::UndecodedCall { .. } => {
+        WalletConnectHeroSummary::ContractCall { .. } => {
             let attached_native = intent.attached_native.as_ref()?;
-            body = body.child(
-                app_strong_text(attached_native.display.clone())
-                    .text_size(px(22.0))
-                    .whitespace_normal(),
-            );
+            body = body
+                .child(review::amount(attached_native.display.clone(), false).text_size(px(22.0)));
             if let Some(usd) = attached_native.usd.as_deref() {
                 body = body.child(app_muted_text(walletconnect_approximate_usd_label(usd)));
             }
@@ -310,82 +314,30 @@ fn render_walletconnect_party_row(
     party: &WalletConnectParty,
     request_key: &str,
     content_width: Pixels,
+    described: bool,
 ) -> gpui::Div {
-    let badge = walletconnect_party_badge_label(party.role, &party.badge);
-    render_walletconnect_address_row(
-        walletconnect_party_role_label(party.role),
-        Some(party.role),
-        party.address,
-        badge.as_deref(),
-        request_key,
-        content_width,
+    let label = walletconnect_party_role_label(party.role);
+    let address = if described {
+        party.badge.review_address(party.address)
+    } else {
+        party.review_address(content_width)
+    };
+    address.render(
+        SharedString::from(format!("walletconnect-request-{request_key}-{label}-copy")),
+        label,
     )
 }
 
 pub(super) fn render_walletconnect_address_row(
     role: &'static str,
-    party_role: Option<WalletConnectPartyRole>,
     address: Address,
-    badge: Option<&str>,
+    badge: &str,
     request_key: &str,
-    content_width: Pixels,
 ) -> gpui::Div {
-    let full_address = address.to_checksum(None);
-    let copy_id = SharedString::from(format!("walletconnect-request-{request_key}-{role}-copy"));
-    let body = div()
-        .min_w(px(0.0))
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            app_muted_text(role)
-                .text_size(px(11.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(theme::TEXT_SUBTLE)),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    app_strong_text(walletconnect_party_address_label(
-                        party_role.unwrap_or(WalletConnectPartyRole::Contract),
-                        &address,
-                        content_width,
-                    ))
-                    .font_family(APP_MONO_FONT_FAMILY),
-                )
-                .when_some(badge, |this, badge| {
-                    this.child(walletconnect_party_badge_chip(badge))
-                })
-                .child(clipboard_with_toast(copy_id, full_address)),
-        );
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .items_start()
-        .gap_2()
-        .child(body)
-}
-
-fn walletconnect_party_badge_chip(label: &str) -> gpui::Div {
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(theme::BORDER_SUBTLE))
-        .bg(rgb(theme::SURFACE_HOVER_SUBTLE))
-        .px(px(5.0))
-        .py(px(2.0))
-        .text_size(px(11.0))
-        .text_color(rgb(theme::TEXT_MUTED))
-        .whitespace_normal()
-        .child(SharedString::from(label.to_owned()))
+    ReviewAddress::compact(address, Some(badge.to_owned())).render(
+        SharedString::from(format!("walletconnect-request-{request_key}-{role}-copy")),
+        role,
+    )
 }
 
 pub(super) fn render_walletconnect_request_provenance(

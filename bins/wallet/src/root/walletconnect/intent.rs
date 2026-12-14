@@ -7,18 +7,20 @@ use wallet_ops::{
     HeldSiteLists, TokenAnchorRateCache, WalletConnectDecodedCallKind,
     WalletConnectDecodedTransaction, WalletConnectEvmTransaction, WalletConnectParsedRequest,
     is_bidi_control, sanitize_display_name,
-    settings::{EffectiveChainConfig, EffectiveTokenRegistry},
+    settings::{EffectiveChainConfig, EffectiveChainRegistry, EffectiveTokenRegistry},
     site_list_provider_names,
     vault::{PublicAccountMetadata, PublicAddressBookEntry},
 };
 
 use crate::assets::WalletIconSource;
-use crate::root::{format_token_amount_for_display, token_display_metadata};
+use crate::root::{token_display_metadata, tokens::TokenDisplayMetadata};
 
 use super::{
-    WalletConnectRequestUi, fee::WalletConnectFeeStatus,
+    WalletConnectRequestUi, fee::WalletConnectFeeReview,
     helpers::walletconnect_transaction_selector, requests::walletconnect_personal_message_bytes,
 };
+
+pub(super) mod community;
 
 const PERSONAL_SIGN_PREVIEW_MAX_CHARS: usize = 160;
 pub(super) const WALLETCONNECT_CRITICAL_PARTY_FULL_ADDRESS_MIN_WIDTH: Pixels = px(500.0);
@@ -26,6 +28,9 @@ pub(super) const WALLETCONNECT_CRITICAL_PARTY_FULL_ADDRESS_MIN_WIDTH: Pixels = p
 #[derive(Clone, Copy)]
 pub(super) struct WalletConnectIntentContext<'a> {
     pub(super) chain: &'a EffectiveChainConfig,
+    pub(super) chains: &'a EffectiveChainRegistry,
+    /// Only supplied for an admitted review, never for a queue summary.
+    pub(super) description: Option<&'a erc7730::Description>,
     pub(super) selected_chain_id: u64,
     pub(super) token_registry: &'a EffectiveTokenRegistry,
     pub(super) anchor_rates: &'a TokenAnchorRateCache,
@@ -179,10 +184,20 @@ pub(super) enum WalletConnectHeroSummary {
     Amount,
     PersonalMessage(WalletConnectPersonalMessageSummary),
     TypedData(WalletConnectTypedDataSummary),
-    UndecodedCall {
+    ContractCall {
         selector: Option<[u8; 4]>,
+        description: Option<Box<community::Description>>,
     },
     None,
+}
+
+impl WalletConnectHeroSummary {
+    pub(super) fn description(&self) -> Option<&community::Description> {
+        match self {
+            Self::ContractCall { description, .. } => description.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -421,11 +436,13 @@ pub(super) fn walletconnect_site_list_risk(
 }
 
 pub(super) fn walletconnect_simulation_risk(
-    status: &WalletConnectFeeStatus,
-    reason: Option<&str>,
+    review: &WalletConnectFeeReview,
 ) -> Option<WalletConnectRisk> {
-    matches!(status, WalletConnectFeeStatus::WouldRevert).then(|| WalletConnectRisk::WouldRevert {
-        reason: reason.unwrap_or("the transaction may fail").to_owned(),
+    let WalletConnectFeeReview::WouldRevert(reason) = review else {
+        return None;
+    };
+    Some(WalletConnectRisk::WouldRevert {
+        reason: reason.to_string(),
     })
 }
 
@@ -457,6 +474,28 @@ pub(super) struct WalletConnectIntentView<'a> {
     pub(super) raw_request: &'a Value,
     pub(super) authorization: String,
     pub(super) provenance: WalletConnectPeerProvenance,
+}
+
+/// Only the desktop review and its software authorization need the typed tree.
+/// Queue summaries and the footer's direct-allowance check use the plain builder.
+pub(super) fn build_walletconnect_review_intent<'a>(
+    request: &'a WalletConnectRequestUi,
+    context: WalletConnectIntentContext<'_>,
+) -> WalletConnectIntentView<'a> {
+    let description = if request.approval_admitted(super::helpers::current_unix_seconds()) {
+        request
+            .description
+            .for_review(&request.parsed, context.chain.chain_id)
+    } else {
+        None
+    };
+    build_walletconnect_intent(
+        request,
+        WalletConnectIntentContext {
+            description,
+            ..context
+        },
+    )
 }
 
 pub(super) fn build_walletconnect_intent<'a>(
@@ -564,7 +603,7 @@ pub(super) fn build_walletconnect_intent<'a>(
     let usd_context = amount.usd().map(ToOwned::to_owned);
     let authorization = authorization_projection(action, &hero, &amount);
     WalletConnectIntentView {
-        native_currency: context.chain.native_currency.clone(),
+        native_currency: display_native_currency(context.chain),
         action,
         chain_id,
         hero,
@@ -631,25 +670,50 @@ pub(super) fn walletconnect_party_address_label(
     }
 }
 
+impl WalletConnectParty {
+    pub(super) fn review_address(&self, content_width: Pixels) -> super::ReviewAddress {
+        super::ReviewAddress {
+            address: self.address,
+            display: walletconnect_party_address_label(self.role, &self.address, content_width),
+            badge: walletconnect_party_badge_label(self.role, &self.badge),
+        }
+    }
+}
+
 pub(super) fn walletconnect_party_badge_label(
     role: WalletConnectPartyRole,
     badge: &WalletConnectPartyBadge,
 ) -> Option<String> {
-    if matches!(
-        role,
-        WalletConnectPartyRole::Spender | WalletConnectPartyRole::Contract
-    ) && matches!(badge, WalletConnectPartyBadge::NotInAddressBook)
-    {
-        return None;
+    badge.identity_label().or_else(|| {
+        (!matches!(
+            role,
+            WalletConnectPartyRole::Spender | WalletConnectPartyRole::Contract
+        ))
+        .then(|| "Not in address book".to_owned())
+    })
+}
+
+impl WalletConnectPartyBadge {
+    pub(super) fn review_address(&self, address: Address) -> super::ReviewAddress {
+        if matches!(self, Self::ThisWallet) {
+            super::ReviewAddress::compact(address, self.identity_label())
+        } else {
+            let mut value = super::ReviewAddress::full(address);
+            value.badge = self.identity_label();
+            value
+        }
     }
-    match badge {
-        WalletConnectPartyBadge::ThisWallet => Some("This wallet".to_owned()),
-        WalletConnectPartyBadge::YourAccount { label } => label.as_deref().map_or_else(
-            || Some("Your account".to_owned()),
-            |label| Some(format!("Your account · {label}")),
-        ),
-        WalletConnectPartyBadge::AddressBook { label } => Some(label.clone()),
-        WalletConnectPartyBadge::NotInAddressBook => Some("Not in address book".to_owned()),
+
+    fn identity_label(&self) -> Option<String> {
+        match self {
+            Self::ThisWallet => Some("This wallet".to_owned()),
+            Self::YourAccount { label } => label.as_deref().map_or_else(
+                || Some("Your account".to_owned()),
+                |label| Some(format!("Your account · {label}")),
+            ),
+            Self::AddressBook { label } => Some(label.clone()),
+            Self::NotInAddressBook => None,
+        }
     }
 }
 
@@ -746,7 +810,7 @@ fn resolve_typed_data(
         resolved
             .parties
             .push(party(WalletConnectPartyRole::Spender, permit.spender));
-        if permit.value == U256::MAX {
+        if matches!(resolved.amount, WalletConnectAmount::Unlimited { .. }) {
             resolved.risks.push(WalletConnectRisk::UnlimitedAllowance {
                 spender: permit.spender,
             });
@@ -797,7 +861,10 @@ fn resolve_transaction(
     let attached_native = (!native_value.is_zero()).then(|| native_amount(context, native_value));
     let mut resolved = ResolvedIntent {
         action: WalletConnectIntentAction::ContractCall,
-        hero_summary: WalletConnectHeroSummary::UndecodedCall { selector },
+        hero_summary: WalletConnectHeroSummary::ContractCall {
+            selector,
+            description: None,
+        },
         amount: WalletConnectAmount::None,
         icon: None,
         attached_native,
@@ -806,7 +873,9 @@ fn resolve_transaction(
     };
     let selected_account = request.item.account.expect("account-bound intent");
 
-    let Some(kind) = decoded.map(|decoded| &decoded.kind) else {
+    let Some(kind) =
+        decoded.map(|decoded| decoded.effective_kind(context.chain.wrapped_native_token))
+    else {
         if resolved.attached_native.is_some() {
             resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
                 .map(WalletIconSource::embedded);
@@ -833,12 +902,12 @@ fn resolve_transaction(
         return resolved;
     };
 
-    match kind {
+    match &kind {
         WalletConnectDecodedCallKind::NativeTransfer
             if target.is_some() && !native_value.is_zero() =>
         {
             let Some(target) = target else {
-                add_undecoded_call(
+                add_contract_call(
                     &mut resolved,
                     context,
                     tx.from,
@@ -849,15 +918,7 @@ fn resolve_transaction(
                 return resolved;
             };
             resolved.action = WalletConnectIntentAction::NativeTransfer;
-            resolved.amount = WalletConnectAmount::Native {
-                raw: native_value,
-                symbol: context.chain.native_currency.symbol.clone(),
-                display: context.chain.native_currency.format_amount(native_value),
-                usd: context
-                    .anchor_rates
-                    .cached_native_usd_micro_value(context.chain.chain_id, native_value)
-                    .map(format_usd_micro_value),
-            };
+            resolved.amount = native_amount_as_amount(context, native_value);
             resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
                 .map(WalletIconSource::embedded);
             resolved.hero_summary = WalletConnectHeroSummary::Amount;
@@ -892,8 +953,7 @@ fn resolve_transaction(
             amount: raw,
         } => {
             resolved.action = WalletConnectIntentAction::Approve;
-            let (token_amount, token_icon) =
-                resolve_token_amount(context, target, *raw, *raw == U256::MAX);
+            let (token_amount, token_icon) = resolve_token_amount(context, target, *raw, true);
             resolved.amount = token_amount;
             resolved.icon = token_icon;
             resolved.hero_summary = WalletConnectHeroSummary::Amount;
@@ -955,58 +1015,34 @@ fn resolve_transaction(
             ));
         }
         WalletConnectDecodedCallKind::WrappedDeposit => {
-            if is_trusted_wrapped_native(context.chain, target) {
-                resolved.action = WalletConnectIntentAction::Wrap;
-                resolved.amount = native_amount_as_amount(context, native_value);
-                resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
-                    .map(WalletIconSource::embedded);
-                resolved.hero_summary = WalletConnectHeroSummary::Amount;
-                add_wrap_parties(
-                    &mut resolved.parties,
-                    context,
-                    tx.from,
-                    target,
-                    selected_account,
-                );
-            } else {
-                add_undecoded_call(
-                    &mut resolved,
-                    context,
-                    tx.from,
-                    target,
-                    selected_account,
-                    selector,
-                );
-            }
+            resolved.action = WalletConnectIntentAction::Wrap;
+            resolved.amount = native_amount_as_amount(context, native_value);
+            resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
+                .map(WalletIconSource::embedded);
+            resolved.hero_summary = WalletConnectHeroSummary::Amount;
+            add_wrap_parties(
+                &mut resolved.parties,
+                context,
+                tx.from,
+                target,
+                selected_account,
+            );
         }
         WalletConnectDecodedCallKind::WrappedWithdraw { amount: raw } => {
-            if is_trusted_wrapped_native(context.chain, target) {
-                resolved.action = WalletConnectIntentAction::Unwrap;
-                let (token_amount, token_icon) = resolve_token_amount(context, target, *raw, false);
-                resolved.amount = token_amount;
-                resolved.icon = token_icon;
-                resolved.hero_summary = WalletConnectHeroSummary::Amount;
-                add_wrap_parties(
-                    &mut resolved.parties,
-                    context,
-                    tx.from,
-                    target,
-                    selected_account,
-                );
-            } else {
-                add_undecoded_call(
-                    &mut resolved,
-                    context,
-                    tx.from,
-                    target,
-                    selected_account,
-                    selector,
-                );
-            }
+            resolved.action = WalletConnectIntentAction::Unwrap;
+            (resolved.amount, resolved.icon) = resolve_token_amount(context, target, *raw, false);
+            resolved.hero_summary = WalletConnectHeroSummary::Amount;
+            add_wrap_parties(
+                &mut resolved.parties,
+                context,
+                tx.from,
+                target,
+                selected_account,
+            );
         }
         WalletConnectDecodedCallKind::ContractCall { .. }
         | WalletConnectDecodedCallKind::NativeTransfer => {
-            add_undecoded_call(
+            add_contract_call(
                 &mut resolved,
                 context,
                 tx.from,
@@ -1017,11 +1053,22 @@ fn resolve_transaction(
         }
     }
     resolved.risks.extend(token_operation_risks(
-        kind,
+        &kind,
         resolved.attached_native.as_ref(),
         selected_account,
     ));
     resolved
+}
+
+/// The only risk the footer reads: an unlimited allowance makes Approve a danger action.
+pub(super) fn walletconnect_risks_grant_unlimited_allowance(risks: &[WalletConnectRisk]) -> bool {
+    risks
+        .iter()
+        .any(|risk| matches!(risk, WalletConnectRisk::UnlimitedAllowance { .. }))
+}
+
+fn is_unlimited_allowance(raw: U256) -> bool {
+    raw == U256::MAX
 }
 
 fn token_operation_risks(
@@ -1031,7 +1078,9 @@ fn token_operation_risks(
 ) -> Vec<WalletConnectRisk> {
     let mut risks = Vec::new();
     match kind {
-        WalletConnectDecodedCallKind::Erc20Approve { spender, amount } if *amount == U256::MAX => {
+        WalletConnectDecodedCallKind::Erc20Approve { spender, amount }
+            if is_unlimited_allowance(*amount) =>
+        {
             risks.push(WalletConnectRisk::UnlimitedAllowance { spender: *spender });
         }
         WalletConnectDecodedCallKind::Erc20TransferFrom { from, .. }
@@ -1057,7 +1106,7 @@ fn add_attached_native_risk(
     }
 }
 
-fn add_undecoded_call(
+fn add_contract_call(
     resolved: &mut ResolvedIntent,
     context: WalletConnectIntentContext<'_>,
     caller: Address,
@@ -1070,7 +1119,18 @@ fn add_undecoded_call(
         resolved.icon =
             native_currency_icon_asset_path(context.chain.chain_id).map(WalletIconSource::embedded);
     }
-    resolved.hero_summary = WalletConnectHeroSummary::UndecodedCall { selector };
+    let description = context
+        .description
+        .and_then(|tree| community::resolve(tree, context, selected_account));
+    if description.is_none() {
+        resolved
+            .risks
+            .push(WalletConnectRisk::UndecodedContractCall { selector });
+    }
+    resolved.hero_summary = WalletConnectHeroSummary::ContractCall {
+        selector,
+        description,
+    };
     resolved.parties.push(party_for(
         WalletConnectPartyRole::Caller,
         caller,
@@ -1087,9 +1147,6 @@ fn add_undecoded_call(
             context.public_address_book,
         ));
     }
-    resolved
-        .risks
-        .push(WalletConnectRisk::UndecodedContractCall { selector });
 }
 
 fn add_wrap_parties(
@@ -1135,9 +1192,50 @@ fn resolve_token_amount(
             None,
         );
     };
-    let metadata =
-        token_display_metadata(Some(context.token_registry), context.chain.chain_id, &token);
-    if raw == U256::MAX && allowance {
+    token_amount_on_chain(
+        context,
+        context.chain.chain_id,
+        token,
+        raw,
+        allowance,
+        TokenDisplayMetadata::format_amount,
+    )
+}
+
+// Dapps can supply metadata through wallet_watchAsset and wallet_addEthereumChain.
+const fn safe_metadata_character(c: char) -> bool {
+    !c.is_control() && !is_bidi_control(c) && !matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn display_native_currency(chain: &EffectiveChainConfig) -> railgun_ui::NativeCurrency {
+    let mut currency = chain.native_currency.clone();
+    if !currency.symbol.chars().all(safe_metadata_character) {
+        currency.symbol = "native units".into();
+    }
+    currency
+}
+
+fn exact_native_amount(currency: &railgun_ui::NativeCurrency, raw: U256) -> String {
+    format!(
+        "{} {}",
+        railgun_ui::format_scaled_amount(raw, currency.decimals),
+        currency.symbol
+    )
+}
+
+fn token_amount_on_chain(
+    context: WalletConnectIntentContext<'_>,
+    chain_id: u64,
+    token: Address,
+    raw: U256,
+    allowance: bool,
+    format_amount: fn(&TokenDisplayMetadata, U256) -> String,
+) -> (WalletConnectAmount, Option<WalletIconSource>) {
+    let mut metadata = token_display_metadata(Some(context.token_registry), chain_id, &token);
+    if let Some(info) = &mut metadata {
+        info.symbol.retain(safe_metadata_character);
+    }
+    if allowance && is_unlimited_allowance(raw) {
         return (
             WalletConnectAmount::Unlimited {
                 token,
@@ -1171,20 +1269,15 @@ fn resolve_token_amount(
     };
     let usd = context
         .anchor_rates
-        .cached_token_usd_micro_value(context.chain.chain_id, token, raw)
+        .cached_token_usd_micro_value(chain_id, token, raw)
         .map(format_usd_micro_value);
     (
         WalletConnectAmount::KnownToken {
             token,
             raw,
             decimals: metadata.decimals,
-            symbol: metadata.symbol.clone(),
-            display: format_token_amount_for_display(
-                context.chain.chain_id,
-                token,
-                raw,
-                Some(context.token_registry),
-            ),
+            display: format_amount(&metadata, raw),
+            symbol: metadata.symbol,
             usd,
         },
         metadata.icon_path,
@@ -1192,10 +1285,11 @@ fn resolve_token_amount(
 }
 
 fn native_amount(context: WalletConnectIntentContext<'_>, raw: U256) -> WalletConnectNativeAmount {
+    let currency = display_native_currency(context.chain);
     WalletConnectNativeAmount {
         raw,
-        symbol: context.chain.native_currency.symbol.clone(),
-        display: context.chain.native_currency.format_amount(raw),
+        display: exact_native_amount(&currency, raw),
+        symbol: currency.symbol,
         usd: context
             .anchor_rates
             .cached_native_usd_micro_value(context.chain.chain_id, raw)
@@ -1216,23 +1310,13 @@ fn native_amount_as_amount(
     }
 }
 
-fn is_trusted_wrapped_native(config: &EffectiveChainConfig, target: Option<Address>) -> bool {
-    let Some(target) = target else {
-        return false;
-    };
-    config
-        .wrapped_native_token
-        .is_some_and(|wrapped| wrapped == target)
-}
-
-fn party_for(
-    role: WalletConnectPartyRole,
+fn party_badge(
     address: Address,
     selected_account: Address,
     public_accounts: &[PublicAccountMetadata],
     public_address_book: &[PublicAddressBookEntry],
-) -> WalletConnectParty {
-    let badge = if address == selected_account {
+) -> WalletConnectPartyBadge {
+    if address == selected_account {
         WalletConnectPartyBadge::ThisWallet
     } else if let Some(account) = public_accounts
         .iter()
@@ -1254,7 +1338,22 @@ fn party_for(
         }
     } else {
         WalletConnectPartyBadge::NotInAddressBook
-    };
+    }
+}
+
+fn party_for(
+    role: WalletConnectPartyRole,
+    address: Address,
+    selected_account: Address,
+    public_accounts: &[PublicAccountMetadata],
+    public_address_book: &[PublicAddressBookEntry],
+) -> WalletConnectParty {
+    let badge = party_badge(
+        address,
+        selected_account,
+        public_accounts,
+        public_address_book,
+    );
     WalletConnectParty {
         role,
         address,
@@ -1406,7 +1505,7 @@ fn authorization_projection(
         | WalletConnectHeroSummary::ChainSwitch { .. }
         | WalletConnectHeroSummary::TypedData(_)
         | WalletConnectHeroSummary::Amount
-        | WalletConnectHeroSummary::UndecodedCall { .. }
+        | WalletConnectHeroSummary::ContractCall { .. }
         | WalletConnectHeroSummary::None => {}
     }
     parts.join("; ")
