@@ -146,3 +146,63 @@ fn custom_chain_symbol_cannot_inject_text_into_native_values() {
         matches!(&row.value, FieldValue::Amount { display, .. } if display == "1 native units")
     }));
 }
+
+#[test]
+fn exhausted_community_fields_keep_the_listed_approval_warning() {
+    use wallet_ops::settings::{WalletSettings, build_effective_token_registry};
+
+    sol! { function requestExit(bytes[] validators); }
+    let exit = Entry {
+        to: address!("004c226fff73aa94b78a4df1a0e861797ba16819"),
+        value: U256::ZERO,
+        data: requestExitCall {
+            validators: vec![Bytes::from_static(b"v"); 510],
+        }
+        .abi_encode()
+        .into(),
+    };
+    let usdt = address!("dac17f958d2ee523a2206206994597c13d831ec7");
+    let approval = Entry {
+        to: usdt,
+        ..approval_entry()
+    };
+    let request = request(
+        SAFE,
+        &batchExecuteCall {
+            calls: vec![exit, approval],
+        },
+        U256::ZERO,
+    );
+    let tree = request.description.for_review(&request.parsed, 1).unwrap();
+    // Two batch bindings and the Kiln validators use every community field.
+    assert!(matches!(
+        tree.children[1].description,
+        Err(erc7730::Failure::Fields)
+    ));
+
+    let chain = chain(None);
+    let registry = build_effective_token_registry(&WalletSettings::default()).unwrap();
+    let rates = TokenAnchorRateCache::new();
+    let intent =
+        build_walletconnect_review_intent(&request, context(&chain, &registry, &rates, &[], &[]));
+    let description = described(&intent);
+    let child = &description.children[1];
+    assert_approval_warning(child);
+    let Interpretation::BuiltIn {
+        token_amount: Some(amount),
+        allowance_owner: Some("Allowance owner unknown"),
+        ..
+    } = &child.interpretation
+    else {
+        panic!("lost the inferred USDT allowance");
+    };
+    assert!(
+        matches!(amount.as_ref(), WalletConnectAmount::Unlimited { token, .. } if *token == usdt)
+    );
+    assert!(!description.partial);
+    assert_eq!(approve_label(&intent), "Approve");
+    let summary = crate::root::walletconnect::requests::walletconnect_request_authorization_summary(
+        &request, &intent,
+    );
+    assert_eq!(summary.community_description.as_deref(), Some(description));
+}

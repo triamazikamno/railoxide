@@ -172,15 +172,12 @@ impl<'a> Presentation<'a> {
             .value
             .map(|raw| self.native(call.chain_id, raw))
             .transpose()?;
-        // Never bypass a limit that stopped descent.
+        // Respect traversal and text limits. Built-ins use no community fields,
+        // so exhausting those fields cannot hide an already bound approval.
         let interpretation = match &op.description {
-            Err(
-                reason @ (Failure::Depth
-                | Failure::Calls
-                | Failure::Bytes
-                | Failure::Fields
-                | Failure::Text),
-            ) => Interpretation::Opaque(*reason),
+            Err(reason @ (Failure::Depth | Failure::Calls | Failure::Bytes | Failure::Text)) => {
+                Interpretation::Opaque(*reason)
+            }
             _ if let Some(built_in) = self.built_in(call)? => built_in,
             Ok(nested) => self
                 .prepare(nested)

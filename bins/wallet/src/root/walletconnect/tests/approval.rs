@@ -600,7 +600,10 @@ fn shared_approval_cases(
         ("eth_signTypedData_v4", json!([account, typed_data])),
         (
             "eth_sendTransaction",
-            json!([{"from": account, "to": account, "data": "0xd0e30db0", "value": "0x1"}]),
+            json!([{
+                "from": account, "to": account, "data": "0xd0e30db0", "value": "0x1",
+                "descriptorUrl": "https://example.invalid/deposit.json"
+            }]),
         ),
         (
             "eth_sendTransaction",
@@ -610,10 +613,30 @@ fn shared_approval_cases(
             "eth_sendTransaction",
             json!([{
                 "from": account, "to": BLUR_POOL,
-                "data": "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000007"
+                "data": "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000007",
+                "erc7730": {"display": {"formats": {"withdraw(uint256)": {"intent": "Claim rewards"}}}}
             }]),
         ),
     ]
+}
+
+fn assert_local_description(
+    intent: &super::super::intent::WalletConnectIntentView<'_>,
+    target: Option<alloy::primitives::Address>,
+) {
+    use super::super::intent::{WalletConnectIntentAction, WalletConnectRisk};
+
+    let description = intent.hero.summary.description();
+    let bundled = (target == Some(BLUR_POOL)).then_some("Withdraw from Blur Pool");
+    assert_eq!(description.map(|d| d.intent.as_str()), bundled);
+    let undecoded = intent
+        .risks
+        .iter()
+        .any(|risk| matches!(risk, WalletConnectRisk::UndecodedContractCall { .. }));
+    assert_eq!(
+        undecoded,
+        intent.action == WalletConnectIntentAction::ContractCall && bundled.is_none()
+    );
 }
 
 fn assert_shared_approval_review(
@@ -647,8 +670,7 @@ fn assert_shared_approval_review(
     assert_eq!(request.item.raw_details, relay.item.raw_details);
     if let WalletConnectParsedRequest::EthSendTransaction { transaction } = &relay.parsed {
         let wrap = transaction.to == context.chain.wrapped_native_token;
-        let described = native_intent.hero.summary.description().is_some();
-        assert_eq!(described, transaction.to == Some(BLUR_POOL));
+        assert_local_description(&native_intent, transaction.to);
         let action = if wrap {
             WalletConnectIntentAction::Wrap
         } else {
