@@ -62,8 +62,8 @@ use super::tokens::{
     format_native_token_amount_for_display, format_send_amount_input,
     format_token_amount_for_display, native_wrapped_output_labels, token_display_metadata,
 };
-use super::{WalletRoot, app_status_tag, format_report_chain};
-use crate::assets::{RailgunActionIcon, WalletIconSource};
+use super::{WalletRoot, app_status_tag, decoded_tag, format_report_chain};
+use crate::assets::WalletIconSource;
 
 mod action_decoding;
 mod action_form;

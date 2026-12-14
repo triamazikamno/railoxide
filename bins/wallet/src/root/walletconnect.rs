@@ -95,6 +95,7 @@ mod intent;
 mod relay;
 mod render;
 mod requests;
+mod review;
 mod root;
 #[cfg(debug_assertions)]
 mod ui_fixture;
@@ -107,7 +108,12 @@ pub(in crate::root) use account_select::{
     normalized_walletconnect_account_uuid, walletconnect_account_matches_search,
     walletconnect_account_select_items,
 };
+pub(in crate::root) use intent::community::Description as CommunityDescription;
 pub(in crate::root) use render::walletconnect_logo_with_presence;
+use review::ReviewAddress;
+pub(in crate::root) use review::ReviewField;
+#[cfg(debug_assertions)]
+pub(in crate::root) use ui_fixture::is_fixture_key as is_fixture_walletconnect_key;
 #[cfg(debug_assertions)]
 pub(in crate::root) use ui_fixture::site_lists as ui_fixture_site_lists;
 

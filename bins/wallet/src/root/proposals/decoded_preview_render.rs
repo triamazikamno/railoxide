@@ -25,19 +25,7 @@ pub(super) fn render_proposal_decoded_preview(
                 .gap_2()
                 .child(app_strong_text(preview.verb.clone()).text_size(px(12.0)))
                 .child(div().flex_1().min_w(px(0.0)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Icon::new(RailgunActionIcon::Sparkles)
-                                .with_size(px(13.0))
-                                .text_color(rgb(theme::PRIMARY)),
-                        )
-                        .child(app_muted_text("DECODED").text_size(px(10.0))),
-                ),
+                .child(decoded_tag()),
         );
 
     if let Some(hero) = &preview.hero {

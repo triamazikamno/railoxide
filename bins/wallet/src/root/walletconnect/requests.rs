@@ -639,22 +639,7 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
             ),
         ));
     }
-    for party in intent.parties.iter().filter(|party| {
-        matches!(
-            party.role,
-            WalletConnectPartyRole::Contract
-                | WalletConnectPartyRole::Recipient
-                | WalletConnectPartyRole::Spender
-        )
-    }) {
-        rows.push(
-            SpendAuthorizationSummaryRow::new(
-                walletconnect_party_role_label(party.role),
-                party.address.to_checksum(None),
-            )
-            .with_shortened_copyable(),
-        );
-    }
+    append_authorization_parties(&mut rows, intent);
     if let Some(fee) = reviewed_fee.and_then(WalletConnectReviewedFeeProjection::projection) {
         rows.push(SpendAuthorizationSummaryRow::new(
             "Maximum network cost",
@@ -686,11 +671,48 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
         } else {
             "Authorize WalletConnect request"
         },
-        "Enter your vault password to authorize this request.",
+        if intent.hero.summary.description().is_some() {
+            ""
+        } else {
+            "Enter your vault password to authorize this request."
+        },
         rows,
     )
     .with_warnings(warnings)
+    .with_community_description(intent.hero.summary.description())
     .requiring_explicit_review()
+}
+
+fn append_authorization_parties(
+    rows: &mut Vec<SpendAuthorizationSummaryRow>,
+    intent: &WalletConnectIntentView<'_>,
+) {
+    for party in intent.parties.iter().filter(|party| {
+        matches!(
+            party.role,
+            WalletConnectPartyRole::Contract
+                | WalletConnectPartyRole::Recipient
+                | WalletConnectPartyRole::Spender
+        ) || (party.role == WalletConnectPartyRole::Caller
+            && intent.hero.summary.description().is_some())
+    }) {
+        let label = walletconnect_party_role_label(party.role);
+        rows.push(if intent.hero.summary.description().is_some() {
+            SpendAuthorizationSummaryRow::review_field(
+                label,
+                ReviewField::Address(party.badge.review_address(party.address)),
+            )
+        } else {
+            SpendAuthorizationSummaryRow::new(label, party.address.to_checksum(None))
+                .with_shortened_copyable()
+        });
+    }
+    if intent.hero.summary.description().is_some() && intent.attached_native.is_none() {
+        rows.push(SpendAuthorizationSummaryRow::review_field(
+            "Native value",
+            ReviewField::NativeValue(intent.native_currency.format_amount(U256::ZERO)),
+        ));
+    }
 }
 
 pub(super) const fn hardware_walletconnect_notice(

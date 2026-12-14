@@ -14,6 +14,24 @@ pub(super) struct TokenDisplayMetadata {
     pub(super) icon_path: Option<WalletIconSource>,
 }
 
+impl TokenDisplayMetadata {
+    pub(super) fn format_exact_amount(&self, amount: U256) -> String {
+        format!(
+            "{} {}",
+            group_thousands(&format_send_amount_input(amount, Some(self.decimals))),
+            self.symbol
+        )
+    }
+
+    pub(super) fn format_amount(&self, amount: U256) -> String {
+        format!(
+            "{} {}",
+            format_token_amount(amount, self.decimals),
+            self.symbol
+        )
+    }
+}
+
 pub(super) fn token_display_metadata(
     registry: Option<&EffectiveTokenRegistry>,
     chain_id: u64,
@@ -71,13 +89,7 @@ pub(super) fn format_exact_token_amount_for_display(
 ) -> String {
     token_display_metadata(registry, chain_id, &token).map_or_else(
         || format!("{} raw token units ({})", amount, short_address(&token)),
-        |info| {
-            format!(
-                "{} {}",
-                group_thousands(&format_send_amount_input(amount, Some(info.decimals))),
-                info.symbol
-            )
-        },
+        |info| info.format_exact_amount(amount),
     )
 }
 
@@ -89,13 +101,7 @@ pub(super) fn format_token_amount_for_display(
 ) -> String {
     token_display_metadata(registry, chain_id, &token).map_or_else(
         || format!("{} raw token units ({})", amount, short_address(&token)),
-        |info| {
-            format!(
-                "{} {}",
-                format_token_amount(amount, info.decimals),
-                info.symbol
-            )
-        },
+        |info| info.format_amount(amount),
     )
 }
 

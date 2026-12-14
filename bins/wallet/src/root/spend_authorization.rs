@@ -56,6 +56,21 @@ const SPEND_AUTHORIZATION_DETAILS_TOGGLE: &str = "wallet-spend-auth-details-togg
 /// under the title, plus a few pixels so the dialog clears the status bar.
 const SPEND_AUTHORIZATION_DIALOG_CHROME_HEIGHT: gpui::Pixels = px(150.0);
 
+fn spend_authorization_dialog_width(window: &Window) -> gpui::Pixels {
+    (window.viewport_size().width * 0.92).min(SPEND_AUTHORIZATION_DIALOG_WIDTH)
+}
+
+fn spend_review_height(window: &Window) -> gpui::Pixels {
+    dialog_max_height(window) - SPEND_AUTHORIZATION_DIALOG_CHROME_HEIGHT
+}
+
+// Pin the password only at the full dialog width. In narrower windows the
+// lifetime row, notice and validation can wrap and crowd out the entire review.
+fn compact_spend_review(window: &Window) -> bool {
+    spend_authorization_dialog_width(window) < SPEND_AUTHORIZATION_DIALOG_WIDTH
+        || spend_review_height(window) < px(280.)
+}
+
 /// A review dialog's content, scrolling within a height that keeps the dialog inside
 /// `dialog_max_height`, clear of the status bar drawn above dialogs. The dialog itself stops
 /// only at the window's edges, whatever `max_h` it is given. The scroll area spans the body, so
@@ -64,12 +79,19 @@ fn spend_authorization_dialog_body(
     content: impl gpui::IntoElement,
     content_width: gpui::Pixels,
     window: &Window,
-) -> impl gpui::IntoElement {
+) -> gpui::Div {
     div()
         .w_full()
-        .max_h(dialog_max_height(window) - SPEND_AUTHORIZATION_DIALOG_CHROME_HEIGHT)
-        .overflow_y_scrollbar()
-        .child(div().w(content_width).child(content))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .max_h(spend_review_height(window))
+        .child(
+            div()
+                .w_full()
+                .overflow_y_scrollbar()
+                .child(div().w(content_width).max_w_full().child(content)),
+        )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

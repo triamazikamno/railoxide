@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use alloy::primitives::{Address, address};
+use alloy::primitives::{Address, address, utils::Unit};
 use ruint::aliases::U256;
 use ruint::uint;
 
@@ -814,9 +814,10 @@ pub fn format_scaled_amount(amount: U256, decimals: u8) -> String {
     if decimals == 0 {
         return amount.to_string();
     }
-    let divisor = pow10(decimals);
-    let whole = amount / divisor;
-    let frac = amount % divisor;
+    // Above Alloy's maximum unit, the divisor exceeds every U256. The
+    // original integer is then entirely fractional, including at 255 decimals.
+    let (whole, frac) =
+        Unit::new(decimals).map_or((U256::ZERO, amount), |unit| amount.div_rem(unit.wei()));
     let frac_str = frac.to_string();
     let padded = format!("{frac_str:0>width$}", width = decimals as usize);
     let trimmed = padded.trim_end_matches('0');
@@ -832,8 +833,15 @@ fn display_precision(amount: U256, decimals: u8) -> u8 {
         return 0;
     }
 
-    let scale = pow10(decimals);
-    let precision = if amount >= scale * uint!(100_U256) {
+    // Keep the exact representation when a rounding divisor could overflow.
+    let Some(unit) = Unit::new(decimals) else {
+        return decimals;
+    };
+    let scale = unit.wei();
+    let precision = if scale
+        .checked_mul(uint!(100_U256))
+        .is_some_and(|hundred| amount >= hundred)
+    {
         0
     } else if amount >= scale {
         2

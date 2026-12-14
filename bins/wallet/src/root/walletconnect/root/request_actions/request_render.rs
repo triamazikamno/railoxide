@@ -163,7 +163,7 @@ impl WalletRoot {
             ));
         }
         content = content
-            .child(render_walletconnect_intent_card(
+            .child(render_walletconnect_intent_cards(
                 &request.key,
                 &intent,
                 &self.effective_chain_configs,
@@ -198,11 +198,7 @@ impl WalletRoot {
                     WalletConnectRequestDisclosure::TransactionDetails,
                     WALLETCONNECT_TRANSACTION_DETAILS_LABEL,
                     disclosure_state.transaction_details_open,
-                    render_walletconnect_transaction_details(
-                        transaction,
-                        &request.key,
-                        content_width,
-                    ),
+                    render_walletconnect_transaction_details(transaction, &request.key),
                 ))
             })
             .child(render_walletconnect_request_disclosure(

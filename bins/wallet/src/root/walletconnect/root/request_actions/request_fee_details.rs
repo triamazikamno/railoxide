@@ -49,18 +49,15 @@ pub(super) fn render_walletconnect_request_disclosure(
 pub(super) fn render_walletconnect_transaction_details(
     details: &crate::root::walletconnect::intent::WalletConnectTransactionDetails<'_>,
     request_key: &str,
-    content_width: Pixels,
 ) -> gpui::Div {
     let transaction = details.transaction;
     let mut content = div().w_full().min_w(px(0.0)).flex().flex_col().gap_1();
     if let Some(target) = transaction.to {
         content = content.child(render_walletconnect_address_row(
             "Target",
-            None,
             target,
-            Some("Contract target"),
+            "Contract target",
             request_key,
-            content_width,
         ));
     } else {
         content = content.child(walletconnect_kv_row(

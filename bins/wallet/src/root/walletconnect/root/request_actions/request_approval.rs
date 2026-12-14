@@ -8,6 +8,11 @@ impl WalletRoot {
         request_key: &str,
     ) -> Option<(WalletConnectRequestUi, wallet_ops::OperationHttpClientSlot)> {
         let request = self.walletconnect.pending_requests.get_mut(request_key)?;
+        // The canned requests have no network operation, including for simulation.
+        #[cfg(debug_assertions)]
+        if crate::root::walletconnect::ui_fixture::is_fixture_request(request) {
+            return None;
+        }
         let operation = request
             .operation
             .get_or_insert_with(|| wallet_ops::OperationHttpClientSlot::new(self.http.clone()))
@@ -127,9 +132,9 @@ impl WalletRoot {
         else {
             return;
         };
-        // Debug UI fixture: the canned request has no session to answer, so Approve stops here.
+        // The description fixtures can preview authorization. Both dialogs refuse their keys.
         #[cfg(debug_assertions)]
-        if crate::root::walletconnect::ui_fixture::is_fixture_request(&request) {
+        if crate::root::walletconnect::ui_fixture::stops_before_authorization(&request) {
             self.walletconnect.error = Some(Arc::from(
                 "The debug UI fixture's request can't be approved.",
             ));

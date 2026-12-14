@@ -17,9 +17,9 @@ fn parse_keyword(value: &str) -> Option<Mode> {
         "utxos" => Mode::Utxos,
         "activity" => Mode::Activity,
         "logs" => Mode::Logs,
-        "walletconnect-request" => Mode::WalletConnectRequest,
-        "walletconnect-typed-data" => Mode::WalletConnectTypedData,
-        "walletconnect-flood" => Mode::WalletConnectFlood,
+        "walletconnect-request" => Mode::WalletConnect(WalletConnectFixture::Approval),
+        "walletconnect-typed-data" => Mode::WalletConnect(WalletConnectFixture::TypedData),
+        "walletconnect-flood" => Mode::WalletConnect(WalletConnectFixture::Flood),
         "unshield" => Mode::Unshield,
         "hardware-derive" => Mode::HardwareDerive,
         "broadcaster-review" => Mode::BroadcasterReview,
@@ -41,7 +41,9 @@ fn parse_family(family: &str, state: &str) -> Option<Mode> {
             hardware_unlock_warning_version(state).map(Mode::HardwareUnlockWarning)
         }
         "update-check" => update_check_state(state).map(Mode::UpdateCheck),
-        "walletconnect-listed" => listed_site_state(state).map(Mode::WalletConnectListed),
+        "walletconnect-request" | "walletconnect-listed" => {
+            walletconnect_state(family, state).map(Mode::WalletConnect)
+        }
         "max" => max_state(state).map(Mode::Max),
         "broadcaster-progress" => broadcaster_progress_state(state).map(Mode::BroadcasterProgress),
         "sponsored-progress" => sponsored_progress_state(state).map(Mode::SponsoredProgress),
@@ -89,11 +91,14 @@ fn update_check_state(state: &str) -> Option<UpdateCheck> {
     })
 }
 
-fn listed_site_state(state: &str) -> Option<ListedSite> {
-    Some(match state {
-        "send" => ListedSite::Send,
-        "approval" => ListedSite::Approval,
-        "proposal" => ListedSite::Proposal,
+fn walletconnect_state(family: &str, state: &str) -> Option<WalletConnectFixture> {
+    Some(match (family, state) {
+        ("walletconnect-request", "complete") => WalletConnectFixture::Complete,
+        ("walletconnect-request", "undecoded") => WalletConnectFixture::Undecoded,
+        ("walletconnect-listed", "send") => WalletConnectFixture::ListedSend,
+        ("walletconnect-listed", "approval") => WalletConnectFixture::ListedApproval,
+        ("walletconnect-listed", "partial") => WalletConnectFixture::ListedPartial,
+        ("walletconnect-listed", "proposal") => WalletConnectFixture::ListedProposal,
         _ => return None,
     })
 }

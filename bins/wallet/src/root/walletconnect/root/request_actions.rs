@@ -11,17 +11,17 @@ use super::super::helpers::{
 };
 use super::super::intent::{
     WalletConnectAmount, WalletConnectHeroSummary, WalletConnectIntentAction,
-    WalletConnectIntentContext, WalletConnectIntentView, WalletConnectParty,
-    WalletConnectPartyRole, WalletConnectRisk, build_walletconnect_intent,
-    build_walletconnect_review_intent, classify_walletconnect_fee_significance,
-    walletconnect_approximate_usd_label, walletconnect_moving_usd_micro_value,
-    walletconnect_party_address_label, walletconnect_party_badge_label,
-    walletconnect_party_role_label, walletconnect_risks_grant_unlimited_allowance,
+    WalletConnectIntentContext, WalletConnectIntentView, WalletConnectParty, WalletConnectRisk,
+    build_walletconnect_intent, build_walletconnect_review_intent,
+    classify_walletconnect_fee_significance, walletconnect_approximate_usd_label,
+    walletconnect_moving_usd_micro_value, walletconnect_party_role_label,
+    walletconnect_risks_grant_unlimited_allowance,
     walletconnect_selected_account_provenance_visible, walletconnect_should_render_token_contract,
     walletconnect_simulation_risk, walletconnect_site_list_risk, walletconnect_site_list_warning,
     walletconnect_token_contract_recognition,
 };
 use super::super::render::walletconnect_disclosure_content;
+use super::super::review;
 use super::*;
 use crate::root::gas_fee::{
     Eip1559GasFeeEditorState, Eip1559GasFeeTarget, format_gwei, render_eip1559_gas_fee_editor,
@@ -42,7 +42,7 @@ mod request_revalidation;
 pub(super) use intent_render::render_walletconnect_intent_risk;
 use intent_render::{
     append_walletconnect_simulation_risk, render_walletconnect_address_row,
-    render_walletconnect_intent_card, render_walletconnect_request_provenance,
+    render_walletconnect_intent_cards, render_walletconnect_request_provenance,
 };
 #[cfg(test)]
 use request_fee_details::walletconnect_dapp_gas_price;

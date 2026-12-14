@@ -1,3 +1,5 @@
+mod amounts;
+
 use alloy::{
     primitives::{B256, Bytes, address},
     sol,
@@ -6,6 +8,7 @@ use alloy::{
 
 use super::super::community::{Description, FieldValue, InferredCall, Interpretation};
 use super::*;
+use crate::root::walletconnect::ReviewAddress;
 
 const SAFE: Address = address!("2cc8475177918e8C4d840150b68815A4b6f0f5f3");
 const POSITIONS: Address = address!("c36442b4a4522e871399cd717abdd847ab11fe88");
@@ -21,6 +24,7 @@ sol! {
     function transfer(address to, uint256 amount);
     function approve(address spender, uint256 amount);
     function deposit();
+    function disperseToken(address token, address[] recipients, uint256[] values);
     struct PoolKey { address token0; address token1; bytes32 config; }
     struct Node { PoolKey poolKey; uint96 sqrtRatioLimit; uint256 skipAhead; }
     struct TokenAmount { address token; int128 amount; }
@@ -51,19 +55,18 @@ fn decode(request: &WalletConnectRequestUi) -> erc7730::Description {
 }
 
 fn described<'a>(intent: &'a WalletConnectIntentView<'_>) -> &'a Description {
-    let WalletConnectHeroSummary::ContractCall {
-        description: Some(description),
-        ..
-    } = &intent.hero.summary
-    else {
-        panic!("missing community description");
-    };
-    description
+    intent
+        .hero
+        .summary
+        .description()
+        .expect("missing community description")
 }
 
-#[test]
-fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_thresholds() {
-    let adapter = Address::repeat_byte(3);
+#[gpui::test]
+fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_thresholds(
+    cx: &mut gpui::TestAppContext,
+) {
+    let adapter = WETH;
     let request = request(
         address!("073db5f29d670e66bde5c520c12d4f4faeaac39d"),
         &setLimitsCall {
@@ -90,7 +93,7 @@ fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_threshold
     let initial_fields = &described(&initial).fields;
     assert_eq!(
         initial_fields[1].value,
-        FieldValue::Text(adapter.to_checksum(None))
+        FieldValue::Address(ReviewAddress::full(adapter))
     );
     assert!(
         matches!(&initial_fields[2].value, FieldValue::Amount { display, .. } if display.contains("decimals unknown"))
@@ -107,25 +110,51 @@ fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_threshold
     ));
     let description = described(&intent);
     assert_eq!(description.intent, "Set adapter allocation limits");
-    assert_undecoded_warning(&authorization, &intent);
-    let fields = &description.fields;
-    assert_eq!(
-        fields[1].value,
-        FieldValue::Text(format!("Saved adapter ({adapter})"))
+    let summary = super::super::super::requests::walletconnect_request_authorization_summary(
+        &authorization,
+        &intent,
     );
-    let expected = format_token_amount_for_display(1, USDC, U256::MAX, Some(&registry));
+    assert_eq!(intent.risks, [] as [WalletConnectRisk; 0]);
+    assert_eq!(summary.warnings_for_test(), [] as [String; 0]);
+    assert_eq!(summary.community_description.as_deref(), Some(description));
+    let fields = &description.fields;
+    assert_address_copy(description, 1, adapter, "Saved adapter", cx);
+    let expected =
+        crate::root::format_exact_token_amount_for_display(1, USDC, U256::MAX, Some(&registry));
     assert!(
         matches!(&fields[2].value, FieldValue::Amount { raw, display, .. }
-        if raw.uint() == Some(U256::MAX) && display == &expected)
+        if raw == &U256::MAX.to_string() && display == &expected)
     );
-    assert_eq!(fields[3].value, FieldValue::Text("12.5%".into()));
+    assert_eq!(fields[4].value, FieldValue::Text("12.5%".into()));
+}
+
+fn assert_address_copy(
+    description: &Description,
+    field: usize,
+    address: Address,
+    name: &str,
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    assert!(matches!(&description.fields[field].value,
+        FieldValue::Address(value) if value.display == address.to_checksum(None) && value.badge.as_deref() == Some(name)
+    ));
+    let cx = review_window(description.clone(), cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("field", field), cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            address.to_checksum(None)
+        );
+    });
 }
 
 fn assert_undecoded_warning(
     request: &WalletConnectRequestUi,
     intent: &WalletConnectIntentView<'_>,
 ) {
-    // Until the community disclosure is rendered, both surfaces still warn.
     assert!(
         intent
             .risks
@@ -176,7 +205,7 @@ fn lido_beneficiary_distinguishes_encoded_owner_and_call_sender() {
     let sender = Address::repeat_byte(0x11);
     assert_eq!(
         beneficiary(request(queue, &withdrawal(explicit), U256::ZERO)),
-        FieldValue::Text(explicit.to_checksum(None))
+        FieldValue::Address(ReviewAddress::full(explicit))
     );
     assert_eq!(
         beneficiary(request(queue, &withdrawal(zero), U256::ZERO)),
@@ -244,7 +273,7 @@ fn nft_and_encrypted_fields_do_not_invent_asset_names_or_amounts() {
     );
     assert_eq!(
         fields[1].value,
-        FieldValue::Text(receiver.to_checksum(None))
+        FieldValue::Address(ReviewAddress::full(receiver))
     );
 }
 
@@ -279,11 +308,11 @@ fn unlisted_child_uses_destination_metadata_and_never_borrows_outer_units() {
     let description = described(&intent);
     assert!(!description.partial);
     assert!(
-        matches!(&description.fields[0].value, FieldValue::Amount { raw, display, .. } if raw.uint() == Some(U256::from(1234)) && display == "1.23 COIN")
+        matches!(&description.fields[0].value, FieldValue::Amount { raw, display, .. } if raw == "1234" && display == "1.234 COIN")
     );
     assert_eq!(
         intent.attached_native.as_ref().unwrap().display,
-        "1.23 COIN"
+        "1.234 COIN"
     );
     let child = &description.children[0];
     assert_eq!(child.call.chain_id, 8453);
@@ -432,8 +461,33 @@ fn hidden_approvals_keep_unknown_ownership_and_do_not_change_the_batch_action() 
     let rates = TokenAnchorRateCache::new();
     let mut context = context(&chain, &registry, &rates, &[], &[]);
     context.description = Some(&tree);
+    let listed = site_lists(&[("MetaMask", "app.aave.com")]);
+    context.site_lists = &listed;
     let intent = build_walletconnect_intent(&request, context);
     let description = described(&intent);
+    let summary = super::super::super::requests::walletconnect_request_authorization_summary(
+        &request, &intent,
+    );
+    assert_eq!(summary.community_description.as_deref(), Some(description));
+    let rows = summary.rows_for_test();
+    for party in &intent.parties {
+        assert!(rows.contains(&(
+            walletconnect_party_role_label(party.role).to_owned(),
+            party.address.to_checksum(None)
+        )));
+    }
+    assert!(matches!(
+        intent.risks.as_slice(),
+        [WalletConnectRisk::ListedSite { .. }]
+    ));
+    assert_eq!(
+        summary.warnings_for_test(),
+        [
+            intent.risks[0].authorization_label(),
+            WalletConnectRisk::AttachedNativeValue(intent.attached_native.clone().unwrap())
+                .authorization_label(),
+        ]
+    );
     assert_eq!(description.intent, "Swap tokens");
     assert_eq!(intent.action, WalletConnectIntentAction::ContractCall);
     assert_eq!(approve_label(&intent), "Approve");
@@ -464,6 +518,7 @@ fn assert_inferred_approval(child: &InferredCall, spender: Address, cap: U256) {
         token_amount: Some(token),
         allowance_owner: Some("Allowance owner unknown"),
         warnings,
+        ..
     } = &child.interpretation
     else {
         panic!("inferred approval lost its qualification");
@@ -587,6 +642,35 @@ fn nested_text_budget_keeps_the_first_vote_and_discloses_the_second() {
 }
 
 #[test]
+fn inferred_recipients_share_the_text_budget_with_large_fields() {
+    let vote = vote_entry(31_500);
+    let mut calls: Vec<_> = (1..=62)
+        .map(|recipient| Entry {
+            to: Address::repeat_byte(recipient),
+            value: U256::ONE,
+            data: Bytes::new(),
+        })
+        .collect();
+    calls.push(vote.clone());
+    let batch = batch_description(calls);
+    let (opaque, transfers) = batch.children.split_last().unwrap();
+    assert_eq!(transfers.len(), 62);
+    assert!(transfers.iter().all(|transfer| matches!(
+        transfer.interpretation,
+        Interpretation::BuiltIn {
+            kind: WalletConnectDecodedCallKind::NativeTransfer,
+            ..
+        }
+    )));
+    assert!(batch.partial);
+    assert!(matches!(
+        opaque.interpretation,
+        Interpretation::Opaque(erc7730::Failure::Text)
+    ));
+    assert_eq!(opaque.call.data, vote.data);
+}
+
+#[test]
 fn oversized_vote_cannot_hide_a_nested_approval_in_either_order() {
     let vote = vote_entry(32 * 1024);
     let nested = Entry {
@@ -673,12 +757,13 @@ fn signed_swap_amount_keeps_the_sign_with_local_token_units() {
             raw,
             display,
             asset,
+            ..
         } = &described(&intent).fields[0].value
         else {
             panic!("lost signed amount");
         };
         assert_eq!(asset.unwrap().address, Some(USDC));
-        assert!(matches!(raw, erc7730::Value::Int(n, _) if n.to_string() == "-1500000"));
+        assert_eq!(raw, "-1500000");
         if token == USDC {
             assert_eq!(display, "-1.5 USDC");
         } else {
@@ -686,4 +771,307 @@ fn signed_swap_amount_keeps_the_sign_with_local_token_units() {
             assert!(display.contains("decimals unknown"));
         }
     }
+}
+
+fn review_window(
+    description: Description,
+    cx: &mut gpui::TestAppContext,
+) -> &mut gpui::VisualTestContext {
+    use gpui::{AppContext as _, Context, IntoElement, Render, Window};
+
+    struct Review(Description);
+    impl Render for Review {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            self.0.render_section("review")
+        }
+    }
+
+    cx.update(gpui_component::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Review(description));
+        gpui_component::Root::new(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(540.), px(1500.)));
+    cx
+}
+
+#[gpui::test]
+fn mixed_batch_copies_exact_allowance_and_each_opaque_calls_own_bytes(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let vote = vote_entry(32 * 1024);
+    let expected = alloy::hex::encode_prefixed(&vote.data);
+    let batch = batch_description(vec![
+        Entry {
+            to: POSITIONS,
+            value: U256::ZERO,
+            data: Bytes::from_static(&[1, 2]),
+        },
+        approval_entry(),
+        vote,
+    ]);
+    assert_approval_warning(&batch.children[1]);
+    let cx = review_window(batch, cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within(("inferred-call", 1_usize))
+            .click("amount", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            U256::MAX.to_string()
+        );
+        window
+            .within(("inferred-call", 2_usize))
+            .click("toggle-calldata", cx);
+        assert!(
+            window
+                .within(("inferred-call", 0_usize))
+                .try_find("copy-calldata")
+                .is_none()
+        );
+        window.click("next", cx);
+        window.click("copy-calldata", cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+        window
+            .within(("inferred-call", 0_usize))
+            .click("toggle-calldata", cx);
+        window
+            .within(("inferred-call", 0_usize))
+            .click("copy-calldata", cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "0x0102");
+    });
+}
+
+#[gpui::test]
+fn community_payment_and_approval_share_a_safe_symbol_and_exact_values(
+    cx: &mut gpui::TestAppContext,
+) {
+    let payment = request(
+        address!("d152f549545093347a162dce210e7293f1452150"),
+        &disperseTokenCall {
+            token: USDC,
+            recipients: vec![Address::repeat_byte(7)],
+            values: vec![U256::from(1_000_000)],
+        },
+        U256::ZERO,
+    );
+    let chain = chain(None);
+    let mut registry = registry(USDC);
+    registry.tokens.values_mut().next().unwrap().symbol = "US\nD\u{202e}C".into();
+    let rates = TokenAnchorRateCache::new();
+    let context = context(&chain, &registry, &rates, &[], &[]);
+    let intent = build_walletconnect_review_intent(&payment, context);
+    let description = described(&intent);
+    let token = description
+        .fields
+        .iter()
+        .position(|row| row.label == "Token")
+        .unwrap();
+    assert_address_copy(description, token, USDC, "USDC", cx);
+    assert!(description.fields.iter().any(|row| matches!(&row.value,
+        FieldValue::Amount { display, raw, .. } if display == "1 USDC" && raw == "1000000"
+    )));
+
+    let batch = request(
+        SAFE,
+        &batchExecuteCall {
+            calls: vec![approval_entry()],
+        },
+        U256::ZERO,
+    );
+    let intent = build_walletconnect_review_intent(&batch, context);
+    let Interpretation::BuiltIn {
+        token_amount: Some(allowance),
+        ..
+    } = &described(&intent).children[0].interpretation
+    else {
+        panic!("missing approval");
+    };
+    assert!(
+        matches!(allowance.as_ref(), WalletConnectAmount::Unlimited {
+        token: USDC, raw, display, symbol: Some(symbol), ..
+    } if *raw == U256::MAX && display == "Unlimited USDC" && symbol == "USDC")
+    );
+}
+
+#[gpui::test]
+fn across_preserves_the_full_unknown_destination_token(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    sol! {
+        #[derive(Default)]
+        function deposit(
+            bytes32 depositor, bytes32 recipient, bytes32 inputToken, bytes32 outputToken,
+            uint256 inputAmount, uint256 outputAmount, uint256 destinationChainId,
+            bytes32 exclusiveRelayer, uint32 quoteTimestamp, uint32 fillDeadline,
+            uint32 exclusivityParameter, bytes message
+        );
+    }
+
+    let token = alloy::primitives::b256!(
+        "0123456789abcdef01234567a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    );
+    let request = request(
+        address!("5c7bcd6e7de5423a257d81b442095a1a6ced35c5"),
+        &depositCall {
+            inputToken: USDC.into_word(),
+            outputToken: token,
+            destinationChainId: U256::from(34_268_394_551_451_u64),
+            ..Default::default()
+        },
+        U256::ZERO,
+    );
+    let chain = chain(None);
+    let registry = registry(USDC);
+    let rates = TokenAnchorRateCache::new();
+    let intent =
+        build_walletconnect_review_intent(&request, context(&chain, &registry, &rates, &[], &[]));
+    let description = described(&intent);
+    let field = description
+        .fields
+        .iter()
+        .position(|row| row.label == "Output Token (dest.)")
+        .unwrap();
+    let expected = alloy::hex::encode_prefixed(token);
+    let cx = review_window(description.clone(), cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("field", field), cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+    });
+    assert_eq!(description.fields[field].value, FieldValue::Text(expected));
+}
+
+#[gpui::test]
+fn nested_transfers_keep_their_own_exact_native_amounts(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let transfers = [
+        (Address::repeat_byte(1), 100_490_000_000_000_000_000_u128),
+        (Address::repeat_byte(2), 100_010_000_000_000_000_000_u128),
+    ];
+    let batch = batch_description(
+        transfers
+            .iter()
+            .map(|&(to, amount)| Entry {
+                to,
+                value: U256::from(amount),
+                data: Bytes::new(),
+            })
+            .collect(),
+    );
+    assert_eq!(
+        batch.children[0].native_display.as_deref(),
+        Some("100.49 ETH")
+    );
+    assert_eq!(
+        batch.children[1].native_display.as_deref(),
+        Some("100.01 ETH")
+    );
+    let cx = review_window(batch, cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for (ix, (recipient, amount)) in transfers.into_iter().enumerate() {
+            let mut call = window.within(("inferred-call", ix));
+            call.click("Recipient", cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                recipient.to_checksum(None)
+            );
+            call.click("native-amount", cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                amount.to_string()
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn blast_bridge_copies_empty_minimum_as_numeric_zero(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    sol! {
+        function bridgeERC20(address localToken, address remoteToken, uint256 amount, uint32 minGasLimit, bytes extraData);
+    }
+    let request = request(
+        address!("3a05e5d33d7ab3864d53aaec93c8301c1fa49115"),
+        &bridgeERC20Call {
+            localToken: USDC,
+            remoteToken: Address::repeat_byte(2),
+            amount: U256::from(1_000_000),
+            minGasLimit: 200_000,
+            extraData: Bytes::new(),
+        },
+        U256::ZERO,
+    );
+    let chain = chain(None);
+    let registry = registry(USDC);
+    let rates = TokenAnchorRateCache::new();
+    let intent =
+        build_walletconnect_review_intent(&request, context(&chain, &registry, &rates, &[], &[]));
+    let description = described(&intent);
+    let field = description
+        .fields
+        .iter()
+        .position(|row| row.label == "Min DAI if USDC/USDT")
+        .unwrap();
+    let cx = review_window(description.clone(), cx);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("field", field), cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "0");
+    });
+}
+
+#[gpui::test]
+fn ens_renewals_keep_controls_distinct_from_plain_text_and_literal_escapes(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    sol! {
+        function renew(string label, uint256 duration, bytes32 referrer);
+    }
+    let names = [
+        ("alice", "alice"),
+        (" alice", r#"" alice""#),
+        ("alice ", r#""alice ""#),
+        ("ali\u{200b}ce", r"ali\u{200b}ce"),
+        (r"ali\u{200b}ce", r"ali\\u{200b}ce"),
+        ("ali\nce", r"ali\nce"),
+        (r"ali\nce", r"ali\\nce"),
+        ("ali\u{202e}ce", r"ali\u{202e}ce"),
+    ];
+    let batch = batch_description(
+        names
+            .iter()
+            .map(|&(label, _)| Entry {
+                to: address!("59e16fccd424cc24e280be16e11bcd56fb0ce547"),
+                value: U256::ZERO,
+                data: Bytes::from(
+                    renewCall {
+                        label: label.into(),
+                        duration: U256::from(31_536_000),
+                        referrer: B256::ZERO,
+                    }
+                    .abi_encode(),
+                ),
+            })
+            .collect(),
+    );
+    let cx = review_window(batch, cx);
+    cx.simulate_resize(gpui::size(px(540.), px(2200.)));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        for (ix, (_, expected)) in names.into_iter().enumerate() {
+            window
+                .within(("inferred-call", ix))
+                .click(("field", 0_usize), cx);
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected);
+        }
+    });
 }

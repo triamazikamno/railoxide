@@ -13,14 +13,14 @@ use wallet_ops::{
 };
 
 use crate::assets::WalletIconSource;
-use crate::root::{format_token_amount_for_display, token_display_metadata};
+use crate::root::{token_display_metadata, tokens::TokenDisplayMetadata};
 
 use super::{
     WalletConnectRequestUi, fee::WalletConnectFeeReview,
     helpers::walletconnect_transaction_selector, requests::walletconnect_personal_message_bytes,
 };
 
-mod community;
+pub(super) mod community;
 
 const PERSONAL_SIGN_PREVIEW_MAX_CHARS: usize = 160;
 pub(super) const WALLETCONNECT_CRITICAL_PARTY_FULL_ADDRESS_MIN_WIDTH: Pixels = px(500.0);
@@ -189,6 +189,15 @@ pub(super) enum WalletConnectHeroSummary {
         description: Option<Box<community::Description>>,
     },
     None,
+}
+
+impl WalletConnectHeroSummary {
+    pub(super) fn description(&self) -> Option<&community::Description> {
+        match self {
+            Self::ContractCall { description, .. } => description.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -594,7 +603,7 @@ pub(super) fn build_walletconnect_intent<'a>(
     let usd_context = amount.usd().map(ToOwned::to_owned);
     let authorization = authorization_projection(action, &hero, &amount);
     WalletConnectIntentView {
-        native_currency: context.chain.native_currency.clone(),
+        native_currency: display_native_currency(context.chain),
         action,
         chain_id,
         hero,
@@ -661,25 +670,50 @@ pub(super) fn walletconnect_party_address_label(
     }
 }
 
+impl WalletConnectParty {
+    pub(super) fn review_address(&self, content_width: Pixels) -> super::ReviewAddress {
+        super::ReviewAddress {
+            address: self.address,
+            display: walletconnect_party_address_label(self.role, &self.address, content_width),
+            badge: walletconnect_party_badge_label(self.role, &self.badge),
+        }
+    }
+}
+
 pub(super) fn walletconnect_party_badge_label(
     role: WalletConnectPartyRole,
     badge: &WalletConnectPartyBadge,
 ) -> Option<String> {
-    if matches!(
-        role,
-        WalletConnectPartyRole::Spender | WalletConnectPartyRole::Contract
-    ) && matches!(badge, WalletConnectPartyBadge::NotInAddressBook)
-    {
-        return None;
+    badge.identity_label().or_else(|| {
+        (!matches!(
+            role,
+            WalletConnectPartyRole::Spender | WalletConnectPartyRole::Contract
+        ))
+        .then(|| "Not in address book".to_owned())
+    })
+}
+
+impl WalletConnectPartyBadge {
+    pub(super) fn review_address(&self, address: Address) -> super::ReviewAddress {
+        if matches!(self, Self::ThisWallet) {
+            super::ReviewAddress::compact(address, self.identity_label())
+        } else {
+            let mut value = super::ReviewAddress::full(address);
+            value.badge = self.identity_label();
+            value
+        }
     }
-    match badge {
-        WalletConnectPartyBadge::ThisWallet => Some("This wallet".to_owned()),
-        WalletConnectPartyBadge::YourAccount { label } => label.as_deref().map_or_else(
-            || Some("Your account".to_owned()),
-            |label| Some(format!("Your account · {label}")),
-        ),
-        WalletConnectPartyBadge::AddressBook { label } => Some(label.clone()),
-        WalletConnectPartyBadge::NotInAddressBook => Some("Not in address book".to_owned()),
+
+    fn identity_label(&self) -> Option<String> {
+        match self {
+            Self::ThisWallet => Some("This wallet".to_owned()),
+            Self::YourAccount { label } => label.as_deref().map_or_else(
+                || Some("Your account".to_owned()),
+                |label| Some(format!("Your account · {label}")),
+            ),
+            Self::AddressBook { label } => Some(label.clone()),
+            Self::NotInAddressBook => None,
+        }
     }
 }
 
@@ -884,15 +918,7 @@ fn resolve_transaction(
                 return resolved;
             };
             resolved.action = WalletConnectIntentAction::NativeTransfer;
-            resolved.amount = WalletConnectAmount::Native {
-                raw: native_value,
-                symbol: context.chain.native_currency.symbol.clone(),
-                display: context.chain.native_currency.format_amount(native_value),
-                usd: context
-                    .anchor_rates
-                    .cached_native_usd_micro_value(context.chain.chain_id, native_value)
-                    .map(format_usd_micro_value),
-            };
+            resolved.amount = native_amount_as_amount(context, native_value);
             resolved.icon = native_currency_icon_asset_path(context.chain.chain_id)
                 .map(WalletIconSource::embedded);
             resolved.hero_summary = WalletConnectHeroSummary::Amount;
@@ -1096,11 +1122,11 @@ fn add_contract_call(
     let description = context
         .description
         .and_then(|tree| community::resolve(tree, context, selected_account));
-    // Keep the warning until both review and authorization render the
-    // community description and its disclaimer.
-    resolved
-        .risks
-        .push(WalletConnectRisk::UndecodedContractCall { selector });
+    if description.is_none() {
+        resolved
+            .risks
+            .push(WalletConnectRisk::UndecodedContractCall { selector });
+    }
     resolved.hero_summary = WalletConnectHeroSummary::ContractCall {
         selector,
         description,
@@ -1166,7 +1192,35 @@ fn resolve_token_amount(
             None,
         );
     };
-    token_amount_on_chain(context, context.chain.chain_id, token, raw, allowance)
+    token_amount_on_chain(
+        context,
+        context.chain.chain_id,
+        token,
+        raw,
+        allowance,
+        TokenDisplayMetadata::format_amount,
+    )
+}
+
+// Dapps can supply metadata through wallet_watchAsset and wallet_addEthereumChain.
+const fn safe_metadata_character(c: char) -> bool {
+    !c.is_control() && !is_bidi_control(c) && !matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn display_native_currency(chain: &EffectiveChainConfig) -> railgun_ui::NativeCurrency {
+    let mut currency = chain.native_currency.clone();
+    if !currency.symbol.chars().all(safe_metadata_character) {
+        currency.symbol = "native units".into();
+    }
+    currency
+}
+
+fn exact_native_amount(currency: &railgun_ui::NativeCurrency, raw: U256) -> String {
+    format!(
+        "{} {}",
+        railgun_ui::format_scaled_amount(raw, currency.decimals),
+        currency.symbol
+    )
 }
 
 fn token_amount_on_chain(
@@ -1175,8 +1229,12 @@ fn token_amount_on_chain(
     token: Address,
     raw: U256,
     allowance: bool,
+    format_amount: fn(&TokenDisplayMetadata, U256) -> String,
 ) -> (WalletConnectAmount, Option<WalletIconSource>) {
-    let metadata = token_display_metadata(Some(context.token_registry), chain_id, &token);
+    let mut metadata = token_display_metadata(Some(context.token_registry), chain_id, &token);
+    if let Some(info) = &mut metadata {
+        info.symbol.retain(safe_metadata_character);
+    }
     if allowance && is_unlimited_allowance(raw) {
         return (
             WalletConnectAmount::Unlimited {
@@ -1218,13 +1276,8 @@ fn token_amount_on_chain(
             token,
             raw,
             decimals: metadata.decimals,
-            symbol: metadata.symbol.clone(),
-            display: format_token_amount_for_display(
-                chain_id,
-                token,
-                raw,
-                Some(context.token_registry),
-            ),
+            display: format_amount(&metadata, raw),
+            symbol: metadata.symbol,
             usd,
         },
         metadata.icon_path,
@@ -1232,10 +1285,11 @@ fn token_amount_on_chain(
 }
 
 fn native_amount(context: WalletConnectIntentContext<'_>, raw: U256) -> WalletConnectNativeAmount {
+    let currency = display_native_currency(context.chain);
     WalletConnectNativeAmount {
         raw,
-        symbol: context.chain.native_currency.symbol.clone(),
-        display: context.chain.native_currency.format_amount(raw),
+        display: exact_native_amount(&currency, raw),
+        symbol: currency.symbol,
         usd: context
             .anchor_rates
             .cached_native_usd_micro_value(context.chain.chain_id, raw)
@@ -1256,14 +1310,13 @@ fn native_amount_as_amount(
     }
 }
 
-fn party_for(
-    role: WalletConnectPartyRole,
+fn party_badge(
     address: Address,
     selected_account: Address,
     public_accounts: &[PublicAccountMetadata],
     public_address_book: &[PublicAddressBookEntry],
-) -> WalletConnectParty {
-    let badge = if address == selected_account {
+) -> WalletConnectPartyBadge {
+    if address == selected_account {
         WalletConnectPartyBadge::ThisWallet
     } else if let Some(account) = public_accounts
         .iter()
@@ -1285,7 +1338,22 @@ fn party_for(
         }
     } else {
         WalletConnectPartyBadge::NotInAddressBook
-    };
+    }
+}
+
+fn party_for(
+    role: WalletConnectPartyRole,
+    address: Address,
+    selected_account: Address,
+    public_accounts: &[PublicAccountMetadata],
+    public_address_book: &[PublicAddressBookEntry],
+) -> WalletConnectParty {
+    let badge = party_badge(
+        address,
+        selected_account,
+        public_accounts,
+        public_address_book,
+    );
     WalletConnectParty {
         role,
         address,

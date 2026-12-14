@@ -6,21 +6,27 @@ use erc7730::{
     Asset, Call, Failure, Field, Operation, TextBudget, Value, format,
     plan::{Formatter, NameSource},
 };
-use wallet_ops::{WalletConnectDecodedCallKind as Kind, is_bidi_control, sanitize_display_name};
+use wallet_ops::{WalletConnectDecodedCallKind as Kind, sanitize_display_name};
 
+use super::super::ReviewAddress;
 use super::{
     EffectiveChainConfig, WalletConnectAmount, WalletConnectIntentContext, WalletConnectRisk,
     token_amount_on_chain, token_operation_risks,
 };
+use crate::assets::WalletIconSource;
+
+mod view;
+
+const CALLDATA_PAGE_BYTES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::root::walletconnect) struct Description {
-    pub intent: String,
-    pub fields: Vec<Row>,
+pub(in crate::root) struct Description {
+    pub(in crate::root::walletconnect) intent: String,
+    pub(in crate::root::walletconnect) fields: Vec<Row>,
     /// A container can lose its rows while its children remain inspectable.
-    pub field_failure: Option<Failure>,
-    pub children: Vec<InferredCall>,
-    pub partial: bool,
+    pub(in crate::root::walletconnect) field_failure: Option<Failure>,
+    pub(in crate::root::walletconnect) children: Vec<InferredCall>,
+    pub(in crate::root::walletconnect) partial: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,9 +39,11 @@ pub(in crate::root::walletconnect) struct Row {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::root::walletconnect) enum FieldValue {
     Text(String),
+    Address(ReviewAddress),
     Amount {
         asset: Option<Asset>,
-        raw: Value,
+        icon: Option<WalletIconSource>,
+        raw: String,
         display: String,
     },
     Child(usize),
@@ -53,6 +61,7 @@ pub(in crate::root::walletconnect) enum Interpretation {
     BuiltIn {
         kind: Kind,
         token_amount: Option<Box<WalletConnectAmount>>,
+        token_icon: Option<WalletIconSource>,
         /// A descriptor's inferred sender never establishes the ERC-20 caller.
         allowance_owner: Option<&'static str>,
         /// Qualified here, never promoted to direct authority in the footer.
@@ -82,6 +91,7 @@ pub(super) fn resolve(
         selected_account,
         budget: TextBudget::default(),
     };
+    presentation.budget.charge(view::SECTION_TEXT_BYTES).ok()?;
     let mut description = presentation.prepare(tree).ok()?;
     presentation
         .populate(
@@ -117,6 +127,8 @@ impl<'a> Presentation<'a> {
     // Reserve the entire call tree, including hidden calls and wallet warnings,
     // before any calldata-sized community value can exhaust the shared budget.
     fn prepare(&mut self, tree: &erc7730::Description) -> Result<Description, Failure> {
+        self.budget
+            .charge(tree.children.len() * view::CHILD_TEXT_BYTES)?;
         let intent = self.label(&tree.format.intent)?;
         for field in tree.fields.iter().filter(|field| field.visible) {
             self.budget
@@ -129,13 +141,19 @@ impl<'a> Presentation<'a> {
                 let (native_display, interpretation) = self
                     .prepare_child(op)
                     .unwrap_or_else(|reason| (None, Interpretation::Opaque(reason)));
-                InferredCall {
+                // Even a matched child can become opaque during populate. Reserve
+                // one hex page per disclosure before any large field is formatted.
+                if !matches!(interpretation, Interpretation::BuiltIn { .. }) {
+                    self.budget
+                        .charge(2 + 2 * op.call.data.len().min(CALLDATA_PAGE_BYTES))?;
+                }
+                Ok(InferredCall {
                     call: op.call.clone(),
                     native_display,
                     interpretation,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, Failure>>()?;
         Ok(Description {
             intent,
             fields: Vec::new(),
@@ -207,13 +225,41 @@ impl<'a> Presentation<'a> {
         let label = |text: &str| sanitize_display_name(text).ok_or(Failure::Binding);
         let mut fields = Vec::new();
         for field in tree.fields.iter().filter(|field| field.visible) {
-            fields.push(Row {
+            let row = Row {
                 group: field.group.map(label).transpose()?,
                 label: label(&field.item.label)?,
                 value: self.value(field, sender)?,
-            });
+            };
+            // A swap path can be hidden and a symbol can name multiple contracts.
+            // Unknown amounts already include the contract in their raw fallback.
+            let contract = self.amount_contract(&row)?;
+            fields.push(row);
+            fields.extend(contract);
         }
         Ok(fields)
+    }
+
+    fn amount_contract(&mut self, row: &Row) -> Result<Option<Row>, Failure> {
+        let FieldValue::Amount {
+            asset: Some(asset), ..
+        } = row.value
+        else {
+            return Ok(None);
+        };
+        let chain_id = asset.chain_id;
+        let Some(token) = asset
+            .address
+            .filter(|token| self.context.token_registry.get(chain_id, token).is_some())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Row {
+            group: row.group.clone(),
+            label: self
+                .budget
+                .write(format_args!("Token · Chain {chain_id}"))?,
+            value: self.address_value(ReviewAddress::full(token))?,
+        }))
     }
 
     fn built_in(&mut self, call: &Call) -> Result<Option<Interpretation>, Failure> {
@@ -233,12 +279,12 @@ impl<'a> Presentation<'a> {
             _ => return Ok(None),
         };
         let approval = matches!(kind, Kind::Erc20Approve { .. });
-        let token_amount = token_amount
-            .map(|raw| {
-                self.token(call.chain_id, target, raw, approval)
-                    .map(Box::new)
-            })
-            .transpose()?;
+        let (token_amount, token_icon) = if let Some(raw) = token_amount {
+            let (amount, icon) = self.token(call.chain_id, target, raw, approval)?;
+            (Some(Box::new(amount)), icon)
+        } else {
+            (None, None)
+        };
         let allowance_owner = approval.then_some("Allowance owner unknown");
         if let Some(label) = allowance_owner {
             self.budget.charge(label.len())?;
@@ -247,6 +293,7 @@ impl<'a> Presentation<'a> {
         Ok(Some(Interpretation::BuiltIn {
             kind,
             token_amount,
+            token_icon,
             allowance_owner,
             warnings,
         }))
@@ -307,15 +354,56 @@ impl<'a> Presentation<'a> {
         if let Some(child) = field.child {
             return Ok(FieldValue::Child(child));
         }
-        if matches!(
-            field.item.formatter,
-            Formatter::Amount | Formatter::TokenAmount(_)
-        ) {
-            return self.amount(field);
+        match &field.item.formatter {
+            Formatter::Amount | Formatter::TokenAmount(_) => self.amount(field),
+            Formatter::AddressName {
+                sources,
+                sender_address,
+                ..
+            } if let Some(address) = field.value.address() => {
+                self.address(address, sources, sender_address, sender)
+            }
+            Formatter::TokenTicker(_) if let Some((token, symbol)) = self.known_ticker(field) => {
+                let mut value = ReviewAddress::full(token);
+                value.badge = Some(symbol.to_owned());
+                self.address_value(value)
+            }
+            Formatter::Raw | Formatter::Unspecified
+                if let Value::Address(address) = field.value =>
+            {
+                self.address(address, &[], &[], sender)
+            }
+            _ => {
+                let text = self.scalar(field)?;
+                self.argument_text(text).map(FieldValue::Text)
+            }
         }
-        let mut text = self.scalar(field, sender)?;
-        text.retain(|c| !c.is_control() && !is_bidi_control(c));
-        Ok(FieldValue::Text(text))
+    }
+
+    // Make invisible characters and literal escape sequences distinguishable
+    // in both the review and the clipboard. The scalar already paid for its UTF-8.
+    fn argument_text(&mut self, text: String) -> Result<String, Failure> {
+        let escaped = text.escape_debug();
+        let bytes = escaped.clone().map(char::len_utf8).sum::<usize>();
+        self.budget.charge(bytes - text.len())?;
+        // Right alignment makes leading spaces invisible without delimiters.
+        if text.starts_with(' ') || text.ends_with(' ') {
+            self.budget.charge(2)?;
+            return Ok(format!(r#""{escaped}""#));
+        }
+        if bytes == text.len() {
+            return Ok(text);
+        }
+        Ok(escaped.collect())
+    }
+
+    // The lookup address can be just the suffix of a bytes32 identifier.
+    // On a miss, let the scalar formatter preserve the original field.
+    fn known_ticker(&self, field: &Field) -> Option<(Address, &'a str)> {
+        let asset = field.asset?;
+        let token = asset.address?;
+        let info = self.context.token_registry.get(asset.chain_id, &token)?;
+        Some((token, &info.symbol))
     }
 
     fn amount(&mut self, field: &Field) -> Result<FieldValue, Failure> {
@@ -325,47 +413,51 @@ impl<'a> Presentation<'a> {
             Value::Int(n, _) => (n.unsigned_abs(), n.is_negative()),
             value => (value.uint().ok_or(Failure::Binding)?, false),
         };
+        let mut icon = None;
         let mut display = match field.asset {
             Some(Asset {
                 chain_id,
                 address: Some(token),
-            }) => match self.token(chain_id, token, raw, false)? {
-                WalletConnectAmount::KnownToken { display, .. }
-                | WalletConnectAmount::RawToken { display, .. } => display,
-                _ => return Err(Failure::Binding),
-            },
+            }) => {
+                let (amount, path) = self.token(chain_id, token, raw, false)?;
+                icon = path;
+                match amount {
+                    WalletConnectAmount::KnownToken { display, .. }
+                    | WalletConnectAmount::RawToken { display, .. } => display,
+                    _ => return Err(Failure::Binding),
+                }
+            }
             Some(Asset {
                 chain_id,
                 address: None,
-            }) => self.native(chain_id, raw)?,
+            }) => {
+                icon = railgun_ui::native_currency_icon_asset_path(chain_id)
+                    .map(WalletIconSource::embedded);
+                self.native(chain_id, raw)?
+            }
             None => self.budget.write(format_args!(
                 "{raw} raw token units (unknown token, decimals unknown)"
             ))?,
         };
+        // Copy the same integer used for display, even when it came from a byte slice.
+        let mut raw = raw.to_string();
         if negative {
             self.budget.charge(1)?;
+            raw.insert(0, '-');
             display.insert(0, '-');
         }
         Ok(FieldValue::Amount {
             asset: field.asset,
-            raw: field.value.clone(),
+            icon,
+            raw,
             display,
         })
     }
 
-    fn scalar(&mut self, field: &Field, sender: Sender) -> Result<String, Failure> {
+    fn scalar(&mut self, field: &Field) -> Result<String, Failure> {
         let value = &field.value;
         let number = || value.uint().ok_or(Failure::Binding);
         match &field.item.formatter {
-            Formatter::AddressName {
-                sources,
-                sender_address,
-                ..
-            } => {
-                if let Some(address) = value.address() {
-                    return self.address(address, sources, sender_address, sender);
-                }
-            }
             Formatter::NftName(_) => {
                 let collection = field
                     .asset
@@ -374,16 +466,6 @@ impl<'a> Presentation<'a> {
                 return self
                     .budget
                     .write(format_args!("{collection} #{}", number()?));
-            }
-            Formatter::TokenTicker(_) => {
-                if let Some(Asset {
-                    chain_id,
-                    address: Some(token),
-                }) = field.asset
-                    && let Some(info) = self.context.token_registry.get(chain_id, &token)
-                {
-                    return self.budget.write(format_args!("{} ({token})", info.symbol));
-                }
             }
             Formatter::Unit { base, decimals, .. } => {
                 let scaled = format::quantity(value, *decimals).ok_or(Failure::Binding)?;
@@ -420,7 +502,7 @@ impl<'a> Presentation<'a> {
         sources: &[NameSource],
         placeholders: &[Address],
         sender: Sender,
-    ) -> Result<String, Failure> {
+    ) -> Result<FieldValue, Failure> {
         if placeholders.contains(&address) {
             return match sender {
                 Sender::Transaction(from) => self
@@ -432,20 +514,30 @@ impl<'a> Presentation<'a> {
                 Sender::Inferred(None) => self
                     .budget
                     .write(format_args!("Sender unknown (encoded as {address})")),
-            };
+            }
+            .map(FieldValue::Text);
         }
-        if sources.contains(&NameSource::Local)
-            && let Some(entry) = self
-                .context
-                .public_address_book
-                .iter()
-                .find(|e| e.address == address)
-        {
-            return self
-                .budget
-                .write(format_args!("{} ({address})", entry.label));
+        let book = if sources.contains(&NameSource::Local) {
+            self.context.public_address_book
+        } else {
+            &[]
+        };
+        let badge = super::party_badge(
+            address,
+            self.selected_account,
+            self.context.public_accounts,
+            book,
+        );
+        self.address_value(badge.review_address(address))
+    }
+
+    fn address_value(&mut self, mut value: ReviewAddress) -> Result<FieldValue, Failure> {
+        self.budget.charge(value.display.len())?;
+        if let Some(badge) = &mut value.badge {
+            self.budget.charge(badge.len())?;
+            badge.retain(super::safe_metadata_character);
         }
-        self.budget.write(format_args!("{address}"))
+        Ok(FieldValue::Address(value))
     }
 
     fn label(&mut self, text: &str) -> Result<String, Failure> {
@@ -459,10 +551,9 @@ impl<'a> Presentation<'a> {
                 .budget
                 .write(format_args!("{raw} raw native units (decimals unknown)"));
         };
-        let units = &chain.native_currency;
-        self.budget.charge(units.symbol.len())?;
-        let display = units.format_amount(raw);
-        self.budget.charge(display.len() - units.symbol.len())?;
+        let currency = super::display_native_currency(chain);
+        let display = super::exact_native_amount(&currency, raw);
+        self.budget.charge(display.len())?;
         Ok(display)
     }
 
@@ -472,11 +563,18 @@ impl<'a> Presentation<'a> {
         token: Address,
         raw: U256,
         allowance: bool,
-    ) -> Result<WalletConnectAmount, Failure> {
+    ) -> Result<(WalletConnectAmount, Option<WalletIconSource>), Failure> {
         if let Some(info) = self.context.token_registry.get(chain_id, &token) {
             self.budget.charge(info.symbol.len())?;
         }
-        let (amount, _) = token_amount_on_chain(self.context, chain_id, token, raw, allowance);
+        let (amount, icon) = token_amount_on_chain(
+            self.context,
+            chain_id,
+            token,
+            raw,
+            allowance,
+            super::TokenDisplayMetadata::format_exact_amount,
+        );
         match &amount {
             WalletConnectAmount::KnownToken { display, .. }
             | WalletConnectAmount::RawToken { display, .. }
@@ -488,6 +586,6 @@ impl<'a> Presentation<'a> {
         if let Some(usd) = amount.usd() {
             self.budget.charge(usd.len())?;
         }
-        Ok(amount)
+        Ok((amount, icon))
     }
 }

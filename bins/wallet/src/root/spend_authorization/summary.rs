@@ -6,6 +6,7 @@ use ui::controls::AppNoticeTone;
 use crate::assets::WalletIconSource;
 use crate::root::amount_privacy::AmountPrivacyPresentation;
 use crate::root::ui_helpers::network_name;
+use crate::root::walletconnect::{CommunityDescription, ReviewField};
 
 use super::summary_view::spend_authorization_recipient_display;
 
@@ -20,6 +21,7 @@ pub(in crate::root) struct SpendAuthorizationSummary {
     pub(super) rows: Vec<SpendAuthorizationSummaryRow>,
     pub(super) compact_rows: bool,
     pub(super) warnings: Vec<Arc<str>>,
+    pub(in crate::root) community_description: Option<Box<CommunityDescription>>,
     pub(super) payload: Option<SpendAuthorizationPayload>,
     requires_explicit_review: bool,
     pub(super) steps: Option<SpendAuthorizationSteps>,
@@ -46,6 +48,7 @@ impl SpendAuthorizationSummary {
             rows,
             compact_rows: false,
             warnings: Vec::new(),
+            community_description: None,
             payload: None,
             requires_explicit_review: false,
             steps: None,
@@ -113,6 +116,17 @@ impl SpendAuthorizationSummary {
         hints: Option<AmountPrivacyPresentation>,
     ) -> Self {
         self.privacy_hints = hints.map(AmountPrivacyPresentation::factors_only);
+        self
+    }
+
+    pub(in crate::root) fn with_community_description(
+        mut self,
+        description: Option<&CommunityDescription>,
+    ) -> Self {
+        if let Some(description) = description {
+            self.community_description = Some(Box::new(description.clone()));
+            self = self.with_compact_rows();
+        }
         self
     }
 
@@ -785,6 +799,7 @@ pub(in crate::root) struct SpendAuthorizationSummaryRow {
     pub(super) value_network: Option<SpendAuthorizationLabel>,
     pub(super) icon_path: Option<WalletIconSource>,
     pub(super) shortened_copyable: bool,
+    pub(super) review_field: Option<Box<ReviewField>>,
     /// The shortened form a shortened, copyable value shows, when it isn't the default one.
     short: Option<Arc<str>>,
     /// What a shortened, copyable value follows and what its copy control calls it, such as an
@@ -873,6 +888,7 @@ impl SpendAuthorizationSummaryRow {
             value_network: None,
             icon_path: None,
             shortened_copyable: false,
+            review_field: None,
             short: None,
             copyable_account: None,
             delta: None,
@@ -903,6 +919,12 @@ impl SpendAuthorizationSummaryRow {
     pub(in crate::root) fn with_icon(mut self, icon_path: Option<WalletIconSource>) -> Self {
         self.icon_path = icon_path;
         self
+    }
+
+    pub(in crate::root) fn review_field(label: &str, field: ReviewField) -> Self {
+        let mut row = Self::new(label, field.value());
+        row.review_field = Some(Box::new(field));
+        row
     }
 
     pub(in crate::root) const fn with_shortened_copyable(mut self) -> Self {
