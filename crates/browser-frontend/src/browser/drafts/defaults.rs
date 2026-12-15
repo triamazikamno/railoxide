@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub(super) fn select_private_output(
     input: &mut Value,
@@ -27,6 +27,14 @@ pub(super) fn select_default_signer(input: &mut Value, options: &Value) -> bool 
     }
     input["delivery"]["signer"] = signer.into();
     true
+}
+
+/// Must list every field of the desktop's draft input: an estimate counts as current only while the
+/// desktop's echo equals this input.
+pub(super) fn public_input(account: &str, chain_id: &Value, kind: &str) -> Value {
+    json!({"account":account, "chain_id":chain_id, "kind":kind,
+        "asset":"native", "amount":"", "recipient":"", "address_book_entry":null,
+        "fee":{"mode":"normal"}, "approval":"exact", "max":false})
 }
 
 pub(super) fn select_public_mode(input: &mut Value, kind: &str, mimic_railway: bool) {

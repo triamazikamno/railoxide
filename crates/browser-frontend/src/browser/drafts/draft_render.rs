@@ -218,6 +218,7 @@ impl GatewayView {
             .when(!shield, |this| {
                 this.child(
                     div()
+                        .on_action(cx.listener(Self::sign_draft_on_enter))
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -252,6 +253,7 @@ impl GatewayView {
             })
             .child(
                 div()
+                    .on_action(cx.listener(Self::sign_draft_on_enter))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -314,21 +316,25 @@ impl GatewayView {
                 );
         }
         fields = fields.child(
-            GasFeeEditor::new(
-                "draft-gas",
-                &form.max_fee,
-                &form.priority_fee,
-                cx.listener(|this, event: &GasFeeEditorEvent, window, cx| {
-                    this.handle_draft_gas_fee(*event, window, cx);
-                }),
-            )
-            .mode(if form.input["fee"]["mode"] == "custom" {
-                GasFeeMode::Custom
-            } else {
-                GasFeeMode::Auto
-            })
-            .quote(self.draft_gas_quote())
-            .refreshing(ready.is_none_or(|draft| draft.status == "estimating")),
+            div()
+                .on_action(cx.listener(Self::sign_draft_on_enter))
+                .child(
+                    GasFeeEditor::new(
+                        "draft-gas",
+                        &form.max_fee,
+                        &form.priority_fee,
+                        cx.listener(|this, event: &GasFeeEditorEvent, window, cx| {
+                            this.handle_draft_gas_fee(*event, window, cx);
+                        }),
+                    )
+                    .mode(if form.input["fee"]["mode"] == "custom" {
+                        GasFeeMode::Custom
+                    } else {
+                        GasFeeMode::Auto
+                    })
+                    .quote(self.draft_gas_quote())
+                    .refreshing(ready.is_none_or(|draft| draft.status == "estimating")),
+                ),
         );
         if let Some(estimate) = estimate {
             fields = fields.child(estimated_fees(

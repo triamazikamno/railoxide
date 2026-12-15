@@ -184,11 +184,7 @@ impl GatewayView {
                 && json_chain_id(&draft.input["chain_id"]) == Some(chain)
         });
         let mut input = existing.map_or_else(
-            || {
-                json!({"account":account, "chain_id":chain_json(chain), "kind":kind,
-            "asset":"native", "amount":"", "recipient":"", "address_book_entry":null,
-            "fee":{"mode":"normal"}, "max":false})
-            },
+            || defaults::public_input(&account, &chain_json(chain), kind),
             |draft| draft.input.clone(),
         );
         defaults::select_public_mode(

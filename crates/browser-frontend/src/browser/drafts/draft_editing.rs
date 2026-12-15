@@ -440,6 +440,25 @@ impl GatewayView {
         self.handoff_open = true;
         cx.notify();
     }
+    /// Enter in a Public form's text field signs, unless it picks a recipient.
+    pub(super) fn sign_draft_on_enter(
+        &mut self,
+        _: &gpui_component::input::Enter,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let picking = self
+            .draft_form
+            .as_ref()
+            .is_some_and(|form| form.recipient_index.is_some());
+        let estimated = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.estimate.is_object());
+        if estimated && !picking {
+            self.submit_draft(cx);
+        }
+    }
     pub(super) fn dismiss_draft(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(draft) = &self.draft {
             send(&json!({"action":"dismiss", "draft_id":draft.id}));

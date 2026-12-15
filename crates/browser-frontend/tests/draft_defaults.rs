@@ -62,7 +62,7 @@ fn self_broadcast_signer_default_fills_only_a_blank_choice() {
 #[test]
 fn shield_defaults_follow_saved_preference_but_preserve_manual_profile() {
     for saved in [false, true] {
-        let mut input = json!({"kind":"shield"});
+        let mut input = defaults::public_input("public", &1.into(), "shield");
         defaults::select_public_mode(&mut input, "shield", saved);
         assert_eq!(input["mimic_railway"], saved);
 

@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "../../../../browser-frontend/src/browser/drafts/defaults.rs"]
+#[allow(dead_code)]
+mod extension_defaults;
+
 #[test]
 fn private_execution_requires_native_approval_and_keeps_uncertain_outcomes_terminal() {
     use crate::gateway::GatewayPrivateDraftResult;
@@ -45,6 +49,17 @@ fn private_execution_requires_native_approval_and_keeps_uncertain_outcomes_termi
     );
     assert!(!terminal.can_retry);
     assert!(!observer.approve_review());
+}
+
+#[test]
+fn new_extension_drafts_round_trip_unchanged() {
+    // The extension ignores the estimate of a draft whose echoed input differs from its form.
+    for kind in ["send", "shield"] {
+        let mut input = extension_defaults::public_input("public", &1.into(), kind);
+        extension_defaults::select_public_mode(&mut input, kind, false);
+        let parsed: GatewayDraftPayload = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), input);
+    }
 }
 
 #[test]
