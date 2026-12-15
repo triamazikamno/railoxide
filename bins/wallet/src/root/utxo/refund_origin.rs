@@ -4,9 +4,8 @@ use super::*;
 use crate::root::dialogs::PublicAccountDialogKind;
 
 impl WalletRoot {
-    /// Add to Public… of the refund dialog: checks again, from local data, that no swap use the
-    /// registration would stop is unresolved, then requests the registration's authorization
-    /// over the dialog. Stealth accounts stays closed.
+    /// Add to Public… of the refund dialog: rechecks the local registration conditions,
+    /// then requests authorization over the dialog. Stealth accounts stays closed.
     pub(super) fn add_blocked_shield_refund_origin_to_public(
         &mut self,
         utxo_id: BlockedShieldRescueUtxoId,

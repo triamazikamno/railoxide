@@ -5,7 +5,9 @@ use super::{
 use crate::root::private_swap::{SwapUseWait, registration_swap_wait};
 use gpui_component::WindowExt as _;
 use wallet_ops::BlockedShieldRescueUtxoId;
-use wallet_ops::vault::{PublicAccountMetadata, PublicAccountStatus};
+use wallet_ops::vault::{
+    ExecutorRecord, PublicAccountMetadata, PublicAccountStatus, SwapDestinationOutcome, SwapUseRole,
+};
 
 #[cfg(test)]
 mod tests;
@@ -126,20 +128,42 @@ impl StealthAccountsView {
         if self.job.is_some() || !self.session_is_current(cx) {
             return;
         }
-        let Some((index, address)) = self
+        let Some((record, address)) = self
             .records
             .iter()
             .find(|record| record.operation() == operation)
-            .and_then(|record| Some((record.index(), record.address()?)))
+            .and_then(|record| Some((record, record.address()?)))
         else {
             return;
         };
-        self.request_authorization(StealthAction::AddToPublic { operation, refund },
-            SpendAuthorizationSummary::new("Add to Public", "This address becomes available for normal Public actions and balance refreshes on this chain. Adding it moves no funds and does not cancel pending operations or give sites access.", vec![
-                SpendAuthorizationSummaryRow::new("Account", format!("#{index}")),
-                SpendAuthorizationSummaryRow::new("Address", address.to_checksum(None)).with_shortened_copyable(),
-                SpendAuthorizationSummaryRow::new("Chain", railgun_ui::chain_name(self.session.chain_id).map_or_else(|| self.session.chain_id.to_string(), str::to_owned)),
-            ]), window, cx);
+        let mut summary = SpendAuthorizationSummary::new(
+            "Add to Public",
+            "This address becomes available for normal Public actions and balance refreshes on this chain. Adding it moves no funds and does not cancel pending operations or give sites access.",
+            vec![
+                SpendAuthorizationSummaryRow::new("Account", format!("#{}", record.index())),
+                SpendAuthorizationSummaryRow::new("Address", address.to_checksum(None))
+                    .with_shortened_copyable(),
+                SpendAuthorizationSummaryRow::new(
+                    "Chain",
+                    railgun_ui::chain_name(self.session.chain_id)
+                        .map_or_else(|| self.session.chain_id.to_string(), str::to_owned),
+                ),
+            ],
+        );
+        if refund.is_some()
+            && let Some(chain) = unconfirmed_bridge_source(record)
+        {
+            let network = crate::root::ui_helpers::network_name(chain);
+            summary = summary.with_warnings(vec![format!(
+                "Delivery from {network} is unconfirmed. Adding this account to Public stops further signing for this swap on both networks. Already signed orders can still fill."
+            ).into()]);
+        }
+        self.request_authorization(
+            StealthAction::AddToPublic { operation, refund },
+            summary,
+            window,
+            cx,
+        );
     }
 
     pub(super) fn continue_public_registration(
@@ -231,5 +255,21 @@ impl StealthAccountsView {
             root.focus_public_account_search_on_render = true;
             cx.notify();
         });
+    }
+}
+
+/// Only the active use can be interrupted by registering this destination in Public.
+fn unconfirmed_bridge_source(record: &ExecutorRecord) -> Option<u64> {
+    let swap_use = record.swap_use(record.active_swap_use()?)?;
+    if swap_use.is_stopped() {
+        return None;
+    }
+    match swap_use.role() {
+        SwapUseRole::Destination {
+            origin_chain,
+            outcome: None | Some(SwapDestinationOutcome::Unfilled),
+            ..
+        } => Some(*origin_chain),
+        _ => None,
     }
 }

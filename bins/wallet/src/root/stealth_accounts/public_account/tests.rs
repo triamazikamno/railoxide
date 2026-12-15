@@ -2083,6 +2083,39 @@ fn refund_dialog_follows_the_origin_lookup(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+/// A private Bridge destination without a delivery outcome or a session on the source chain.
+fn refund_destination(fixture: &StealthAccountsFixture) -> (ExecutorOperationId, u32) {
+    let operation = ExecutorOperationId::random().unwrap();
+    let record = fixture
+        .records
+        .reserve_swap_destination(
+            operation,
+            fixture.delegate,
+            wallet_ops::vault::SwapDestinationRecord {
+                origin_chain: 137,
+                origin_operation: ExecutorOperationId::random().unwrap(),
+                destination_token: alloy::primitives::Address::repeat_byte(0x55),
+                outcome: None,
+            },
+        )
+        .unwrap();
+    let (_, signer) = fixture
+        .vault
+        .executor_spend_signers_for_session(
+            &mut fixture.vault.create_spend_grant(PASSWORD).unwrap(),
+            &fixture.view_session,
+            None,
+            1,
+            record.index(),
+        )
+        .unwrap();
+    fixture
+        .records
+        .bind_address(operation, signer.address())
+        .unwrap();
+    (operation, record.index())
+}
+
 /// Add to Public… of a stealth origin registers it from the refund dialog. Stealth accounts
 /// stays closed, the dialog stays, and the origin is looked up again in the reloaded Public
 /// accounts. Stop of a running registration leaves Add to Public available.
@@ -2095,7 +2128,8 @@ fn refund_adds_a_stealth_origin_to_public_from_the_dialog(cx: &mut TestAppContex
     let entered = runtime.enter();
     let (fixture, cx) = stealth_accounts_fixture(&runtime, cx);
     let (root, panel, records) = (&fixture.root, &fixture.panel, &fixture.records);
-    let operation = fixture.operations[1];
+    let (operation, index) = refund_destination(&fixture);
+    panel.update(cx, |panel, _| panel.reload_records());
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
@@ -2107,10 +2141,7 @@ fn refund_adds_a_stealth_origin_to_public_from_the_dialog(cx: &mut TestAppContex
     hold_refund_utxo(root, cx);
     open_refund_dialog(
         root,
-        blocked_refund(BlockedShieldRescueBlocker::OriginStealth {
-            operation,
-            index: 1,
-        }),
+        blocked_refund(BlockedShieldRescueBlocker::OriginStealth { operation, index }),
         cx,
     );
 

@@ -253,13 +253,9 @@ pub(in crate::root) fn registration_swap_wait(
     };
     match swap_use.role() {
         SwapUseRole::Source { .. } => {}
-        // The delivery's orders are on the origin chain's record. The outcome they reported
-        // here tells whether the account still waits for them.
-        // shortcut: a refunded delivery (`Unfilled`) waits for good, and the Stealth accounts
-        // sheet's Add to Public is the way out. Read the linked origin record if this is hit.
-        SwapUseRole::Destination { outcome, .. } => {
-            return (!delivered(outcome)).then_some(SwapUseWait::Unsettled);
-        }
+        // A private Bridge destination can refund on this chain. Add to Public warns
+        // about unconfirmed delivery at authorization, and signing checks the local nonce.
+        SwapUseRole::Destination { .. } => return None,
         // shortcut: proceeds the proxy holds wait until withdrawn, with the same way out.
         // A draft with nothing signed has sent nothing, so registration may end it.
         SwapUseRole::PublicSourceDestination { swap, outcome, .. } => {
