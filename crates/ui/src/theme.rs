@@ -106,7 +106,7 @@ fn apply_surface_colors(colors: &mut ThemeColor) {
     colors.popover_foreground = rgb(TEXT);
     colors.ring = rgb(PRIMARY);
     colors.selection = rgb(SELECTED_SURFACE).alpha(0.45);
-    colors.overlay = rgb(OVERLAY);
+    colors.overlay = rgb(OVERLAY).alpha(0.95);
     colors.window_border = rgb(BORDER);
 }
 

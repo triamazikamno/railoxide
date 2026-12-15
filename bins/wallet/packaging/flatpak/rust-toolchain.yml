@@ -10,20 +10,20 @@ sources:
   - type: archive
     only-arches:
       - x86_64
-    url: https://static.rust-lang.org/dist/2026-10-15/rust-1.99.1-x86_64-unknown-linux-gnu.tar.xz
-    sha256: 231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
+    url: https://static.rust-lang.org/dist/2026-11-27/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz
+    sha256: cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
     dest: rust-toolchain
     strip-components: 1
   - type: archive
-    url: https://static.rust-lang.org/dist/2026-10-15/rust-std-1.99.1-wasm32-unknown-unknown.tar.xz
-    sha256: 5f628f857dd00a8aa3fcac2e275665d2782066a5795274ed124c5b560f46423c
+    url: https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz
+    sha256: 8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1
     dest: rust-wasm-std
     strip-components: 1
   - type: archive
     only-arches:
       - aarch64
-    url: https://static.rust-lang.org/dist/2026-10-15/rust-1.99.1-aarch64-unknown-linux-gnu.tar.xz
-    sha256: a48fb1e853be56ce9b8e2751f5464dbd5e16440cd81e237920f3a5e7e806333e
+    url: https://static.rust-lang.org/dist/2026-11-27/rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz
+    sha256: 480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153
     dest: rust-toolchain
     strip-components: 1
 cleanup:

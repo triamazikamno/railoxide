@@ -84,7 +84,6 @@ broadcaster-monitor = { path = "../broadcaster-monitor" }
 local-db = { workspace = true }
 merkletree = { workspace = true }
 poi = { workspace = true }
-public-broadcaster-protocol = { workspace = true }
 protobuf = { workspace = true, optional = true }
 railgun-wallet = { workspace = true }
 railgun-ui = { path = "../railgun-ui" }

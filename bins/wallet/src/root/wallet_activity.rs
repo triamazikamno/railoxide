@@ -1835,18 +1835,27 @@ impl WalletRoot {
                 .w(width)
                 .max_h(dialog_max_height(window))
                 .title(app_strong_text("Clear history"))
-                .child(content)
-                .footer(styled_dialog_footer(
-                    "Clear",
-                    true,
-                    ButtonVariant::Danger,
-                    !ready,
-                ))
-                .on_ok(move |_, window, cx| {
-                    ok_root.update(cx, |root, cx| {
-                        root.confirm_wallet_activity_clear(window, cx)
-                    })
-                })
+                // Enter in a filter or on Close must not clear. Only the Clear button does, whose
+                // Confirm the footer handles.
+                .child(ui::dialog::enter_activates(content))
+                .footer(
+                    div()
+                        .on_action(move |_: &gpui_component::dialog::Confirm, window, cx| {
+                            ok_root.update(cx, |root, cx| {
+                                if root.confirm_wallet_activity_clear(window, cx) {
+                                    root.wallet_activity.clear_form = None;
+                                    window.close_dialog(cx);
+                                }
+                            });
+                        })
+                        .child(styled_dialog_footer(
+                            "Clear",
+                            true,
+                            ButtonVariant::Danger,
+                            !ready,
+                        )),
+                )
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, cx| {
                     close_root.update(cx, |root, cx| {
                         root.wallet_activity.clear_form = None;

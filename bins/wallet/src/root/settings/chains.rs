@@ -41,14 +41,18 @@ impl super::WalletRoot {
         let width = (window.viewport_size().width * 0.92).min(window.rem_size() * 40.0);
         let height = (window.viewport_size().height * 0.65).min(window.rem_size() * 28.0);
         window.open_wallet_dialog(cx, move |dialog, _, _| {
-            dialog.title("Chain settings").w(width).child(
-                // The list renders at its natural height, so the dialog body scrolls it.
-                div()
-                    .id("chain-settings-dialog-body")
-                    .h(height)
-                    .overflow_y_scroll()
-                    .child(dialog_editor.clone()),
-            )
+            dialog
+                .title("Chain settings")
+                .w(width)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
+                .child(
+                    // The list renders at its natural height, so the dialog body scrolls it.
+                    div()
+                        .id("chain-settings-dialog-body")
+                        .h(height)
+                        .overflow_y_scroll()
+                        .child(dialog_editor.clone()),
+                )
         });
         editor.update(cx, |editor, cx| {
             editor.set_pricing_status(

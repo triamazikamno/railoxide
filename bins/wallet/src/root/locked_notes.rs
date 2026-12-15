@@ -58,7 +58,7 @@ pub(super) fn open_locked_notes_dialog(
         let dialog = dialog
             .w(width)
             .max_h(dialog_max_height(window))
-            .on_ok(|_, _, _| false)
+            .on_ok(crate::root::ui_helpers::confirm_focused_control)
             .title(app_strong_text("Locked notes"))
             .child(
                 div()
@@ -534,7 +534,8 @@ impl LockedNotesView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
+                        .child(ui::dialog::focus_on_appear(
+                            "locked-notes-cancel-release-focus",
                             app_button(
                                 SharedString::from(format!("locked-notes-cancel-release-{id}")),
                                 "Cancel",
@@ -545,7 +546,7 @@ impl LockedNotesView {
                                 this.releasing = None;
                                 cx.notify();
                             })),
-                        )
+                        ))
                         .child(
                             app_button(
                                 SharedString::from(format!("locked-notes-confirm-release-{id}")),

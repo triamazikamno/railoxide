@@ -117,17 +117,18 @@ impl WalletStartupRoot {
                 .max_h(dialog_max_height)
                 .margin_top(px(16.0))
                 .title(app_strong_text("Startup Settings"))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .child(content)
         });
     }
 
     pub(super) fn render_splash(
         &self,
-        window: &Window,
-        cx: &Context<'_, Self>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let root = cx.entity();
+        let settings_open = window.has_active_dialog(cx);
         let has_error = self.error.is_some();
         let accent = if has_error {
             theme::DANGER
@@ -309,16 +310,21 @@ impl WalletStartupRoot {
                             )
                         })
                         .when(action_state.retry, |this| {
-                            this.child(
-                                app_button("wallet-startup-retry", "Retry startup")
-                                    .primary()
-                                    .disabled(!action_state.maintenance_actions_enabled)
-                                    .on_click(move |_event, window, cx| {
-                                        retry_root.update(cx, |root, cx| {
-                                            root.retry_startup(window, cx);
-                                        });
-                                    }),
-                            )
+                            let retry = app_button("wallet-startup-retry", "Retry startup")
+                                .primary()
+                                .disabled(!action_state.maintenance_actions_enabled)
+                                .on_click(move |_event, window, cx| {
+                                    retry_root.update(cx, |root, cx| {
+                                        root.retry_startup(window, cx);
+                                    });
+                                });
+                            // Startup Settings can open over this screen and keeps focus then.
+                            this.child(if settings_open {
+                                retry.into_any_element()
+                            } else {
+                                ui::dialog::focus_on_appear("wallet-startup-retry-focus", retry)
+                                    .into_any_element()
+                            })
                         }),
                 )
             })
@@ -376,10 +382,14 @@ impl WalletStartupRoot {
         }
     }
 
-    pub(in crate::root) fn toggle_network_status_from_shortcut(&self, cx: &mut Context<'_, Self>) {
+    pub(in crate::root) fn toggle_network_status_from_shortcut(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(root) = self.wallet_root.clone() {
             root.update(cx, |root, cx| {
-                root.toggle_network_status_from_shortcut(cx);
+                root.toggle_network_status_from_shortcut(window, cx);
             });
         }
     }

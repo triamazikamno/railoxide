@@ -178,18 +178,16 @@ fn built_in_draft(settings: &WalletSettings, id: u64) -> Result<ChainDraft, Stri
             private.indexed_wallet_block_range,
         ),
     ] {
-        draft.fields.insert(
-            field,
-            value.map(|value| value.to_string()).unwrap_or_default(),
-        );
+        draft
+            .fields
+            .insert(field, value.map_or_default(|value| value.to_string()));
     }
     draft.fields.insert(
         ChainField::SponsoredBundleRelays,
         private
             .sponsored_bundle_relays
             .as_ref()
-            .map(|values| values.join("\n"))
-            .unwrap_or_default(),
+            .map_or_default(|values| values.join("\n")),
     );
     Ok(draft)
 }
@@ -235,30 +233,26 @@ fn inherited_draft(settings: &WalletSettings, id: u64) -> Result<ChainDraft, Str
         return Ok(draft);
     }
     // With the override removed above, a built-in chain resolves to its preset endpoints.
-    draft.rpc_endpoints = presets::EvmPreset::for_chain(id)
-        .map(|preset| {
-            preset
-                .rpc_endpoints
-                .into_iter()
-                .map(RpcEndpointDraft::new)
-                .collect()
-        })
-        .unwrap_or_default();
+    draft.rpc_endpoints = presets::EvmPreset::for_chain(id).map_or_default(|preset| {
+        preset
+            .rpc_endpoints
+            .into_iter()
+            .map(RpcEndpointDraft::new)
+            .collect()
+    });
     for (field, value) in [
         (
             ChainField::WrappedNativeToken,
             chain
                 .wrapped_native_token
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
+                .map_or_default(|value| value.to_string()),
         ),
         (
             ChainField::MulticallContract,
             chain
                 .rpc_route
                 .multicall()
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
+                .map_or_default(|value| value.to_string()),
         ),
     ] {
         draft.fields.insert(field, value);
@@ -292,8 +286,7 @@ fn inherited_draft(settings: &WalletSettings, id: u64) -> Result<ChainDraft, Str
         private
             .sync
             .quick_sync_endpoint
-            .map(|url| url.to_string())
-            .unwrap_or_default(),
+            .map_or_default(|url| url.to_string()),
     );
     draft.fields.insert(
         ChainField::SponsoredBundleRelays,
@@ -445,10 +438,9 @@ fn fill_general_draft(
             gas.gas_price_buffer_denominator,
         ),
     ] {
-        draft.fields.insert(
-            field,
-            value.map(|value| value.to_string()).unwrap_or_default(),
-        );
+        draft
+            .fields
+            .insert(field, value.map_or_default(|value| value.to_string()));
     }
 }
 

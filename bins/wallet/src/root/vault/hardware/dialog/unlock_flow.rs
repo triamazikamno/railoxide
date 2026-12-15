@@ -207,9 +207,11 @@ impl WalletRoot {
             let identity = Rc::downgrade(&lease);
             let close_root = root.clone();
             let content_root = root.clone();
+            let confirm_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                // Enter outside the content, such as on Close, goes to the focused control.
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(app_strong_text(format!("{device_label} wallet")))
                 .on_close(move |_event, window, cx| {
@@ -227,7 +229,12 @@ impl WalletRoot {
                         .id("hardware-profile-unlock-content")
                         .role(gpui::accesskit::Role::Group)
                         .aria_label(format!("{device_label} wallet"))
-                        .track_focus(&dialog_content_focus),
+                        .track_focus(&dialog_content_focus)
+                        .on_action(move |_: &gpui_component::dialog::Confirm, window, cx| {
+                            confirm_root.update(cx, |root, cx| {
+                                root.confirm_hardware_profile_unlock_dialog(window, cx);
+                            });
+                        }),
                 )
         });
         content_focus.focus(window, cx);
@@ -268,6 +275,33 @@ impl WalletRoot {
             });
         }
         cx.notify();
+    }
+
+    /// Enter in the unlock dialog's content while no button there has focus. Inputs submit
+    /// through their own subscriptions, so this skips them, except for a PIN, which has no input.
+    #[cfg(feature = "hardware")]
+    fn confirm_hardware_profile_unlock_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let unlock = &self.hardware_profile_unlock;
+        if unlock.trezor_pin_matrix_prompt.is_some() {
+            self.submit_trezor_pin_matrix_positions(cx);
+            return;
+        }
+        let input_focused = [
+            &self.hardware_profile.password_input,
+            &self.hardware_profile.trezor_app_passphrase_input,
+        ]
+        .into_iter()
+        .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        if input_focused || unlock.unlock_warning.is_some() {
+            return;
+        }
+        if unlock.session.is_none() {
+            self.unlock_hardware_profile_from_dialog(window, cx);
+        }
     }
 
     #[cfg(feature = "hardware")]

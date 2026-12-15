@@ -636,6 +636,53 @@ fn confirming_clear_history_clears_the_chosen_age_and_kinds(cx: &mut TestAppCont
     close(root, cx, &path);
 }
 
+/// Focus starts on Cancel, then come Clear and the dialog's Close.
+#[gpui::test]
+fn enter_clears_history_only_on_the_clear_button(cx: &mut TestAppContext) {
+    let path = temp_wallet_db_root("activity-clear-keys");
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let stand_in = ActivityStandIn {
+        chain_id: 1,
+        ..ActivityStandIn::default()
+    };
+    let (root, cx) = activity_root(&path, &runtime, stand_in, cx);
+    let settle = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    // Controls click on key up.
+    let press = |cx: &mut VisualTestContext, key: &'static str| {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    };
+    for (tabs, control, cleared) in [(2, "Close", 0), (1, "Clear", 1)] {
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_wallet_activity_clear_dialog(window, cx);
+            });
+        });
+        settle(cx);
+        for _ in 0..tabs {
+            press(cx, "tab");
+        }
+        press(cx, "enter");
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx), "{control} closes the dialog");
+            let activity = &root.read(cx).wallet_activity;
+            assert_eq!(activity.clear_requests.len(), cleared, "Enter on {control}");
+            assert!(activity.clear_days_input().is_none());
+        });
+    }
+    close(root, cx, &path);
+}
+
 #[test]
 fn activity_values_amounts_and_fees_at_todays_price_where_one_is_known() {
     use wallet_ops::vault::{ActivityAsset, ActivityDirection, ActivityFee, ActivityLeg};

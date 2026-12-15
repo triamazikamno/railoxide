@@ -81,7 +81,7 @@ impl PrivateSwapsView {
             dialog
                 .w(width)
                 .max_h(dialog_max_height(window))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .title(app_strong_text(TITLE))
                 // The footer stays in view while the body scrolls.
                 .child(render_body().w(content_width).min_w_0())

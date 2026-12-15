@@ -2,7 +2,7 @@
 use crate::controls::{
     app_button, app_input, app_input_group, app_muted_text, app_strong_text, app_text,
 };
-use crate::dialog::WalletDialogExt as _;
+use crate::dialog::{WalletDialogExt as _, action_first_footer, confirm_footer};
 use crate::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_LINE_HEIGHT};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
@@ -13,10 +13,9 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     alert::Alert,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     collapsible::Collapsible,
-    dialog::DialogButtonProps,
     input::{InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, InputState},
     select::{Select, SelectEvent, SelectItem, SelectState},
     tag::Tag,
@@ -481,15 +480,10 @@ impl ChainEditor {
                         .debug_selector(|| "chain-back-confirm".into())
                         .whitespace_normal(),
                 )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Discard")
-                        .ok_variant(ButtonVariant::Danger)
-                        .cancel_text("Keep editing")
-                        .cancel_variant(ButtonVariant::Secondary),
-                )
-                // After button_props, which would otherwise replace the Cancel flag.
-                .confirm()
+                .footer(confirm_footer(
+                    Button::new("cancel").label("Keep editing").secondary(),
+                    Button::new("ok").label("Discard").danger(),
+                ))
                 .on_ok(move |_, window, cx| {
                     editor.update(cx, |this, cx| this.discard(window, cx));
                     true
@@ -1720,14 +1714,10 @@ impl ChainEditor {
                             )
                             .whitespace_normal(),
                         )
-                        .button_props(
-                            DialogButtonProps::default()
-                                .ok_text("Reset")
-                                .ok_variant(ButtonVariant::Primary)
-                                .cancel_variant(ButtonVariant::Secondary),
-                        )
-                        // After button_props, which would otherwise replace the Cancel flag.
-                        .confirm()
+                        .footer(action_first_footer(
+                            Button::new("cancel").label("Cancel").secondary(),
+                            Button::new("ok").label("Reset").primary(),
+                        ))
                         .on_ok(move |_, _, cx| {
                             let chain_id = chain_id.clone();
                             editor.update(cx, |this, cx| {
@@ -1763,14 +1753,10 @@ impl ChainEditor {
                         .width(CONFIRM_DIALOG_WIDTH)
                         .title(app_strong_text(format!("Remove \"{name}\"?")))
                         .child(app_muted_text(body).whitespace_normal())
-                        .button_props(
-                            DialogButtonProps::default()
-                                .ok_text("Remove")
-                                .ok_variant(ButtonVariant::Danger)
-                                .cancel_variant(ButtonVariant::Secondary),
-                        )
-                        // After button_props, which would otherwise replace the Cancel flag.
-                        .confirm()
+                        .footer(confirm_footer(
+                            Button::new("cancel").label("Cancel").secondary(),
+                            Button::new("ok").label("Remove").danger(),
+                        ))
                         .on_ok(move |_, _, cx| {
                             let chain_id = chain_id.clone();
                             editor.update(cx, |this, cx| {
@@ -1937,14 +1923,10 @@ pub fn confirm_direct_endpoints(
                     .debug_selector(|| "chain-submit-direct-confirm".into())
                     .whitespace_normal()
             }))
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(ok_text)
-                    .ok_variant(ButtonVariant::Primary)
-                    .cancel_variant(ButtonVariant::Secondary),
-            )
-            // After button_props, which would otherwise replace the Cancel flag.
-            .confirm()
+            .footer(action_first_footer(
+                Button::new("cancel").label("Cancel").secondary(),
+                Button::new("ok").label(ok_text).primary(),
+            ))
             .on_ok(move |_, _, cx| {
                 on_ok(cx);
                 true

@@ -4,7 +4,7 @@ set -euo pipefail
 repo_url="https://github.com/triamazikamno/railoxide.git"
 repo_api_url="https://api.github.com/repos/triamazikamno/railoxide"
 branch="main"
-toolchain="1.99.1"
+toolchain="1.100.1"
 
 prefix="$HOME/.local"
 source_dir="$HOME/.local/src/railoxide"
@@ -629,7 +629,8 @@ build_and_install_macos() {
   local features app_src app_dst wrapper
   features="$(base_features)"
   # Older release/ref checkouts need the legacy feature to use runtime shaders.
-  if grep -qx 'name = "gpui"' "$source_dir/Cargo.lock"; then
+  # gpui 0.3 and later has no such feature; gpui-kit turns runtime shaders on itself.
+  if grep -A1 -x 'name = "gpui"' "$source_dir/Cargo.lock" | grep -q '^version = "0\.2\.'; then
     features="${features:+$features,}gpui/runtime_shaders"
   fi
   app_src="$source_dir/target/macos/RailOxide.app"

@@ -334,7 +334,7 @@ fn hardware_wallet_metadata(
 }
 
 #[cfg(feature = "hardware")]
-fn hardware_account_picker_row(
+pub(in crate::root) fn hardware_account_picker_row(
     wallet_uuid: &str,
     label: &str,
     account_index: u32,
@@ -1051,6 +1051,23 @@ fn hardware_profile_auto_open_respects_target_wallet() {
             .expect("multiple supported accounts are valid")
             .is_none()
     );
+
+    // The picker focuses the target, else the last attempt, else the first supported row, and
+    // nothing when the wanted wallet is missing or the two disagree.
+    let focus = crate::root::vault::hardware_profile_focus_row;
+    assert_eq!(focus(&state), Some(0));
+    state.target_wallet_id = Some(Arc::from("wallet-b"));
+    assert_eq!(focus(&state), Some(1));
+    state.attempted_wallet_id = Some(Arc::from("wallet-a"));
+    assert_eq!(focus(&state), None);
+    state.target_wallet_id = None;
+    state.attempted_wallet_id = Some(Arc::from("wallet-b"));
+    assert_eq!(focus(&state), Some(1));
+    state.target_wallet_id = Some(Arc::from("missing-wallet"));
+    state.attempted_wallet_id = None;
+    assert_eq!(focus(&state), None);
+    state.target_wallet_id = None;
+    state.attempted_wallet_id = None;
 
     state.accounts = vec![state.accounts[0].clone()];
     assert_eq!(

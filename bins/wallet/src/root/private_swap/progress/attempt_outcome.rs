@@ -421,11 +421,7 @@ impl PrivateSwapsView {
             "Minimum",
             amount_with_note(
                 self.with_usd(self.token_amount(buy, minimum, cx), buy, minimum, cx),
-                order
-                    .bounds()
-                    .gas_share_bps
-                    .map(gas_share_name)
-                    .unwrap_or_default(),
+                order.bounds().gas_share_bps.map_or_default(gas_share_name),
             ),
         )
         .debug_selector(|| "swap-outcome-minimum".into())

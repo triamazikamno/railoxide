@@ -109,7 +109,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(crate::root::proposals::proposal_action_title(kind))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_event, _window, cx| {
                     close_root.update(cx, |root, cx| {
                         root.close_proposal_action(cx);
@@ -131,6 +131,14 @@ impl WalletRoot {
                 window,
                 cx,
             );
+        } else {
+            cx.defer_in(window, |root, window, cx| {
+                root.governance
+                    .proposal_action_amount_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            });
         }
         cx.notify();
     }
@@ -208,7 +216,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(app_strong_text(dialog_title))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_event, _window, cx| {
                     close_root.update(cx, |root, cx| {
                         root.close_staking_action(cx);

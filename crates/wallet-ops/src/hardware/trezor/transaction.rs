@@ -225,19 +225,16 @@ fn trezor_sign_request(
     let chain_id = tx.chain_id();
 
     if tx.is_eip1559() {
-        let access_list = tx
-            .access_list()
-            .map(|access_list| {
-                access_list
-                    .0
-                    .iter()
-                    .map(|item| trezor_client::client::AccessListItem {
-                        address: item.address.to_checksum(None),
-                        storage_keys: item.storage_keys.iter().map(|key| key.to_vec()).collect(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let access_list = tx.access_list().map_or_default(|access_list| {
+            access_list
+                .0
+                .iter()
+                .map(|item| trezor_client::client::AccessListItem {
+                    address: item.address.to_checksum(None),
+                    storage_keys: item.storage_keys.iter().map(|key| key.to_vec()).collect(),
+                })
+                .collect()
+        });
         Ok(TrezorSignRequest::Eip1559(TrezorEip1559SignRequest {
             nonce,
             gas_limit,

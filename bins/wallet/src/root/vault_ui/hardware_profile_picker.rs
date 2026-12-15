@@ -79,6 +79,8 @@ impl WalletRoot {
         }
 
         content = if account_count > 0 {
+            let focus_row =
+                crate::root::vault::hardware_profile_focus_row(&self.hardware_profile_unlock);
             let title = if show_account_chooser {
                 "Choose Railgun wallet"
             } else {
@@ -100,7 +102,15 @@ impl WalletRoot {
                         self.hardware_profile_unlock
                             .accounts
                             .iter()
-                            .map(|row| render_hardware_profile_account_row(root, row, false)),
+                            .enumerate()
+                            .map(|(index, row)| {
+                                render_hardware_profile_account_row(
+                                    root,
+                                    row,
+                                    false,
+                                    focus_row == Some(index),
+                                )
+                            }),
                     )
                     .child(
                         app_button(
@@ -247,6 +257,26 @@ impl WalletRoot {
                     ),
             )
         } else {
+            let continue_button = app_button("hardware-profile-default-continue", "Continue")
+                .primary()
+                .w_full()
+                .disabled(self.hardware_profile_unlock.in_progress)
+                .on_click(move |_event, _window, cx| {
+                    default_continue_root.update(cx, |root, cx| {
+                        root.show_hardware_profile_default_sync_choice(cx);
+                    });
+                });
+            // A device opened for a specific wallet that isn't on it leaves focus off Continue,
+            // so Enter can't start setting up a wallet nobody asked for.
+            let continue_button = if self.hardware_profile_unlock.target_wallet_id.is_none() {
+                ui::dialog::focus_on_appear(
+                    "hardware-profile-default-continue-focus",
+                    continue_button,
+                )
+                .into_any_element()
+            } else {
+                continue_button.into_any_element()
+            };
             content.child(
                 div()
                     .w_full()
@@ -259,17 +289,7 @@ impl WalletRoot {
                         ))
                         .whitespace_normal(),
                     )
-                    .child(
-                        app_button("hardware-profile-default-continue", "Continue")
-                            .primary()
-                            .w_full()
-                            .disabled(self.hardware_profile_unlock.in_progress)
-                            .on_click(move |_event, _window, cx| {
-                                default_continue_root.update(cx, |root, cx| {
-                                    root.show_hardware_profile_default_sync_choice(cx);
-                                });
-                            }),
-                    ),
+                    .child(continue_button),
             )
         };
 
@@ -435,7 +455,7 @@ impl WalletRoot {
                                 self.hardware_profile_unlock
                                     .locked_accounts
                                     .iter()
-                                    .map(|row| render_hardware_profile_account_row(root, row, true)),
+                                    .map(|row| render_hardware_profile_account_row(root, row, true, false)),
                             )
                     }),
             )

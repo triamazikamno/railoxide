@@ -22,7 +22,7 @@ use ui::controls::{
     app_button, app_button_base, app_button_label, app_muted_shimmer_text, app_muted_text,
     app_strong_text, app_text,
 };
-use ui::dialog::WalletDialogExt as _;
+use ui::dialog::{WalletDialogExt as _, action_first};
 use ui::theme::{self, APP_MONO_FONT_FAMILY};
 use wallet_ops::WalletNetworkMode;
 use wallet_ops::release_check::{
@@ -332,12 +332,14 @@ impl WalletRoot {
             .as_ref()
             .map(|dialog| &dialog.state)
         {
-            Some(UpdateCheckState::Disclosure) => footer
-                .child(close_button(root, "Cancel").ghost())
-                .child(start_button(root, CHECK_FOR_UPDATES)),
-            Some(UpdateCheckState::Failed(_)) => footer
-                .child(close_button(root, "Close").ghost())
-                .child(start_button(root, "Retry")),
+            Some(UpdateCheckState::Disclosure) => footer.child(action_first(
+                close_button(root, "Cancel").ghost(),
+                start_button(root, CHECK_FOR_UPDATES),
+            )),
+            Some(UpdateCheckState::Failed(_)) => footer.child(action_first(
+                close_button(root, "Close").ghost(),
+                start_button(root, "Retry"),
+            )),
             Some(UpdateCheckState::Checking { .. }) => footer.child(close_button(root, "Cancel")),
             Some(UpdateCheckState::Done(_)) | None => footer.child(close_button(root, "Close")),
         };
@@ -715,6 +717,9 @@ mod tests {
 
         // Enter confirms and opens one operation client, whose request waits on the silent proxy.
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         drive(cx, &runtime);
         assert_eq!(opens.load(Ordering::SeqCst), 1);
         let (generation, abort) = root

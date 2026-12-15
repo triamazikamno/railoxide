@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::test::TestWindowExt as _;
 
 /// Replaces the Tron account's balances in the latest refresh with `trx_sun` and any USDT.
 fn set_tron_balances(root: &mut WalletRoot, trx_sun: u64, usdt: Option<U256>) {
@@ -264,6 +265,86 @@ fn a_tron_send_reviews_the_latest_trx_balance(cx: &mut TestAppContext) {
     start_tron_send_preparation(cx);
     drive_until(cx, &runtime, |cx| review(cx).is_some());
     assert_eq!(review(cx).unwrap().trx_balance, 3 * TRX_SUN);
+
+    // Enter on a suggestion only picks it, though the old receiver's review is ready. Once the
+    // list is closed and the new review is ready, Enter asks to authorize that one, which moves
+    // focus to its dialog.
+    let enter_keeps_focus = |cx: &mut gpui::VisualTestContext| {
+        let focus = root.read_with(cx, |root, cx| {
+            root.tron_public.send.receiver_input.focus_handle(cx)
+        });
+        cx.update(|window, cx| {
+            focus.focus(window, cx);
+            window.press("enter", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            focus.is_focused(window)
+        })
+    };
+    root.update_in(cx, |root, window, cx| {
+        let toggle = ui::recipient_picker::RecipientPickerEvent::Toggle;
+        root.tron_receiver_picker_event(&toggle, window, cx);
+    });
+    assert!(enter_keeps_focus(cx), "picking asks for no authorization");
+    let picked = alloy::primitives::Address::repeat_byte(0x33);
+    root.read_with(cx, |root, _| {
+        let form = root.tron_public.send.form.as_ref().unwrap();
+        assert_eq!(
+            form.receiver_value,
+            wallet_ops::tron::address::encode_tron_address(picked)
+        );
+        assert!(form.review.is_none());
+    });
+    start_tron_send_preparation(cx);
+    drive_until(cx, &runtime, |cx| review(cx).is_some());
+    // Root's Tab binding runs before the picker's key listener, so leaving the receiver by Tab
+    // must close its list through the input's blur, which GPUI reports only in an active window.
+    let (receiver, amount) = root.read_with(cx, |root, cx| {
+        let send = &root.tron_public.send;
+        (
+            send.receiver_input.focus_handle(cx),
+            send.amount_input.focus_handle(cx),
+        )
+    });
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let picker_open = |cx: &mut gpui::VisualTestContext| {
+        root.read_with(cx, |root, _| {
+            let form = root.tron_public.send.form.as_ref().unwrap();
+            form.receiver_picker.open()
+        })
+    };
+    cx.update(|window, cx| {
+        window.activate_window();
+        receiver.focus(window, cx);
+    });
+    settle(cx);
+    root.update_in(cx, |root, window, cx| {
+        let toggle = ui::recipient_picker::RecipientPickerEvent::Toggle;
+        root.tron_receiver_picker_event(&toggle, window, cx);
+    });
+    settle(cx);
+    assert!(picker_open(cx));
+    for _ in 0..6 {
+        if cx.update(|window, _| amount.is_focused(window)) {
+            break;
+        }
+        cx.update(|window, cx| window.press("tab", cx));
+        settle(cx);
+    }
+    assert!(cx.update(|window, _| amount.is_focused(window)));
+    assert!(!picker_open(cx), "leaving the receiver closes its list");
+    cx.update(|window, cx| window.press("enter", cx));
+    settle(cx);
+    assert!(
+        !cx.update(|window, _| amount.is_focused(window)),
+        "Enter asks to authorize the send"
+    );
 
     cx.update(|window, _| window.remove_window());
     drop(root);

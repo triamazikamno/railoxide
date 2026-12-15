@@ -33,6 +33,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Private asset status"))
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_event, _window, cx| {
                     close_root.update(cx, |root, _cx| {
                         root.private_pending_status_dialog_open = false;

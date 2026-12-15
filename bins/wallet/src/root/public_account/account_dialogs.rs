@@ -40,7 +40,7 @@ impl WalletRoot {
             let content_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(app_strong_text(kind.title()))
                 .on_close(move |_event, window, cx| {
@@ -84,7 +84,7 @@ impl WalletRoot {
             let content_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(app_strong_text(PublicAccountDialogKind::EditLabel.title()))
                 .on_close(move |_event, window, cx| {
@@ -156,6 +156,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Public account address"))
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .child(render_public_address_qr_dialog_content(
                     account_label.clone(),
                     address_text.clone(),

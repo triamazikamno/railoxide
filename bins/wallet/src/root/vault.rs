@@ -89,9 +89,9 @@ pub(in crate::root) use hardware::{
     hardware_profile_auto_open_wallet_id, hardware_profile_detection_should_retry,
     hardware_profile_detection_should_suppress_initial_ledger_progress,
     hardware_profile_detection_should_suppress_initial_trezor_progress,
-    hardware_profile_evm_address_for_session, hardware_profile_hardware_error_message,
-    hardware_profile_should_reconnect_after_error, hardware_setup_error_preserves_password,
-    trezor_session_stale_error_message,
+    hardware_profile_evm_address_for_session, hardware_profile_focus_row,
+    hardware_profile_hardware_error_message, hardware_profile_should_reconnect_after_error,
+    hardware_setup_error_preserves_password, trezor_session_stale_error_message,
 };
 pub(in crate::root) use hardware::{
     HardwareWalletCreation, default_hardware_wallet_setup_intent, hardware_device_label,

@@ -178,7 +178,7 @@ impl WalletStartupRoot {
                 .max_h(dialog_max_height)
                 .margin_top(px(16.0))
                 .title(app_strong_text("Settings"))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .child(div().h(content_height).min_h(px(0.0)).child(editor.clone()))
         });
     }
@@ -400,7 +400,8 @@ impl WalletStartupRoot {
                             },
                         ))
                     })
-                    .child(
+                    .child(ui::dialog::focus_on_appear(
+                        "first-start-continue-focus",
                         app_button("first-start-continue", "Continue")
                             .primary()
                             .disabled(!can_continue)
@@ -409,7 +410,7 @@ impl WalletStartupRoot {
                                     root.first_start_continue(window, cx);
                                 });
                             }),
-                    ),
+                    )),
             )
             .into_any_element();
         render_wallet_hero_screen(window, card, None).into_any_element()
@@ -810,8 +811,7 @@ mod tests {
         fn new(name: &str) -> Self {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default();
+                .map_or_default(|duration| duration.as_nanos());
             Self {
                 db_path: std::env::temp_dir().join(format!(
                     "railoxide-first-start-{name}-{}-{nanos}",

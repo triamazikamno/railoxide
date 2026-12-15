@@ -475,21 +475,17 @@ impl ProposalsState {
             self.ensure_table_scroll_handles(&identity, table_count);
         }
         self.selected = selected;
-        let valid_actions = self
-            .pages
-            .get(&destination_page)
-            .map(|page| {
-                page.rows
-                    .iter()
-                    .flat_map(|row| {
-                        (0..row.proposal.actions.len()).map(move |ordinal| ProposalActionIdentity {
-                            proposal: row.identity(),
-                            ordinal,
-                        })
+        let valid_actions = self.pages.get(&destination_page).map_or_default(|page| {
+            page.rows
+                .iter()
+                .flat_map(|row| {
+                    (0..row.proposal.actions.len()).map(move |ordinal| ProposalActionIdentity {
+                        proposal: row.identity(),
+                        ordinal,
                     })
-                    .collect::<BTreeSet<_>>()
-            })
-            .unwrap_or_default();
+                })
+                .collect::<BTreeSet<_>>()
+        });
         self.expanded_calldata
             .retain(|key| valid_actions.contains(key));
     }

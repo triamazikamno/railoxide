@@ -89,7 +89,7 @@ fn pending_setup_can_retry_and_stop_without_losing_its_reservation(cx: &mut Test
         let stop = cx.debug_bounds("swap-progress-cancel-preparation").unwrap();
         cx.simulate_click(stop.center(), gpui::Modifiers::none());
         // Confirm the alert through its normal keyboard action.
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             let swaps = swaps.read(cx);

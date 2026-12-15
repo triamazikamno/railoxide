@@ -67,6 +67,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Private receive address"))
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .child(render_public_address_qr_dialog_content(
                     None,
                     address_text.clone(),

@@ -184,7 +184,7 @@ fn ppoi_row_retry_and_submission_age_visibility_includes_actionable_states_and_e
             zero_timestamp.ppoi_last_submission_at = Some(0);
             assert!(!should_show_ppoi_submission_age(&zero_timestamp));
 
-            let mut non_private = row.clone();
+            let mut non_private = row;
             non_private.activity_classification = "Shield".to_string();
             assert!(!should_show_ppoi_submission_age(&non_private));
         }

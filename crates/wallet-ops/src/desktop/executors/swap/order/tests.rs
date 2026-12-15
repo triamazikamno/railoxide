@@ -945,7 +945,7 @@ fn review_prices_the_gas_share_once_and_reprices_without_requests() {
         // Another share reprices the same quote and gas inputs, and needs no request: the
         // result equals a fresh review at that share. A bridge leg quoted for the old amount
         // is dropped.
-        let mut bridged = review.clone();
+        let mut bridged = review;
         bridged.bridge = Some(SwapBridgeQuote {
             provider: BridgeProvider::Across,
             destination_minimum: minimum,

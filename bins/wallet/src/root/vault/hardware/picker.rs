@@ -156,6 +156,30 @@ pub(in crate::root) fn hardware_profile_auto_open_wallet_id(
     Ok(Some(Arc::clone(&row.wallet_id)))
 }
 
+/// The picker row to focus. When the wallet asked for is missing or unsupported, or the target
+/// and the last attempt disagree, nothing is focused, so Enter can't open an account the user
+/// didn't choose.
+#[cfg(feature = "hardware")]
+pub(in crate::root) fn hardware_profile_focus_row(
+    state: &HardwareProfileUnlockState,
+) -> Option<usize> {
+    let target = state.target_wallet_id.as_deref();
+    let attempted = state.attempted_wallet_id.as_deref();
+    if target
+        .zip(attempted)
+        .is_some_and(|(target, attempted)| target != attempted)
+    {
+        return None;
+    }
+    let Some(wanted) = target.or(attempted) else {
+        return state.accounts.iter().position(|row| row.supported);
+    };
+    state
+        .accounts
+        .iter()
+        .position(|row| row.supported && row.wallet_id.as_ref() == wanted)
+}
+
 impl WalletRoot {
     #[cfg(feature = "hardware")]
     pub(in crate::root) fn begin_hardware_profile_label_edit(
@@ -557,6 +581,7 @@ impl WalletRoot {
             cx.notify();
             return;
         }
+        self.hardware_profile_unlock.attempted_wallet_id = Some(Arc::clone(&row.wallet_id));
         let trezor_mode = self.hardware_profile_unlock.trezor_passphrase_mode;
         let trezor_app_passphrase = self.read_trezor_app_passphrase_for_profile_operation(
             row.account.descriptor.device_kind,

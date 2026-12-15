@@ -863,7 +863,7 @@ async fn a_direct_request_failure_gets_the_brokers_health_outcome() {
         (json!({"code": -32005, "message": "limit exceeded"}), Strike),
         (json!({"code": -32042, "message": "unknown"}), Neutral),
     ] {
-        let wire = json!({"id": 1, "error": error.clone()});
+        let wire = json!({"id": 1, "error": error});
         let brokered = EndpointHealthOutcome::for_result(&parse_rpc_result(&wire, true));
         let payload: ErrorPayload = serde_json::from_str(&error.to_string()).unwrap();
         let direct = EndpointHealthOutcome::for_direct_error(&RpcError::ErrorResp(payload));

@@ -766,7 +766,7 @@ impl EnableDeviceAuthDialogContent {
             let pending = dialog_content.read(cx).pending;
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_cancel(move |_, _, cx| !cancel_content.read(cx).pending)
                 .on_close(move |_, _, _| {
                     if let Some(lease) = identity.upgrade() {

@@ -388,7 +388,7 @@ fn dispatch_wallet_shortcut(action: WalletShortcutAction, cx: &mut App) {
                 WalletShortcutAction::OpenSettings => root.open_settings_from_shortcut(window, cx),
                 WalletShortcutAction::LockVault => root.lock_vault_from_shortcut(window, cx),
                 WalletShortcutAction::ToggleNetworkStatus => {
-                    root.toggle_network_status_from_shortcut(cx);
+                    root.toggle_network_status_from_shortcut(window, cx);
                 }
             });
         });
@@ -469,8 +469,11 @@ mod tests {
                     root_tab_count: 0,
                 })
             })
-            .expect("open probe window")
         });
+        let window = cx
+            .foreground_executor()
+            .block_test(window)
+            .expect("open probe window");
         window
             .update(cx, |probe, window, cx| {
                 let input_focus = probe.input_focus.clone();

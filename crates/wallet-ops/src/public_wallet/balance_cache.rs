@@ -405,8 +405,7 @@ impl PublicBalanceCache {
         namespaces
             .get(&scope.chain_id())
             .filter(|entry| entry.scope.matches(scope))
-            .map(|entry| entry.failed.clone())
-            .unwrap_or_default()
+            .map_or_default(|entry| entry.failed.clone())
     }
 
     /// Keep only listed accounts' rows, refresh their embedded metadata, and advance

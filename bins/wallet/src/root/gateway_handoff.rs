@@ -138,7 +138,7 @@ impl WalletRoot {
             let reject_root = root.clone();
             let reject_request = displayed.clone();
             dialog.w(width).max_h(max_height).title(app_strong_text("Switch wallet for this website?"))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, cx| close_root.update(cx, |root, _| {
                     if root.gateway.switch_dialog.as_ref().is_some_and(|dialog| Arc::ptr_eq(&dialog.request, &close_request)) {
                         root.gateway.switch_dialog = None;

@@ -327,7 +327,7 @@ impl StealthAccountsView {
                 .w(width)
                 .max_h(window.viewport_size().height * 0.84)
                 .overlay_closable(false)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, cx| {
                     let _ = close_view.update(cx, |view, cx| {
                         if let Some(progress) = &mut view.recovery.dialog
@@ -338,7 +338,7 @@ impl StealthAccountsView {
                         }
                     });
                 })
-                .child(content)
+                .child(ui::dialog::neutral_focus(content))
         });
     }
 

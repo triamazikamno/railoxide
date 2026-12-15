@@ -169,3 +169,107 @@ fn unlock_device_auth_is_inside_the_password_field_and_activates_from_the_keyboa
     }
     cx.update(|window, _| window.remove_window());
 }
+
+#[cfg(feature = "hardware")]
+#[gpui::test]
+fn hardware_account_rows_open_from_the_keyboard(cx: &mut TestAppContext) {
+    use crate::root::tests::wallet_management::hardware_account_picker_row;
+    use ui::dialog::WalletDialogExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    cx.update(gpui_component::init);
+    let mut root = None;
+    let (_host, cx) = cx.add_window_view(|window, cx| {
+        let wallet = crate::root::tests::public_accounts::fixture_root(
+            directory.path(),
+            &runtime,
+            window,
+            cx,
+        );
+        root = Some(wallet.clone());
+        let view = cx.new(|_| UnlockWindow(wallet));
+        Root::new(view, window, cx)
+    });
+    let root = root.unwrap();
+    cx.update(|window, cx| {
+        let root = root.clone();
+        window.open_wallet_dialog(cx, move |dialog, _, _| {
+            let rows = ["first", "second"].map(|id| hardware_account_picker_row(id, id, 0, true));
+            dialog
+                .on_ok(|_, _, _| false)
+                .child(div().children(rows.iter().enumerate().map(|(index, row)| {
+                    render_hardware_profile_account_row(&root, row, false, index == 0)
+                })))
+        });
+    });
+
+    // Without a device session, opening a row reports that the profile is locked.
+    for keys in [&["enter"][..], &["tab", "enter"], &["shift-tab", "enter"]] {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            root.update(cx, |root, _| root.hardware_profile_unlock.error = None);
+            window.render_frame(cx);
+        });
+        for key in keys {
+            press_key(cx, key);
+        }
+        assert_eq!(
+            root.read_with(cx, |root, _| root.hardware_profile_unlock.error.clone())
+                .as_deref(),
+            Some("Unlock the hardware profile first"),
+            "{keys:?}"
+        );
+    }
+
+    // In the unlock dialog, Enter acts on the default choice, except when the device doesn't hold
+    // the wallet the unlock is for.
+    for (target, listed) in [
+        (None, true),
+        (None, false),
+        (Some("missing"), true),
+        (Some("missing"), false),
+    ] {
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.choose_hardware_wallet(HardwareDeviceKind::Trezor, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            root.update(cx, |root, cx| {
+                let unlock = &mut root.hardware_profile_unlock;
+                unlock.target_wallet_id = target.map(Arc::from);
+                unlock.session = Some(wallet_ops::vault::HardwareProfileSession::unmatched(
+                    HardwareDeviceKind::Trezor,
+                    wallet_ops::vault::HardwareProfileBinding::evm_address_fingerprint("test"),
+                    None,
+                ));
+                if listed {
+                    unlock.accounts = vec![hardware_account_picker_row("first", "first", 0, true)];
+                }
+                unlock.error = Some(Arc::from("mismatch"));
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        press_key(cx, "enter");
+        cx.run_until_parked();
+        // Opening the row replaces the error, and Continue clears it.
+        let acted = root.read_with(cx, |root, _| {
+            root.hardware_profile_unlock.error.as_deref() != Some("mismatch")
+        });
+        assert_eq!(
+            acted,
+            target.is_none(),
+            "{target:?}, account listed: {listed}"
+        );
+    }
+    cx.update(|window, _| window.remove_window());
+}

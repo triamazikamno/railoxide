@@ -753,13 +753,13 @@ fn an_order_on_an_included_setup_takes_the_next_nonces_and_spends_other_notes() 
             expired.swap_reserved_inputs(),
             [] as [ExecutorInputIdentity; 0]
         );
-        assert_eq!(expired.reserved_inputs(), vec![setup_fee.clone()]);
+        assert_eq!(expired.reserved_inputs(), vec![setup_fee]);
         assert_eq!(
             expired.payload_state(B256::repeat_byte(3)),
             Some(ExecutorPayloadState::Pending)
         );
         store
-            .record_issued(operation, setup(4, vec![order_note.clone()]))
+            .record_issued(operation, setup(4, vec![order_note]))
             .unwrap();
     }
     drop(store);

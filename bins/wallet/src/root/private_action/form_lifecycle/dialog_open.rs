@@ -39,7 +39,7 @@ impl WalletRoot {
             };
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(max_height)
                 .title(private_action_title_row(
                     title_action,

@@ -325,6 +325,20 @@ pub(super) fn render_proposal_action_form(
         .error
         .as_ref()
         .map(|error| Alert::error("governance-action-error", error.to_string()).small());
+    let retry_call_vote = matches!(selection.kind, ProposalActionKind::CallVote)
+        && action_error.is_some()
+        && !action_pending;
+    let review = app_button_base("governance-action-review")
+        .primary()
+        .small()
+        .loading(action_pending)
+        .disabled(!ready || action_pending)
+        .child(if action_pending {
+            "Preparing authorization…"
+        } else {
+            action_label
+        })
+        .on_click(move |_event, window, cx| prepare(window, cx));
     content = content.children(action_error).child(
         div()
             .flex()
@@ -340,19 +354,12 @@ pub(super) fn render_proposal_action_form(
                         window.close_dialog(cx);
                     }),
             )
-            .child(
-                app_button_base("governance-action-review")
-                    .primary()
-                    .small()
-                    .loading(action_pending)
-                    .disabled(!ready || action_pending)
-                    .child(if action_pending {
-                        "Preparing authorization…"
-                    } else {
-                        action_label
-                    })
-                    .on_click(move |_event, window, cx| prepare(window, cx)),
-            ),
+            .child(if retry_call_vote {
+                ui::dialog::focus_on_appear("governance-action-review-focus", review)
+                    .into_any_element()
+            } else {
+                review.into_any_element()
+            }),
     );
     Some(content)
 }

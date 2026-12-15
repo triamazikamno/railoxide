@@ -488,9 +488,7 @@ impl PrivateSwapsView {
             .or_else(|| swap_tokens(record).map(|(_, buy)| buy));
         let attempts = order.map(|order| SwapAttempts::ending_at(record, order));
         let evidence = attempts.map(|attempts| attempts.bridge_evidence());
-        let observed = evidence
-            .map(SwapOrderRecord::observations)
-            .unwrap_or_default();
+        let observed = evidence.map_or_default(SwapOrderRecord::observations);
         let terms = evidence.and_then(SwapOrderRecord::bridge);
         let (across, near) = match terms {
             Some(BridgeOrderTerms::Across(across)) => (Some(across), None),
@@ -802,9 +800,7 @@ impl PrivateSwapsView {
             .or_else(|| swap_tokens(record).map(|(_, buy)| buy));
         let attempts = order.map(|order| SwapAttempts::ending_at(record, order));
         let evidence = attempts.map(|attempts| attempts.bridge_evidence());
-        let observed = evidence
-            .map(SwapOrderRecord::observations)
-            .unwrap_or_default();
+        let observed = evidence.map_or_default(SwapOrderRecord::observations);
         let near = match evidence.and_then(SwapOrderRecord::bridge) {
             Some(BridgeOrderTerms::NearIntents(near)) => Some(near),
             _ => None,

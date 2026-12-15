@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eyre::WrapErr;
-use gpui::Context;
+use gpui::{App, Context, Window};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 pub(super) use ui::network_status::TorExitIpQueryState;
@@ -536,13 +536,30 @@ impl WalletRoot {
         }
     }
 
-    pub(super) fn toggle_network_status_from_shortcut(&mut self, cx: &mut Context<'_, Self>) {
+    /// Closes the popover the way Escape does, so focus returns to the prior control before the
+    /// next frame. If that control is gone by then, an open dialog takes the focus instead.
+    /// Clearing `popover_open` returns focus after that frame, too late for the dialog to take it.
+    pub(super) fn dismiss_network_status_popover(&self, window: &Window, cx: &mut App) {
+        let popover_focus = self.network_status.popover_focus.clone();
+        window.defer(cx, move |window, cx| {
+            popover_focus.dispatch_action(&gpui_component::dialog::Cancel, window, cx);
+        });
+    }
+
+    pub(super) fn toggle_network_status_from_shortcut(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !matches!(self.vault_state, VaultState::ViewUnlocked) {
             return;
         }
-        // The next render opens the popover, which remembers the focused field, or closes it and
-        // returns focus there.
-        self.set_network_status_popover_open(!self.network_status.popover_open, cx);
+        if self.network_status.popover_open {
+            self.dismiss_network_status_popover(window, cx);
+        } else {
+            // The next render opens the popover, which remembers the focused field.
+            self.set_network_status_popover_open(true, cx);
+        }
     }
 
     /// Starts the explicit Tor rotation, or joins `request` to the pending one. Native and

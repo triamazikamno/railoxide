@@ -50,7 +50,7 @@ mod settings;
 mod sponsored_self_broadcast;
 mod utxo_rows;
 mod waku_lifecycle;
-mod wallet_management;
+pub(super) mod wallet_management;
 
 mod executor_approval;
 

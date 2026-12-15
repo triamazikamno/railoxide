@@ -115,8 +115,7 @@ impl WalletRoot {
     ) -> bool {
         let balances = self
             .listed_selected_account()
-            .map(|account| self.public_account_sorted_balances(account))
-            .unwrap_or_default();
+            .map_or_default(|account| self.public_account_sorted_balances(account));
         let position =
             |asset: PublicAssetId| balances.iter().position(|entry| entry.asset.id == asset);
         let menu_asset = self

@@ -57,7 +57,7 @@ fn cancel_preparation_after_replacement(cx: &mut TestAppContext, followed: bool)
                 .unwrap();
             cx.run_until_parked();
         }
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
 
         // The job is stopped and its completion no longer applies.
@@ -342,6 +342,7 @@ fn a_hardware_retry_with_new_account_reserves_it_before_its_review(cx: &mut Test
                 .find(|record| record.operation() == operation)
                 .unwrap();
             assert!(retired.is_retired() && retired.swap_uses().is_empty());
+            assert_cancelled_hardware_review_releases_swap(root, swaps, command, cx);
         },
     );
 }

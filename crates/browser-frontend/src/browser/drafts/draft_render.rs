@@ -463,22 +463,24 @@ impl GatewayView {
                         ))
                     })
                     .when(draft.status == "done", |this| {
-                        this.child(
+                        this.child(ui::dialog::focus_on_appear(
+                            "done-draft-focus",
                             app_button("done-draft", "Done")
                                 .primary()
                                 .flex_1()
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_draft(cx))),
-                        )
+                        ))
                     })
                     .when(draft.status == "failed" && draft.can_retry, |this| {
-                        this.child(
+                        this.child(ui::dialog::focus_on_appear(
+                            "retry-draft-focus",
                             app_button("retry-draft", "Edit and retry")
                                 .primary()
                                 .flex_1()
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.retry_draft(window, cx)),
                                 ),
-                        )
+                        ))
                     }),
             )
     }

@@ -237,7 +237,13 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
             message: format!("line {ix}").into(),
         });
     }
-    // Two stacked dialogs with entered text; the second input has focus.
+    // Two stacked dialogs with entered text; the second input has focus. Each builder holds a
+    // clone of `open_dialogs` while its dialog is open: the covered one isn't painted.
+    let open_dialogs = std::rc::Rc::new(());
+    // Removes the top dialog's input.
+    let input_gone = std::rc::Rc::new(std::cell::Cell::new(false));
+    // Adds a focus_on_appear action to the top dialog.
+    let late_action = std::rc::Rc::new(std::cell::Cell::new(false));
     let inputs = cx.update(|window, cx| {
         root.update(cx, |root, cx| {
             root.network_status.network_health.mode = wallet_ops::WalletNetworkMode::Tor;
@@ -249,12 +255,26 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
             .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value)));
         for (ix, input) in inputs.iter().enumerate() {
             let input = input.clone();
+            let open_dialog = open_dialogs.clone();
+            let late_action = late_action.clone();
+            let input_gone = input_gone.clone();
             ui::dialog::WalletDialogExt::open_wallet_dialog(window, cx, move |dialog, _, _| {
-                dialog.child(Input::new(&input)).child(
-                    div()
-                        .debug_selector(move || format!("test-dialog-{ix}"))
-                        .child("Dialog"),
-                )
+                let _ = &open_dialog;
+                let dialog = if ix == 1 && input_gone.get() {
+                    dialog
+                } else {
+                    dialog.child(Input::new(&input))
+                };
+                if ix == 1 && late_action.get() {
+                    dialog.child(ui::dialog::focus_on_appear(
+                        "late-dialog-action",
+                        gpui_component::button::Button::new("late-dialog-action")
+                            .label("Late")
+                            .debug_selector(|| "late-dialog-action".into()),
+                    ))
+                } else {
+                    dialog
+                }
             });
         }
         inputs[1].update(cx, |input, cx| input.focus(window, cx));
@@ -269,12 +289,9 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
     let pill = cx
         .debug_bounds("wallet-network-status-pill")
         .expect("network pill is rendered");
-    // (popover open, focus inside popover, dialogs shown, second input focused)
+    // (popover open, focus inside popover, dialogs open, second input focused)
     let state = |cx: &mut gpui::VisualTestContext| {
-        let dialogs = ["test-dialog-0", "test-dialog-1"]
-            .into_iter()
-            .filter(|id| cx.debug_bounds(id).is_some())
-            .count();
+        let dialogs = std::rc::Rc::strong_count(&open_dialogs) - 1;
         cx.update(|window, cx| {
             let root = root.read(cx);
             (
@@ -288,8 +305,10 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
         })
     };
     let toggle_from_shortcut = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| {
-            root.update(cx, WalletRoot::toggle_network_status_from_shortcut);
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.toggle_network_status_from_shortcut(window, cx);
+            });
         });
         draw(cx);
     };
@@ -305,6 +324,15 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
         draw(cx);
         assert_eq!(state(cx), (true, true, 2, false), "{keys} stays in popover");
     }
+    late_action.set(true);
+    cx.update(|window, _| window.refresh());
+    draw(cx);
+    assert!(cx.debug_bounds("late-dialog-action").is_some());
+    assert_eq!(
+        state(cx),
+        (true, true, 2, false),
+        "an action appearing in the top dialog leaves focus in the popover"
+    );
     let new_session = cx
         .debug_bounds("wallet-network-new-tor-session")
         .expect("Tor session action is rendered");
@@ -351,6 +379,33 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
         (false, false, 2, true),
         "shortcut closes only popover"
     );
+
+    // When the prior control is gone, closing returns focus to the top dialog.
+    for close_by_press in [true, false] {
+        toggle_from_shortcut(cx);
+        input_gone.set(true);
+        cx.update(|window, _| window.refresh());
+        draw(cx);
+        if close_by_press {
+            click(cx, gpui::point(gpui::px(1380.), gpui::px(20.)));
+        } else {
+            toggle_from_shortcut(cx);
+        }
+        draw(cx);
+        assert_eq!(state(cx), (false, false, 2, false));
+        cx.update(|window, cx| {
+            assert!(
+                gpui_kit::base::active_focus_trap(window, cx).is_some(),
+                "focus is in a dialog, closed by press: {close_by_press}"
+            );
+        });
+        input_gone.set(false);
+        cx.update(|window, cx| {
+            window.refresh();
+            inputs[1].update(cx, |input, cx| input.focus(window, cx));
+        });
+        draw(cx);
+    }
 
     // The rest of the lifted bar: nothing in it may close or change the dialogs.
     let dialogs_intact = |cx: &mut gpui::VisualTestContext| {
@@ -473,7 +528,7 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
         root.update(cx, |root, cx| {
             root.lock_vault(window, cx);
             assert!(!root.network_status.popover_open, "lock closes popover");
-            root.toggle_network_status_from_shortcut(cx);
+            root.toggle_network_status_from_shortcut(window, cx);
             assert!(
                 !root.network_status.popover_open,
                 "shortcut ignored while locked"

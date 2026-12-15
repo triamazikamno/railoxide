@@ -20,7 +20,8 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(walletconnect_title_row("WalletConnect sessions"))
-                .child(
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
+                .child(ui::dialog::neutral_focus(
                     content_root
                         .read(cx)
                         .render_walletconnect_sessions_dialog_content(
@@ -28,7 +29,7 @@ impl WalletRoot {
                             content_width,
                             content_max_height,
                         ),
-                )
+                ))
         });
         cx.notify();
     }
@@ -60,7 +61,8 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(walletconnect_title_row("WalletConnect sessions"))
-                .child(
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
+                .child(ui::dialog::neutral_focus(
                     content_root
                         .read(cx)
                         .render_walletconnect_account_sessions_dialog_content(
@@ -70,7 +72,7 @@ impl WalletRoot {
                             content_width,
                             content_max_height,
                         ),
-                )
+                ))
         });
         cx.notify();
     }

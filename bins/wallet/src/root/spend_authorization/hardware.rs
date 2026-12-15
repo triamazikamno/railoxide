@@ -7,12 +7,17 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 #[cfg(feature = "hardware")]
-use gpui::{px, rgb};
-use gpui_component::{Sizable, alert::Alert};
+use gpui::{Focusable as _, px, rgb};
+use gpui_component::{
+    Sizable,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    dialog::DialogFooter,
+};
 #[cfg(feature = "hardware")]
 use ui::controls::app_masked_input;
 use ui::controls::{app_muted_text, app_strong_text};
-use ui::dialog::WalletDialogExt as _;
+use ui::dialog::{WalletDialogExt as _, focused_action_footer};
 #[cfg(feature = "hardware")]
 use ui::theme;
 use wallet_ops::hardware::HardwareDerivationDescriptor;
@@ -118,6 +123,17 @@ impl HardwareSpendAuthorizationCompletion {
     }
 }
 
+/// The passphrase input, when shown, takes the initial focus instead of the action.
+fn hardware_public_action_footer(passphrase_input_shown: bool) -> DialogFooter {
+    if passphrase_input_shown {
+        return dialog_footer("Approve on device", true);
+    }
+    focused_action_footer(
+        Button::new("cancel").secondary().label("Cancel"),
+        Button::new("ok").primary().label("Approve on device"),
+    )
+}
+
 #[cfg(feature = "hardware")]
 pub(in crate::root) enum HardwareSpendAuthorizationError {
     Hardware(HardwareDerivationError),
@@ -198,7 +214,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height(window))
                 .title(app_strong_text("Authorize hardware public action"))
-                .footer(dialog_footer("Approve on device", true))
+                .footer(hardware_public_action_footer(show_trezor_app_passphrase))
                 .on_close({
                     let handed_off = handed_off.clone();
                     move |_event, window, cx| {
@@ -325,6 +341,23 @@ impl WalletRoot {
                             .whitespace_normal(),
                     ))
         });
+        #[cfg(feature = "hardware")]
+        Self::focus_trezor_app_passphrase_on_open(window, cx);
+    }
+
+    /// Focuses a review's Trezor app passphrase input when it opens. While the input shows, the
+    /// footer's action doesn't take focus.
+    #[cfg(feature = "hardware")]
+    fn focus_trezor_app_passphrase_on_open(window: &Window, cx: &mut Context<'_, Self>) {
+        cx.defer_in(window, |root, window, cx| {
+            if root.current_session_needs_trezor_app_passphrase() {
+                root.hardware_profile
+                    .trezor_app_passphrase_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+        });
     }
 
     pub(super) fn hardware_gas_payment_review(
@@ -409,6 +442,7 @@ impl WalletRoot {
                 (window.viewport_size().width * 0.92).min(SPEND_AUTHORIZATION_DIALOG_WIDTH);
             let content_width = secondary_dialog_content_width(dialog_width);
             let _ = &attention;
+            let footer = content.read(cx).render_footer(&content, cx);
             let close_content = content.clone();
             let close_root = root.clone();
             dialog
@@ -440,8 +474,13 @@ impl WalletRoot {
                     window,
                 ))
                 // The footer stays in view while the content scrolls.
-                .footer(content.read(cx).render_footer(&content).w(content_width))
+                .footer(footer.w(content_width))
         });
+        // A dApp review's own controls come first, as in its footer.
+        #[cfg(feature = "hardware")]
+        if !dapp_request {
+            Self::focus_trezor_app_passphrase_on_open(window, cx);
+        }
     }
 
     pub(in crate::root) fn selected_hardware_descriptor(

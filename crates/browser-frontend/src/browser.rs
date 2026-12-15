@@ -173,21 +173,22 @@ pub fn run(
         component_theme.sheet.margin_top = px(0.0);
         Theme::sync_base(cx);
         host_stage("first rendered frame");
-        if cx
-            .open_window(WindowOptions::default(), |window, cx| {
-                let gateway = cx.new(|cx| GatewayView::new(window, cx));
-                window.on_next_frame(|_, _| {
-                    if host_is_active() {
-                        host_ready();
-                    }
-                });
-                let view = cx.new(|_| GatewayWindow { gateway });
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .is_err()
-        {
-            host_fail("The GPUI window could not open. Reload, or rebuild the extension.");
-        }
+        let window = cx.open_window(WindowOptions::default(), |window, cx| {
+            let gateway = cx.new(|cx| GatewayView::new(window, cx));
+            window.on_next_frame(|_, _| {
+                if host_is_active() {
+                    host_ready();
+                }
+            });
+            let view = cx.new(|_| GatewayWindow { gateway });
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        cx.spawn(async move |_| {
+            if window.await.is_err() {
+                host_fail("The GPUI window could not open. Reload, or rebuild the extension.");
+            }
+        })
+        .detach();
     });
     APPLICATION.with(|slot| *slot.borrow_mut() = Some(handle));
     Ok(())

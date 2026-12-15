@@ -723,3 +723,84 @@ fn context_cleanup_drops_protected_seed_and_remembered_spend_authorization() {
     assert!(protected.is_none());
     assert!(remembered.is_none());
 }
+
+#[cfg(feature = "hardware")]
+#[gpui::test]
+fn trezor_app_passphrase_field_has_initial_focus_in_a_public_review(cx: &mut gpui::TestAppContext) {
+    use wallet_ops::vault::{HardwareProfileBinding, HardwareProfileSession, TrezorPassphraseMode};
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    cx.update(gpui_component::init);
+    let mut root = None;
+    let (_host, cx) = cx.add_window_view(|window, cx| {
+        root = Some(crate::root::tests::public_accounts::fixture_root(
+            directory.path(),
+            &runtime,
+            window,
+            cx,
+        ));
+        let view = cx.new(|_| DialogWindow);
+        gpui_component::Root::new(view, window, cx)
+    });
+    let root = root.unwrap();
+    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            // A Trezor session whose app passphrase session was discarded.
+            let mut session = HardwareProfileSession::unmatched(
+                HardwareDeviceKind::Trezor,
+                HardwareProfileBinding::evm_address_fingerprint(
+                    "trezor:evm:0x000000000000000000000000000000000000dead",
+                ),
+                None,
+            );
+            session.set_trezor_passphrase_mode(TrezorPassphraseMode::EnterInApp);
+            let view = root
+                .view_session
+                .as_ref()
+                .unwrap()
+                .clone_with_hardware_profile_session(session);
+            root.view_session = Some(Arc::new(view));
+            // The recipient's copy button comes before the field in tab order.
+            WalletRoot::open_hardware_public_action_authorization_dialog(
+                SpendAuthorizationIntent::WalletConnectRequest {
+                    request_key: "removed-request".into(),
+                    review_token: 0,
+                    reviewed_fee: None,
+                },
+                SpendAuthorizationSummary::new(
+                    "Review",
+                    "",
+                    vec![
+                        SpendAuthorizationSummaryRow::new(
+                            "Recipient",
+                            "0x000000000000000000000000000000000000dEaD",
+                        )
+                        .with_shortened_copyable(),
+                    ],
+                ),
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input("typed");
+    assert!(
+        root.read_with(cx, |root, cx| {
+            root.hardware_profile
+                .trezor_app_passphrase_input
+                .read(cx)
+                .value()
+                == "typed"
+        }),
+        "typing goes to the passphrase field"
+    );
+    cx.update(|window, _| window.remove_window());
+}

@@ -796,7 +796,7 @@ impl WalletRoot {
             let close_root = root.clone();
             let content_root = root.clone();
             dialog
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .w(dialog_width)
                 .h(dialog_height)
                 .margin_top(margin_top)

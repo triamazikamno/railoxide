@@ -9,6 +9,12 @@ pub(in crate::root) fn public_action_form(
 ) -> gpui::Div {
     div().w(content_width).flex().flex_col().gap_3().on_action(
         move |_: &gpui_component::dialog::Confirm, window, cx| {
+            // Only inputs submit; Enter on a focused control, such as the
+            // Mimic Railway checkbox, belongs to that control.
+            if !window.has_focused_input(cx) {
+                cx.propagate();
+                return;
+            }
             cx.stop_propagation();
             if !submit_disabled {
                 on_submit(window, cx);
@@ -613,6 +619,7 @@ pub(in crate::root) fn public_action_asset_label(
 #[cfg(test)]
 mod form_enter_tests {
     use super::*;
+    use gpui_kit::test::TestWindowExt as _;
 
     struct PublicFormEnterProbe {
         input: Entity<InputState>,
@@ -621,6 +628,7 @@ mod form_enter_tests {
         submissions: usize,
         dialog_confirmations: usize,
         dialog_closes: usize,
+        toggles: usize,
     }
 
     impl gpui::Render for PublicFormEnterProbe {
@@ -628,11 +636,12 @@ mod form_enter_tests {
             let submit_probe = cx.entity();
             let confirm_probe = cx.entity();
             let close_probe = cx.entity();
+            let toggle_probe = cx.entity();
             gpui_kit::base::Dialog::new(cx)
                 .focus_handle(self.focus.clone())
-                .on_ok(move |_, _, cx| {
+                .on_ok(move |event, window, cx| {
                     confirm_probe.update(cx, |probe, _| probe.dialog_confirmations += 1);
-                    true
+                    crate::root::ui_helpers::confirm_focused_control(event, window, cx)
                 })
                 .on_close(move |_, _, cx| {
                     close_probe.update(cx, |probe, _| probe.dialog_closes += 1);
@@ -641,7 +650,10 @@ mod form_enter_tests {
                     public_action_form(px(400.0), self.submit_disabled, move |_, cx| {
                         submit_probe.update(cx, |probe, _| probe.submissions += 1);
                     })
-                    .child(app_input(&self.input)),
+                    .child(app_input(&self.input))
+                    .child(Checkbox::new("probe-checkbox").on_click(move |_, _, cx| {
+                        toggle_probe.update(cx, |probe, _| probe.toggles += 1);
+                    })),
                 )
         }
     }
@@ -652,14 +664,22 @@ mod form_enter_tests {
     ) {
         cx.update(gpui_component::init);
         cx.update(ui::theme::apply_zenburn_component_theme);
-        let (probe, cx) = cx.add_window_view(|window, cx| PublicFormEnterProbe {
-            input: cx.new(|cx| InputState::new(window, cx)),
-            focus: cx.focus_handle(),
-            submit_disabled: false,
-            submissions: 0,
-            dialog_confirmations: 0,
-            dialog_closes: 0,
+        let mut probe = None;
+        // `has_focused_input` reads the focused input from the kit Root.
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| PublicFormEnterProbe {
+                input: cx.new(|cx| InputState::new(window, cx)),
+                focus: cx.focus_handle(),
+                submit_disabled: false,
+                submissions: 0,
+                dialog_confirmations: 0,
+                dialog_closes: 0,
+                toggles: 0,
+            });
+            probe = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
         });
+        let probe = probe.unwrap();
         for disabled in [false, true] {
             probe.update(cx, |probe, cx| {
                 probe.submit_disabled = disabled;
@@ -669,14 +689,9 @@ mod form_enter_tests {
                 window.draw(cx).clear(cx);
                 let focus = probe.read(cx).input.read(cx).focus_handle(cx);
                 focus.focus(window, cx);
+                // Renders a frame first, so the kit registers the focused input.
+                window.press("enter", cx);
             });
-            let keystroke = gpui::Keystroke::parse("enter").expect("Enter key");
-            cx.simulate_event(gpui::KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(gpui::KeyUpEvent { keystroke });
             cx.run_until_parked();
             cx.update(|_, cx| {
                 let probe = probe.read(cx);
@@ -685,5 +700,21 @@ mod form_enter_tests {
                 assert_eq!(probe.dialog_closes, 0);
             });
         }
+        probe.update(cx, |probe, cx| {
+            probe.submit_disabled = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.press("tab", cx);
+            assert_eq!(window.find("probe-checkbox").focused(), Some(true));
+            window.press("enter", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let probe = probe.read(cx);
+            assert_eq!(probe.toggles, 1);
+            assert_eq!(probe.submissions, 1);
+            assert_eq!(probe.dialog_closes, 0);
+        });
     }
 }

@@ -1,9 +1,14 @@
 use super::*;
 use crate::root::actions::*;
 use crate::root::logs_search::hide;
-use gpui::{Entity, Modifiers, ParentElement as _, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Entity, InteractiveElement as _, Modifiers, ParentElement as _, TestAppContext,
+    VisualTestContext, point, px,
+};
 use gpui_component::Root;
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState};
+use std::{cell::Cell, rc::Rc};
 use ui::dialog::WalletDialogExt as _;
 use ui::logs::{LogEntry, LogStore, LogsPane, format_log_lines};
 
@@ -234,6 +239,75 @@ fn logs_panel_holds_focus_above_a_dialog(cx: &mut TestAppContext) {
         !in_panel(cx)
     });
     assert!(left_panel, "Tab leaves the panel without a dialog");
+
+    close(host, root, cx);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[gpui::test]
+fn confirm_footer_buttons_reach_their_dialog_while_the_logs_panel_holds_focus(
+    cx: &mut TestAppContext,
+) {
+    let path = temp_wallet_db_root("logs-dialog-footer");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (host, root, _, cx) = open_logs(cx, &path, &runtime);
+    let (oks, cancels) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let open = |cx: &mut VisualTestContext| {
+        let (oks, cancels) = (oks.clone(), cancels.clone());
+        cx.update(|window, cx| {
+            window.open_wallet_alert_dialog(cx, move |dialog, _, _| {
+                let (oks, cancels) = (oks.clone(), cancels.clone());
+                dialog
+                    .title("Delete?")
+                    .footer(ui::dialog::confirm_footer(
+                        Button::new("cancel")
+                            .label("Cancel")
+                            .debug_selector(|| "footer-cancel".into()),
+                        Button::new("ok")
+                            .label("Delete")
+                            .debug_selector(|| "footer-ok".into()),
+                    ))
+                    .on_ok(move |_, _, _| {
+                        oks.set(oks.get() + 1);
+                        true
+                    })
+                    .on_cancel(move |_, _, _| {
+                        cancels.set(cancels.get() + 1);
+                        true
+                    })
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let panel = cx.debug_bounds("wallet-logs-panel").expect("logs panel");
+        let row = point(panel.center().x, panel.bottom() - px(10.));
+        cx.simulate_click(row, Modifiers::default());
+        draw(cx);
+        let in_panel =
+            cx.update(|window, cx| root.read(cx).logs_panel.focus.contains_focused(window, cx));
+        assert!(in_panel, "the logs panel, not the dialog, holds focus");
+    };
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let button = cx.debug_bounds(selector).expect("footer button");
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    open(cx);
+    click(cx, "footer-ok");
+    assert_eq!((oks.get(), cancels.get()), (1, 0), "OK confirms its dialog");
+
+    open(cx);
+    click(cx, "footer-cancel");
+    assert_eq!(
+        (oks.get(), cancels.get()),
+        (1, 1),
+        "Cancel cancels its dialog"
+    );
 
     close(host, root, cx);
     std::fs::remove_dir_all(path).unwrap();

@@ -74,7 +74,7 @@ impl OpenPassphraseWalletAuthorizationUi {
             let identity = Rc::downgrade(&lease);
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, _| {
                     if let Some(open) = identity.upgrade() {
                         open.set(false);
@@ -401,12 +401,18 @@ impl PassphraseOpenUi {
         )
         .detach();
 
-        cx.subscribe(&label_input, |this, _input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.error = None;
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &label_input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_creation(window, cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
         .detach();
 
         // Sync outside render: this view is unmounted once the root leaves pending.
@@ -797,14 +803,15 @@ impl PassphraseOpenUi {
                             });
                         }),
                     )
-                    .child(
+                    .child(ui::dialog::focus_on_appear(
+                        "pending-software-profile-retry-focus",
                         app_button("pending-software-profile-retry", "Try again")
                             .primary()
                             .disabled(!pending_open_action_availability(self.stage, active).retry)
                             .on_click(move |_event, window, cx| {
                                 retry_dialog.update(cx, |this, cx| this.retry_passphrase(window, cx));
                             }),
-                    ),
+                    )),
             )
     }
 

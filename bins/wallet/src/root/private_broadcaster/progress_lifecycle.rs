@@ -280,7 +280,7 @@ impl WalletRoot {
                         cx.notify();
                     });
                 })
-                .child(
+                .child(ui::dialog::neutral_focus(
                     content_root
                         .read(cx)
                         .render_private_broadcaster_progress_dialog_content(
@@ -288,7 +288,7 @@ impl WalletRoot {
                             content_width,
                             cx,
                         ),
-                )
+                ))
         });
         self.watch_private_self_broadcast_finalization(cx);
     }

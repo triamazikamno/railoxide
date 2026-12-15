@@ -126,7 +126,7 @@ fn a_prepared_swap_is_listed_resumed_and_cancelled_after_a_restart(cx: &mut Test
             let cancel_preparation = |cx: &mut gpui::VisualTestContext| {
                 let cancel = cx.debug_bounds("swap-progress-cancel-preparation").unwrap();
                 cx.simulate_click(cancel.center(), gpui::Modifiers::none());
-                cx.simulate_keystrokes("enter");
+                cx.simulate_keystrokes("tab enter");
                 cx.run_until_parked();
             };
 

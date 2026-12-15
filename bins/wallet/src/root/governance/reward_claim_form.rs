@@ -490,7 +490,10 @@ pub(super) fn render_reward_claim_selection_form(
                             window.close_dialog(cx);
                         }),
                 )
-                .child(
+                // It stays mounted while estimates disable it, so it doesn't take focus back from
+                // the checkboxes.
+                .child(ui::dialog::focus_on_appear(
+                    "governance-staking-action-review-focus",
                     app_button_base("governance-staking-action-review")
                         .primary()
                         .small()
@@ -501,6 +504,6 @@ pub(super) fn render_reward_claim_selection_form(
                                 root.review_staking_action(window, cx);
                             });
                         }),
-                )
+                ))
         })
 }

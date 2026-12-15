@@ -83,12 +83,11 @@ pub(super) async fn hydrate_page(
     };
     let gateways = load_wallet_settings(db.as_ref())
         .ok()
-        .map(|settings| settings.poi.artifact.gateway_urls)
-        .unwrap_or_default();
+        .map_or_default(|settings| settings.poi.artifact.gateway_urls);
     let futures = FuturesUnordered::new();
     for row in rows {
         let identity = row.identity();
-        let cid = row.proposal.proposal_document.clone();
+        let cid = row.proposal.proposal_document;
         let db = Arc::clone(&db);
         let http = http.clone();
         let gateways = gateways.clone();

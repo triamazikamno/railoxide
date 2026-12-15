@@ -4,13 +4,13 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, anchored, canvas, deferred, div, point,
-    prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, anchored, canvas, deferred, div,
+    point, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
     Disableable, Icon, Selectable as _, Sizable,
     button::Button,
-    input::{Escape, InputState},
+    input::{Escape, InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
 
@@ -113,9 +113,11 @@ pub enum RecipientPickerEvent {
 
 type Listener = Rc<dyn Fn(&RecipientPickerEvent, &mut Window, &mut App)>;
 
-#[derive(Default)]
 struct LayoutState {
     bounds: Option<Bounds<Pixels>>,
+    /// Closes the list when focus leaves the input. Root's Tab binding runs before key
+    /// listeners, so this is what closes it on Tab.
+    _blur: Subscription,
 }
 
 /// Controlled picker: the form owns selection and protocol validation; this control owns
@@ -192,16 +194,27 @@ impl Disableable for RecipientPicker {
 
 impl RenderOnce for RecipientPicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state((self.id.clone(), "layout"), cx, |_, _| {
-            LayoutState::default()
+        // The input is part of the key so a new input under the same id gets a new subscription.
+        // It keeps the first render's listener, so forms put their identity in the id.
+        let key = format!("layout-{}", self.input.entity_id().as_u64());
+        let blur = self.on_event.clone();
+        let state = window.use_keyed_state((self.id.clone(), key), cx, |window, cx| LayoutState {
+            bounds: None,
+            _blur: window.subscribe(&self.input, cx, move |_, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Blur) {
+                    blur(&RecipientPickerEvent::Dismiss, window, cx);
+                }
+            }),
         });
         let bounds = state.read(cx).bounds;
-        let open = self.open && !self.disabled && self.action.is_none();
+        let own_book = self.action.is_none();
+        let open = self.open && !self.disabled && own_book;
         let outside = self.on_event.clone();
         let escape = self.on_event.clone();
         let keyboard = self.on_event.clone();
         let toggle = self.on_event.clone();
         let focus_input = self.input.clone();
+        let move_input = self.input.clone();
         let action = self.action.unwrap_or_else(|| {
             recipient_book_button("address-book")
                 .selected(open)
@@ -318,10 +331,15 @@ impl RenderOnce for RecipientPicker {
                 let event = match event.keystroke.key.as_str() {
                     "down" => RecipientPickerEvent::Move(RecipientSuggestionDirection::Next),
                     "up" => RecipientPickerEvent::Move(RecipientSuggestionDirection::Previous),
-                    "escape" | "tab" if open => RecipientPickerEvent::Dismiss,
+                    "escape" if open => RecipientPickerEvent::Dismiss,
                     _ => return,
                 };
                 let dismiss = matches!(event, RecipientPickerEvent::Dismiss);
+                // Arrows on the address-book button open the list, which only the input's blur
+                // closes, so move focus there. Next to Save, focus stays so Enter still saves.
+                if !dismiss && own_book {
+                    move_input.read(cx).focus_handle(cx).focus(window, cx);
+                }
                 keyboard(&event, window, cx);
                 if !dismiss {
                     cx.stop_propagation();

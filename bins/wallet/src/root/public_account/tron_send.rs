@@ -454,7 +454,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(public_action_title_row(title.clone(), icon.clone()))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_event, window, cx| {
                     close_root.update(cx, |root, cx| root.close_tron_send_form(window, cx));
                 })
@@ -1421,7 +1421,19 @@ impl WalletRoot {
             )
         });
         public_action_form(content_width, submit_disabled, move |window, cx| {
-            keyboard_root.update(cx, |root, cx| root.submit_tron_send_from_form(window, cx));
+            keyboard_root.update(cx, |root, cx| {
+                // With the list open, Enter picks the highlighted receiver, but only after this
+                // runs. Until then the review is for the old receiver.
+                let picking = root
+                    .tron_public
+                    .send
+                    .form
+                    .as_ref()
+                    .is_some_and(|form| form.receiver_picker.open());
+                if !picking {
+                    root.submit_tron_send_from_form(window, cx);
+                }
+            });
         })
         .child(
             app_muted_text(format!(

@@ -176,24 +176,21 @@ impl StealthAccountsView {
                 &options,
             )
         });
-        let candidates = token
-            .zip(profile)
-            .map(|(token, profile)| {
-                wallet_ops::fee_policy_eligible_public_broadcasters(
-                    &public_broadcaster_candidates_for_route(
-                        &rows,
-                        self.session.chain_id,
-                        token,
-                        Some(profile),
-                        policy,
-                        root.public_broadcaster_anchor_cache
-                            .cached_rate(self.session.chain_id, token),
-                        &trust,
-                    ),
+        let candidates = token.zip(profile).map_or_default(|(token, profile)| {
+            wallet_ops::fee_policy_eligible_public_broadcasters(
+                &public_broadcaster_candidates_for_route(
+                    &rows,
+                    self.session.chain_id,
+                    token,
+                    Some(profile),
                     policy,
-                )
-            })
-            .unwrap_or_default();
+                    root.public_broadcaster_anchor_cache
+                        .cached_rate(self.session.chain_id, token),
+                    &trust,
+                ),
+                policy,
+            )
+        });
         let quote_changed = self
             .recovery
             .estimate_candidate

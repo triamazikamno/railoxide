@@ -379,7 +379,7 @@ pub(in crate::public_wallet) async fn submit_public_action_step_session(
                                 progress(public_action_progress_update(
                                     step,
                                     PublicActionProgressStatus::Pending,
-                                    Some(attempt.info.tx_hash.clone()),
+                                    Some(attempt.info.tx_hash),
                                     None,
                                 ));
                             }

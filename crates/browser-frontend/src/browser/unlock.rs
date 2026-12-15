@@ -223,10 +223,13 @@ impl GatewayView {
                     )
                 })
                 .when(phase == "unknown", |view| {
-                    view.child(app_button("extension-unlock-retry", "Try again").on_click(
-                        cx.listener(|view, _, window, cx| {
-                            view.send_unlock_action("retry", window, cx);
-                        }),
+                    view.child(ui::dialog::focus_on_appear(
+                        "extension-unlock-retry-focus",
+                        app_button("extension-unlock-retry", "Try again").on_click(cx.listener(
+                            |view, _, window, cx| {
+                                view.send_unlock_action("retry", window, cx);
+                            },
+                        )),
                     ))
                 })
                 .when(matches!(phase, "passphrase" | "unknown"), |view| {

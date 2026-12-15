@@ -537,7 +537,7 @@ impl WalletSettingsEditor {
                             continue;
                         }
                         let progress = progress_rx.borrow().clone();
-                        let editor_progress = progress.clone();
+                        let editor_progress = progress;
                         let _ = this.update(cx, |editor, cx| {
                             editor.cache_build_progress = Some(editor_progress);
                             cx.notify();

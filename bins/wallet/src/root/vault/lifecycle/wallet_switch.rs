@@ -75,7 +75,7 @@ impl WalletRoot {
             let close_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Add wallet"))
                 .on_close(move |_, window, cx| {

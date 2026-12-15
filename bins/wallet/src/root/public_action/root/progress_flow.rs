@@ -458,11 +458,11 @@ impl WalletRoot {
                         }
                     });
                 })
-                .child(
+                .child(ui::dialog::neutral_focus(
                     content_root
                         .read(cx)
                         .render_public_action_progress_dialog_content(&content_root, content_width),
-                )
+                ))
         });
     }
 

@@ -10,7 +10,7 @@ use gpui_component::{
     Icon, Sizable as _, WindowExt,
     button::{ButtonGroup, ButtonVariants as _},
     clipboard::Clipboard,
-    dialog::{Cancel, Confirm, DialogFooter},
+    dialog::{Cancel, DialogFooter},
 };
 use ui::controls::{
     app_button, app_muted_shimmer_text, app_muted_text, app_segment_button, app_strong_text,
@@ -316,16 +316,7 @@ impl WalletRoot {
                         )
                         .child(app_strong_text("Install or update browser extension")),
                 )
-                .on_ok(move |_, window, cx| {
-                    if let Some(url) =
-                        open_root
-                            .read(cx)
-                            .gateway_install_url(&open_identity, window, cx)
-                    {
-                        cx.open_url(&url);
-                    }
-                    false
-                })
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, cx| {
                     close_root.update(cx, |root, cx| {
                         if root
@@ -347,8 +338,14 @@ impl WalletRoot {
                             .into_any_element(),
                         app_button("gateway-install-open", "Open in browser")
                             .primary()
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                            .on_click(move |_, window, cx| {
+                                if let Some(url) = open_root.read(cx).gateway_install_url(
+                                    &open_identity,
+                                    window,
+                                    cx,
+                                ) {
+                                    cx.open_url(&url);
+                                }
                             })
                             .into_any_element(),
                     ]),

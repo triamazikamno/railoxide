@@ -484,15 +484,6 @@ impl WalletRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        cx.subscribe(
-            &self.repair_cache_block_input,
-            |this, _input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.repair_wallet_cache_from_input(cx);
-                }
-            },
-        )
-        .detach();
         cx.subscribe_in(
             &self.manage_wallet_label_input,
             window,

@@ -73,7 +73,8 @@ pub(super) fn render_staking_action_form(
                                 }),
                         )
                         .when(!pending && error.is_some(), |this| {
-                            this.child(
+                            this.child(ui::dialog::focus_on_appear(
+                                "governance-staking-action-retry-focus",
                                 app_button_base("governance-staking-action-retry")
                                     .small()
                                     .child("Try again")
@@ -82,7 +83,7 @@ pub(super) fn render_staking_action_form(
                                             root.review_staking_action(window, cx);
                                         });
                                     }),
-                            )
+                            ))
                         }),
                 ),
         );

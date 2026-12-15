@@ -163,7 +163,7 @@ pub(super) fn render_proposal_actions_card(
                                     .tooltip(|window, cx| {
                                         Tooltip::new("Copy target").build(window, cx)
                                     })
-                                    .child(clipboard_with_toast(address_copy_id, address.clone())),
+                                    .child(clipboard_with_toast(address_copy_id, address)),
                             ),
                     );
                 if let Some(label) = target_label {

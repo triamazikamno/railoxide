@@ -52,7 +52,7 @@ use picker::{default_hardware_profile_label, hardware_profile_approval_prompt_fo
 #[cfg(feature = "hardware")]
 pub(in crate::root) use picker::{
     hardware_account_picker_rows, hardware_profile_approval_prompt_for_account,
-    hardware_profile_auto_open_wallet_id,
+    hardware_profile_auto_open_wallet_id, hardware_profile_focus_row,
 };
 #[cfg(all(test, feature = "hardware"))]
 pub(in crate::root) use progress::hardware_profile_detection_ledger_is_unlocked;

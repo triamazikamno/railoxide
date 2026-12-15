@@ -19,6 +19,7 @@ use gpui_component::{
 use ui::controls::{app_button, app_muted_shimmer_text, app_muted_text, app_notice};
 #[cfg(feature = "hardware")]
 use ui::controls::{app_masked_input, app_strong_text};
+use ui::dialog::{cancel_button, focus_on_appear};
 use ui::theme;
 use wallet_ops::DesktopPrivateSpendAuthorization;
 use wallet_ops::vault::VaultError;
@@ -51,6 +52,8 @@ pub(super) struct SpendAuthorizationDialogContent {
     intent: SpendAuthorizationIntent,
     summary: SpendAuthorizationSummary,
     pub(super) password_input: Entity<InputState>,
+    // gpui-component focuses a new dialog's first control unless something inside holds focus.
+    unarmed_focus: gpui::FocusHandle,
     pub(super) lifetime: SpendAuthorizationLifetime,
     pub(super) lifetime_select: Entity<SpendAuthorizationLifetimeSelect>,
     payload_open: bool,
@@ -178,7 +181,7 @@ impl HardwareSpendAuthorizationDialogContent {
     }
 
     /// The dialog's footer, which stays in view while the content scrolls.
-    pub(super) fn render_footer(&self, dialog: &Entity<Self>) -> gpui::Div {
+    pub(super) fn render_footer(&self, dialog: &Entity<Self>, cx: &App) -> gpui::Div {
         let dialog = dialog.clone();
         let pending = self.pending;
         let submit_label = if pending || self.error.is_none() {
@@ -186,28 +189,38 @@ impl HardwareSpendAuthorizationDialogContent {
         } else {
             "Try again".to_owned()
         };
+        let submit = app_button("wallet-hardware-spend-auth-submit", submit_label)
+            .primary()
+            .flex_none()
+            .disabled(pending)
+            .on_click(move |_event, window, cx| {
+                dialog.update(cx, |dialog, cx| dialog.start(window, cx));
+            });
+        // The device action holds initial focus, ahead of the review's copy buttons and
+        // disclosures. A passphrase input comes first, and so do a dApp review's own controls.
+        let submit = if self.completion.is_walletconnect_request()
+            || self
+                .root
+                .read(cx)
+                .current_session_needs_trezor_app_passphrase()
+        {
+            submit.into_any_element()
+        } else {
+            focus_on_appear("wallet-hardware-spend-auth-submit-focus", submit).into_any_element()
+        };
+        // Tab order follows element order: the action comes first, and the reversed row keeps
+        // Cancel on its left.
         div()
             .flex()
+            .flex_row_reverse()
             .flex_wrap()
-            .justify_end()
             .gap_2()
-            .child(
+            .child(submit)
+            .child(cancel_button(
                 app_button("wallet-hardware-spend-auth-cancel", "Cancel")
                     .flex_none()
-                    .disabled(pending)
-                    .on_click(move |_event, window, cx| {
-                        window.close_dialog(cx);
-                    }),
-            )
-            .child(
-                app_button("wallet-hardware-spend-auth-submit", submit_label)
-                    .primary()
-                    .flex_none()
-                    .disabled(pending)
-                    .on_click(move |_event, window, cx| {
-                        dialog.update(cx, |dialog, cx| dialog.start(window, cx));
-                    }),
-            )
+                    .disabled(pending),
+            ))
     }
 
     fn begin_authorization(&mut self, cx: &mut Context<'_, Self>) -> bool {
@@ -438,6 +451,7 @@ impl SpendAuthorizationDialogContent {
             intent,
             summary,
             password_input,
+            unarmed_focus: cx.focus_handle(),
             lifetime: initial_lifetime,
             lifetime_select,
             payload_open: false,
@@ -458,13 +472,15 @@ impl SpendAuthorizationDialogContent {
     }
 
     pub(super) fn focus_password(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // Leave prepared terms focused on the dialog. A repeat from the previous
+        // Leave prepared terms focused on no control. A repeat from the previous
         // password submission must never arm the new approval button.
         if self.review_authorization.is_none() && !super::compact_spend_review(window) {
             self.password_input
                 .read(cx)
                 .focus_handle(cx)
                 .focus(window, cx);
+        } else {
+            self.unarmed_focus.focus(window, cx);
         }
     }
 
@@ -738,6 +754,7 @@ impl gpui::Render for SpendAuthorizationDialogContent {
         let row_group = self.render_row_group(row_group_dialog, cx);
         let details = self.render_details(dialog, cx);
         let review = render_spend_authorization_dialog_body(&self.summary, row_group, details, cx)
+            .track_focus(&self.unarmed_focus)
             .children(payload);
         let width =
             super::secondary_dialog_content_width(super::spend_authorization_dialog_width(window));

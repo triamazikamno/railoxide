@@ -1,67 +1,74 @@
 use super::*;
 
+#[track_caller]
+fn open_probe_window<V: Render>(
+    cx: &TestAppContext,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> gpui::WindowHandle<V> {
+    let window = cx.update(|app| app.open_window(options, build));
+    cx.foreground_executor()
+        .block_test(window)
+        .expect("open probe window")
+}
+
 #[gpui::test]
 fn participant_picker_preserves_query_cursor_and_enrollment_order(cx: &TestAppContext) {
     cx.update(gpui_component::init);
-    let window = cx
-        .update(|app| {
-            app.open_window(WindowOptions::default(), |window, cx| {
-                let accounts = vec![
-                    account("alice", PublicAccountStatus::Active, false),
-                    account("amy", PublicAccountStatus::Active, false),
-                    account("ava", PublicAccountStatus::Active, false),
-                    account("inactive", PublicAccountStatus::Inactive, false),
-                    account("global", PublicAccountStatus::Active, true),
-                ];
-                let saved = vec!["inactive".to_owned(), "global".to_owned()];
-                let selected = saved.iter().cloned().collect();
-                let items = participant_choices(&accounts, &selected, Some("wallet"), "");
-                let picker = cx.new(|cx| {
-                    let mut picker =
-                        ComboboxState::new(SearchableVec::new(items), vec![], window, cx)
-                            .multiple(true)
-                            .searchable(true);
-                    picker.set_selected_values(&saved, window, cx);
-                    picker
-                });
-                cx.new(|cx| {
-                    cx.subscribe_in(
-                        &picker,
-                        window,
-                        |this: &mut ParticipantPickerProbe, picker, event, window, cx| {
-                            if let Some(values) = participant_picker_change(
-                                event,
-                                &this.accounts,
-                                Some("wallet"),
-                                Some("wallet"),
-                                &this.saved,
-                            ) {
-                                this.saved = values.clone();
-                                this.commits.push(values);
-                                this.sync_picker(window, cx);
-                                cx.notify();
-                            }
-                            if matches!(event, ComboboxEvent::Confirm(_)) {
-                                picker.update(cx, |picker, cx| picker.set_query("", window, cx));
-                            }
-                        },
-                    )
-                    .detach();
-                    ParticipantPickerProbe {
-                        governance: GovernanceState::new(
-                            picker,
-                            cx.new(|cx| InputState::new(window, cx)),
-                            cx.new(|cx| InputState::new(window, cx)),
-                            Eip1559GasFeeEditorState::new(window, cx),
-                        ),
-                        accounts,
-                        saved,
-                        commits: Vec::new(),
+    let window = open_probe_window(cx, WindowOptions::default(), |window, cx| {
+        let accounts = vec![
+            account("alice", PublicAccountStatus::Active, false),
+            account("amy", PublicAccountStatus::Active, false),
+            account("ava", PublicAccountStatus::Active, false),
+            account("inactive", PublicAccountStatus::Inactive, false),
+            account("global", PublicAccountStatus::Active, true),
+        ];
+        let saved = vec!["inactive".to_owned(), "global".to_owned()];
+        let selected = saved.iter().cloned().collect();
+        let items = participant_choices(&accounts, &selected, Some("wallet"), "");
+        let picker = cx.new(|cx| {
+            let mut picker = ComboboxState::new(SearchableVec::new(items), vec![], window, cx)
+                .multiple(true)
+                .searchable(true);
+            picker.set_selected_values(&saved, window, cx);
+            picker
+        });
+        cx.new(|cx| {
+            cx.subscribe_in(
+                &picker,
+                window,
+                |this: &mut ParticipantPickerProbe, picker, event, window, cx| {
+                    if let Some(values) = participant_picker_change(
+                        event,
+                        &this.accounts,
+                        Some("wallet"),
+                        Some("wallet"),
+                        &this.saved,
+                    ) {
+                        this.saved = values.clone();
+                        this.commits.push(values);
+                        this.sync_picker(window, cx);
+                        cx.notify();
                     }
-                })
-            })
+                    if matches!(event, ComboboxEvent::Confirm(_)) {
+                        picker.update(cx, |picker, cx| picker.set_query("", window, cx));
+                    }
+                },
+            )
+            .detach();
+            ParticipantPickerProbe {
+                governance: GovernanceState::new(
+                    picker,
+                    cx.new(|cx| InputState::new(window, cx)),
+                    cx.new(|cx| InputState::new(window, cx)),
+                    Eip1559GasFeeEditorState::new(window, cx),
+                ),
+                accounts,
+                saved,
+                commits: Vec::new(),
+            }
         })
-        .expect("open participant picker probe");
+    });
     let mut cx = VisualTestContext::from_window(*window, cx);
     cx.refresh().expect("render participant picker");
     let probe = window.root(&mut cx).expect("participant picker probe");
@@ -147,34 +154,31 @@ fn participant_picker_preserves_query_cursor_and_enrollment_order(cx: &TestAppCo
 #[gpui::test]
 fn staking_table_actions_and_stake_disclosures_fit_at_compact_width(cx: &TestAppContext) {
     cx.update(gpui_component::init);
-    let window = cx
-        .update(|app| {
-            app.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: point(px(0.0), px(0.0)),
-                        size: size(STAKING_TABLE_MIN_WIDTH, px(120.0)),
-                    })),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let table = cx.new(|cx| {
-                        TableState::new(TableProbeDelegate::new(), window, cx)
-                            .sortable(false)
-                            .row_selectable(true)
-                            .col_selectable(false)
-                            .col_movable(false)
-                            .col_resizable(false)
-                    });
-                    cx.new(|_| TableRenderProbe {
-                        table,
-                        table_height: STAKING_OVERVIEW_ROW_HEIGHT,
-                        external_scrollbar: false,
-                    })
-                },
-            )
-        })
-        .expect("open staking table probe window");
+    let window = open_probe_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(STAKING_TABLE_MIN_WIDTH, px(120.0)),
+            })),
+            ..Default::default()
+        },
+        |window, cx| {
+            let table = cx.new(|cx| {
+                TableState::new(TableProbeDelegate::new(), window, cx)
+                    .sortable(false)
+                    .row_selectable(true)
+                    .col_selectable(false)
+                    .col_movable(false)
+                    .col_resizable(false)
+            });
+            cx.new(|_| TableRenderProbe {
+                table,
+                table_height: STAKING_OVERVIEW_ROW_HEIGHT,
+                external_scrollbar: false,
+            })
+        },
+    );
     let mut cx = VisualTestContext::from_window(*window, cx);
     cx.refresh().expect("refresh staking table probe window");
     cx.run_until_parked();
@@ -274,38 +278,35 @@ fn staking_table_pointer_clicks_do_not_select_rows_but_keyboard_does(cx: &TestAp
     cx.update(gpui_component::init);
     let action_clicked = Arc::new(AtomicBool::new(false));
     let callback = action_clicked.clone();
-    let window = cx
-        .update(|app| {
-            app.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: point(px(0.0), px(0.0)),
-                        size: size(STAKING_TABLE_MIN_WIDTH, px(120.0)),
-                    })),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let table = cx.new(|cx| {
-                        TableState::new(
-                            TableProbeDelegate::with_action_callback(callback),
-                            window,
-                            cx,
-                        )
-                        .sortable(false)
-                        .row_selectable(true)
-                        .col_selectable(false)
-                        .col_movable(false)
-                        .col_resizable(false)
-                    });
-                    cx.new(|_| TableRenderProbe {
-                        table,
-                        table_height: STAKING_OVERVIEW_ROW_HEIGHT,
-                        external_scrollbar: false,
-                    })
-                },
-            )
-        })
-        .expect("open staking table pointer probe window");
+    let window = open_probe_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(STAKING_TABLE_MIN_WIDTH, px(120.0)),
+            })),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let table = cx.new(|cx| {
+                TableState::new(
+                    TableProbeDelegate::with_action_callback(callback),
+                    window,
+                    cx,
+                )
+                .sortable(false)
+                .row_selectable(true)
+                .col_selectable(false)
+                .col_movable(false)
+                .col_resizable(false)
+            });
+            cx.new(|_| TableRenderProbe {
+                table,
+                table_height: STAKING_OVERVIEW_ROW_HEIGHT,
+                external_scrollbar: false,
+            })
+        },
+    );
     let mut cx = VisualTestContext::from_window(*window, cx);
     cx.refresh()
         .expect("refresh staking table pointer probe window");
@@ -340,34 +341,31 @@ fn staking_table_pointer_clicks_do_not_select_rows_but_keyboard_does(cx: &TestAp
 #[gpui::test]
 fn staking_table_external_scrollbar_tracks_full_height_and_clamps_bottom(cx: &TestAppContext) {
     cx.update(gpui_component::init);
-    let window = cx
-        .update(|app| {
-            app.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: point(px(0.0), px(0.0)),
-                        size: size(STAKING_TABLE_MIN_WIDTH, px(200.0)),
-                    })),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let table = cx.new(|cx| {
-                        TableState::new(TableProbeDelegate::with_rows(6), window, cx)
-                            .sortable(false)
-                            .row_selectable(true)
-                            .col_selectable(false)
-                            .col_movable(false)
-                            .col_resizable(false)
-                    });
-                    cx.new(|_| TableRenderProbe {
-                        table,
-                        table_height: px(200.0),
-                        external_scrollbar: true,
-                    })
-                },
-            )
-        })
-        .expect("open staking external scrollbar probe window");
+    let window = open_probe_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: size(STAKING_TABLE_MIN_WIDTH, px(200.0)),
+            })),
+            ..Default::default()
+        },
+        |window, cx| {
+            let table = cx.new(|cx| {
+                TableState::new(TableProbeDelegate::with_rows(6), window, cx)
+                    .sortable(false)
+                    .row_selectable(true)
+                    .col_selectable(false)
+                    .col_movable(false)
+                    .col_resizable(false)
+            });
+            cx.new(|_| TableRenderProbe {
+                table,
+                table_height: px(200.0),
+                external_scrollbar: true,
+            })
+        },
+    );
     let mut cx = VisualTestContext::from_window(*window, cx);
     cx.refresh()
         .expect("refresh staking external scrollbar probe window");
@@ -436,27 +434,24 @@ fn staking_account_header_handles_compact_and_wide_metrics(cx: &TestAppContext) 
         if !compact {
             assert!(!staking_account_header_compact(width, false));
         }
-        let window = cx
-            .update(|app| {
-                app.open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: point(px(0.0), px(0.0)),
-                            size: size(width, height),
-                        })),
-                        ..Default::default()
-                    },
-                    |_window, cx| {
-                        cx.new(|_| AccountHeaderProbe {
-                            compact,
-                            width,
-                            height,
-                            prefix,
-                        })
-                    },
-                )
-            })
-            .expect("open staking account header probe window");
+        let window = open_probe_window(
+            cx,
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: size(width, height),
+                })),
+                ..Default::default()
+            },
+            move |_window, cx| {
+                cx.new(|_| AccountHeaderProbe {
+                    compact,
+                    width,
+                    height,
+                    prefix,
+                })
+            },
+        );
         let mut cx = VisualTestContext::from_window(*window, cx);
         cx.refresh()
             .expect("refresh staking account header probe window");

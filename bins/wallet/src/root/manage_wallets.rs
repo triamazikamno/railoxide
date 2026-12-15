@@ -337,7 +337,7 @@ impl WalletRoot {
             let content_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Manage wallets"))
                 .child(
@@ -388,7 +388,7 @@ impl WalletRoot {
             let close_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(app_strong_text("Edit wallet name"))
                 .on_close(move |_event, _window, cx| {
@@ -771,7 +771,8 @@ impl WalletRoot {
                 });
 
             #[cfg(feature = "hardware")]
-            let actions = actions.child(
+            let actions = actions.child(ui::dialog::focus_on_appear(
+                "wallet-delete-inaccessible-connect-focus",
                 app_button("wallet-delete-inaccessible-connect", "Connect wallet")
                     .primary()
                     .on_click(move |_event, window, cx| {
@@ -785,7 +786,7 @@ impl WalletRoot {
                             );
                         });
                     }),
-            );
+            ));
 
             dialog
                 .w(dialog_width)
@@ -1330,7 +1331,7 @@ fn wallet_management_icon_button(
     tooltip: impl Into<SharedString>,
 ) -> Button {
     let tooltip: SharedString = tooltip.into();
-    Button::new(id)
+    ui::dialog::enter_activates(Button::new(id))
         .icon(icon)
         .ghost()
         .small()

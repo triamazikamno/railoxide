@@ -527,10 +527,10 @@ impl WalletRoot {
                     window,
                 )
                 // Consume the outside press so it cannot also dismiss a dialog underneath.
-                .on_mouse_down_out(move |_, _window, cx| {
+                .on_mouse_down_out(move |_, window, cx| {
                     cx.stop_propagation();
                     dismiss_root.update(cx, |root, cx| {
-                        root.set_network_status_popover_open(false, cx);
+                        root.dismiss_network_status_popover(window, cx);
                     });
                 })
                 .focus_trap("wallet-network-status-popover-trap", &popover_focus)

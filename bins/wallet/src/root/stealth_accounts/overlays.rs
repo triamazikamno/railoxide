@@ -303,6 +303,7 @@ impl StealthAccountsView {
                         .child(app_muted_text("Wallet session ended."))
                         .into_any_element()
                 });
+            let submit_view = view.clone();
             let return_view = return_view.clone();
             let return_focus = return_focus.clone();
             dialog
@@ -310,7 +311,15 @@ impl StealthAccountsView {
                 .w((window.viewport_size().width * 0.92)
                     .min(rems(36.).to_pixels(window.rem_size())))
                 .max_h(window.viewport_size().height * 0.88)
-                .on_ok(|_, _, _| false)
+                .on_ok(move |event, window, cx| {
+                    // Enter on a fee or broadcaster control activates it instead of submitting.
+                    if !window.has_focused_input(cx) {
+                        return crate::root::ui_helpers::confirm_focused_control(event, window, cx);
+                    }
+                    let _ =
+                        submit_view.update(cx, |view, cx| view.submit_recovery_form(window, cx));
+                    false
+                })
                 .overlay_closable(false)
                 .child(content)
                 .on_close(move |_, window, cx| {

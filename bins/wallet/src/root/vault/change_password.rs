@@ -71,7 +71,7 @@ impl ChangeVaultPasswordDialogContent {
             let identity = Rc::downgrade(&lease);
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .title(app_strong_text("Change vault password"))
                 .on_close(move |_, _, _| {
                     if let Some(open) = identity.upgrade() {

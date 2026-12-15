@@ -343,6 +343,7 @@ impl WalletRoot {
                 .w(dialog_width)
                 .max_h(dialog_max_height)
                 .title(app_strong_text(WALLET_EXPORT_MENU_LABEL))
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_event, window, cx| {
                     close_root.update(cx, |root, cx| {
                         root.clear_key_export_dialog_state(window, cx);
@@ -394,7 +395,7 @@ impl WalletRoot {
             let identity = Rc::downgrade(&lease);
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .title(app_strong_text(key_export_password_dialog_title(kind)))
                 .on_close(move |_, _, _| {
                     if let Some(open) = identity.upgrade() {

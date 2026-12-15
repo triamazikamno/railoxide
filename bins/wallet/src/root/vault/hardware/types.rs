@@ -173,6 +173,8 @@ pub(in crate::root) struct HardwareProfileUi {
 pub(in crate::root) struct HardwareProfileUnlockState {
     pub(in crate::root) dialog_lease: std::rc::Weak<std::cell::Cell<bool>>,
     pub(in crate::root) target_wallet_id: Option<Arc<str>>,
+    /// The account this unlock last tried to open, so the picker refocuses it after a failure.
+    pub(in crate::root) attempted_wallet_id: Option<Arc<str>>,
     pub(in crate::root) purpose: HardwareProfileUnlockPurpose,
     pub(in crate::root) device_kind: Option<HardwareDeviceKind>,
     pub(in crate::root) session: Option<HardwareProfileSession>,
@@ -200,6 +202,7 @@ impl Default for HardwareProfileUnlockState {
         Self {
             dialog_lease: std::rc::Weak::new(),
             target_wallet_id: None,
+            attempted_wallet_id: None,
             purpose: HardwareProfileUnlockPurpose::Open,
             device_kind: None,
             session: None,
@@ -265,6 +268,7 @@ impl HardwareProfileUnlockState {
     ) {
         self.clear_sensitive();
         self.target_wallet_id = target_wallet_id;
+        self.attempted_wallet_id = None;
         self.purpose = purpose;
         self.device_kind = Some(device_kind);
         self.session = None;

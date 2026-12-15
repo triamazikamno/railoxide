@@ -134,12 +134,12 @@ jobs:
           }
           confirm() { return 0; }
           write_macos_wrapper() { :; }
-          for package in gpui-pre gpui; do
-            printf '[[package]]\nname = "%s"\nversion = "0.0.0"\n' "$package" > "$source_dir/Cargo.lock"
+          for package in 'gpui-pre 0.3.11' 'gpui 0.2.2' 'gpui 0.3.0'; do
+            printf '[[package]]\nname = "%s"\nversion = "%s"\n' ${package} > "$source_dir/Cargo.lock"
             for hardware in 1 0; do
               expected=""
               if [[ "$hardware" -eq 1 ]]; then expected=hardware; fi
-              if [[ "$package" == gpui ]]; then
+              if [[ "$package" == 'gpui 0.2.2' ]]; then
                 expected="${expected:+$expected,}gpui/runtime_shaders"
               fi
               build_and_install_macos

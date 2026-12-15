@@ -14,15 +14,13 @@ impl WalletRoot {
             return;
         };
         let http = self.http.clone();
-        let mut tokens = governance_contracts(chain_id)
-            .map(|contracts| {
-                contracts
-                    .reward_tokens
-                    .iter()
-                    .map(|token| token.token)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let mut tokens = governance_contracts(chain_id).map_or_default(|contracts| {
+            contracts
+                .reward_tokens
+                .iter()
+                .map(|token| token.token)
+                .collect::<Vec<_>>()
+        });
         tokens.sort();
         cx.spawn(async move |this, cx| {
             let general = governance_route(

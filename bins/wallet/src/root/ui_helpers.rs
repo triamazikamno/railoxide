@@ -6,11 +6,12 @@ use gpui::{
 use gpui_component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariant, ButtonVariants},
-    dialog::{AlertDialog, Cancel, Confirm, DialogButtonProps, DialogFooter},
+    dialog::{AlertDialog, DialogFooter},
     tag::Tag,
 };
 use ui::clipboard::clipboard_with_toast;
 use ui::controls::{app_button_base, app_muted_text, app_strong_text, app_text};
+use ui::dialog::{action_first_footer, confirm_button, confirm_footer};
 use ui::icons;
 use ui::theme::{self, APP_FONT_FAMILY, APP_TEXT_SIZE};
 
@@ -180,23 +181,19 @@ pub(super) fn styled_dialog_footer(
     ok_variant: ButtonVariant,
     ok_disabled: bool,
 ) -> DialogFooter {
-    DialogFooter::new()
-        .when(show_cancel, |footer| {
-            footer.child(Button::new("cancel").secondary().label("Cancel").on_click(
-                |_, window, cx| {
-                    window.dispatch_action(Box::new(Cancel), cx);
-                },
-            ))
-        })
-        .child(
-            Button::new("ok")
-                .label(ok_text)
-                .with_variant(ok_variant)
-                .disabled(ok_disabled)
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
-                }),
-        )
+    let ok = Button::new("ok")
+        .label(ok_text)
+        .with_variant(ok_variant)
+        .disabled(ok_disabled);
+    if !show_cancel {
+        return DialogFooter::new().child(confirm_button(ok));
+    }
+    let cancel = Button::new("cancel").secondary().label("Cancel");
+    if matches!(ok_variant, ButtonVariant::Danger) {
+        confirm_footer(cancel, ok)
+    } else {
+        action_first_footer(cancel, ok)
+    }
 }
 
 pub(super) fn confirmation_dialog(
@@ -206,17 +203,21 @@ pub(super) fn confirmation_dialog(
     dialog_max_height: Pixels,
 ) -> AlertDialog {
     let content_width = secondary_dialog_content_width(dialog_width);
+    let footer = if matches!(props.confirm_variant, ButtonVariant::Primary) {
+        action_first_footer
+    } else {
+        confirm_footer
+    };
     dialog
         .width(dialog_width)
         .max_h(dialog_max_height)
         .title(app_strong_text(props.title))
-        .button_props(
-            DialogButtonProps::default()
-                .cancel_variant(ButtonVariant::Secondary)
-                .ok_text(props.confirm_text)
-                .ok_variant(props.confirm_variant),
-        )
-        .confirm()
+        .footer(footer(
+            Button::new("cancel").label("Cancel").secondary(),
+            Button::new("ok")
+                .label(props.confirm_text)
+                .with_variant(props.confirm_variant),
+        ))
         .child(confirmation_dialog_content(props, content_width))
 }
 

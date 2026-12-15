@@ -350,13 +350,11 @@ pub(super) fn render_hardware_profile_account_row(
     root: &Entity<WalletRoot>,
     row: &crate::root::vault::HardwareAccountPickerRow,
     locked: bool,
+    focus: bool,
 ) -> gpui::AnyElement {
-    let wallet_id = Arc::clone(&row.wallet_id);
-    let wallet_id_for_element = Arc::clone(&row.wallet_id);
     let supported = row.supported;
     let active = row.active;
     let label = row.label.to_string();
-    let action_root = root.clone();
     let row_element = div()
         .w_full()
         .p(px(12.0))
@@ -398,23 +396,45 @@ pub(super) fn render_hardware_profile_account_row(
     if locked || !supported {
         return row_element.into_any_element();
     }
+    let row_element = openable_hardware_account_row(root, row, row_element);
+    if focus {
+        // Keyed by wallet so a different row to focus asks for focus again.
+        let key = SharedString::from(format!("hardware-profile-account-focus-{}", row.wallet_id));
+        ui::dialog::focus_row_on_appear(key, row_element).into_any_element()
+    } else {
+        row_element.into_any_element()
+    }
+}
 
-    row_element
+#[cfg(feature = "hardware")]
+fn openable_hardware_account_row(
+    root: &Entity<WalletRoot>,
+    row: &crate::root::vault::HardwareAccountPickerRow,
+    row_element: gpui::Div,
+) -> gpui::Stateful<gpui::Div> {
+    let root = root.clone();
+    let wallet_id = Arc::clone(&row.wallet_id);
+    ui::dialog::enter_activates(row_element)
         .id(SharedString::from(format!(
-            "hardware-profile-open-{wallet_id_for_element}"
+            "hardware-profile-open-{wallet_id}"
         )))
+        .tab_index(0)
+        .role(gpui::Role::Button)
+        .aria_label(row.label.to_string())
+        .focus_visible(|this| {
+            this.border_color(rgb(theme::PRIMARY))
+                .bg(rgb(theme::SURFACE_HOVER))
+        })
         .cursor_pointer()
         .hover(|this| {
             this.bg(rgb(theme::SURFACE_HOVER))
                 .border_color(rgb(theme::PRIMARY))
         })
         .on_click(move |_event, window, cx| {
-            let wallet_id = Arc::clone(&wallet_id);
-            action_root.update(cx, |root, cx| {
+            root.update(cx, |root, cx| {
                 root.open_hardware_account_from_profile_picker(wallet_id.as_ref(), window, cx);
             });
         })
-        .into_any_element()
 }
 
 #[cfg(feature = "hardware")]

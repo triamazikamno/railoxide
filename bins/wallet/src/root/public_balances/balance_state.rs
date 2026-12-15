@@ -75,15 +75,13 @@ impl WalletRoot {
     /// Selected-chain account ids in the in-flight refresh or queued behind it.
     pub(in crate::root) fn public_refreshing_accounts(&self) -> BTreeSet<String> {
         self.current_public_balance_scope(self.last_evm_chain)
-            .map(|scope| self.public_balance_cache.refreshing_accounts(&scope))
-            .unwrap_or_default()
+            .map_or_default(|scope| self.public_balance_cache.refreshing_accounts(&scope))
     }
 
     /// Selected-chain account ids whose latest refresh failed without returning their row.
     pub(in crate::root) fn public_failed_accounts(&self) -> BTreeSet<String> {
         self.current_public_balance_scope(self.last_evm_chain)
-            .map(|scope| self.public_balance_cache.failed_accounts(&scope))
-            .unwrap_or_default()
+            .map_or_default(|scope| self.public_balance_cache.failed_accounts(&scope))
     }
 
     pub(in crate::root) fn public_section_refreshing(&self, status: PublicAccountStatus) -> bool {

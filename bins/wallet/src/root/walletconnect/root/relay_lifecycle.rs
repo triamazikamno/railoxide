@@ -431,8 +431,7 @@ impl WalletRoot {
                 }
             };
             let client = walletconnect_client_from_identity(project_id.clone(), &identity);
-            let worker =
-                self.ensure_walletconnect_relay_worker(client.clone(), self.http.clone(), cx);
+            let worker = self.ensure_walletconnect_relay_worker(client, self.http.clone(), cx);
             active_client_ids.insert(client_id);
             worker.set_topics(walletconnect_relay_target_topics(&[], &sessions));
         }

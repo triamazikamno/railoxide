@@ -1,11 +1,56 @@
 use super::*;
 
-struct DialogWindow;
+struct DialogWindow(Entity<PassphraseOpenUi>);
 
 impl Render for DialogWindow {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-        div().size_full()
+        div().size_full().child(self.0.clone())
     }
+}
+
+fn assert_enter_retries_an_unknown_passphrase(
+    root: &Entity<WalletRoot>,
+    runtime: &tokio::runtime::Runtime,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.submit_pending_software_passphrase(
+                Zeroizing::new("no wallet has this passphrase".into()),
+                window,
+                cx,
+            );
+        });
+    });
+    let stage = |cx: &gpui::VisualTestContext| {
+        root.read_with(cx, |root, _| root.pending_software_profile_open_stage())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while stage(cx) != Some(PendingSoftwareProfileOpenStage::UnknownDecision) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "passphrase lookup did not finish"
+        );
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert_eq!(
+        stage(cx),
+        Some(PendingSoftwareProfileOpenStage::Choosing),
+        "Enter on the unknown passphrase prompt tries again"
+    );
 }
 
 #[gpui::test]
@@ -26,7 +71,8 @@ fn passphrase_device_auth_cannot_reopen_a_dismissed_workflow(cx: &mut gpui::Test
             window,
             cx,
         ));
-        let view = cx.new(|_| DialogWindow);
+        let open_ui = root.as_ref().unwrap().read(cx).passphrase_open_ui.clone();
+        let view = cx.new(|_| DialogWindow(open_ui));
         gpui_component::Root::new(view, window, cx)
     });
     let root = root.unwrap();
@@ -128,6 +174,7 @@ fn passphrase_device_auth_cannot_reopen_a_dismissed_workflow(cx: &mut gpui::Test
         root.vault_state,
         VaultState::PendingSoftwareProfileOpen
     )));
+    assert_enter_retries_an_unknown_passphrase(&root, &runtime, cx);
     // The unmounted pending view must drop typed secrets when the root abandons pending.
     let ui = root.read_with(cx, |root, _| root.passphrase_open_ui.clone());
     let inputs = ui.read_with(cx, |ui, _| {

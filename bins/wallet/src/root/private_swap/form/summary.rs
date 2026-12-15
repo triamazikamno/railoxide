@@ -594,8 +594,7 @@ impl PrivateSwapsView {
         let (origin, destination) = (self.chain_label(), network_name(delivery.destination_chain));
         let choice = delivery
             .private
-            .map(|private| private.on_shield_failure)
-            .unwrap_or_default();
+            .map_or_default(|private| private.on_shield_failure);
         let label = shield_failure_label(choice, &origin, &destination);
         let paragraphs = match choice {
             BridgeShieldFailure::RefundOnOrigin => [

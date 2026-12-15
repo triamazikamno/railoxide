@@ -1183,7 +1183,7 @@ fn hardware_profile_account_index_auto_increments() {
         let descriptor = test_hardware_descriptor(account_index);
         let wallet = test_hardware_wallet(account_index);
         let metadata = store
-            .new_hardware_wallet_metadata(TEST_PASSWORD, wallet_id, label, descriptor.clone())
+            .new_hardware_wallet_metadata(TEST_PASSWORD, wallet_id, label, descriptor)
             .expect("hardware metadata");
         store
             .store_hardware_derived_wallet_with_metadata(

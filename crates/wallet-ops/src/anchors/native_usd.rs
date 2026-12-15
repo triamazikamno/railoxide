@@ -221,40 +221,32 @@ impl TokenAnchorRateCache {
     }
 
     fn native_reads(&self) -> Vec<NativeRead> {
-        self.native_pricing
-            .read()
-            .ok()
-            .map(|native| {
-                native
-                    .chains
-                    .values()
-                    .filter(|entry| {
-                        native.active_chains.contains(&entry.source.chain_id)
-                            && entry.source.enabled
-                            && entry.source.native_usd_oracle.is_some()
-                    })
-                    .map(|entry| NativeRead {
-                        chain: entry.source.clone(),
-                        generation: entry.generation,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.native_pricing.read().ok().map_or_default(|native| {
+            native
+                .chains
+                .values()
+                .filter(|entry| {
+                    native.active_chains.contains(&entry.source.chain_id)
+                        && entry.source.enabled
+                        && entry.source.native_usd_oracle.is_some()
+                })
+                .map(|entry| NativeRead {
+                    chain: entry.source.clone(),
+                    generation: entry.generation,
+                })
+                .collect()
+        })
     }
 
     #[must_use]
     pub fn native_usd_statuses(&self) -> BTreeMap<String, NativeUsdStatus> {
-        self.native_pricing
-            .read()
-            .ok()
-            .map(|native| {
-                native
-                    .chains
-                    .iter()
-                    .map(|(id, entry)| (id.to_string(), entry.status.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.native_pricing.read().ok().map_or_default(|native| {
+            native
+                .chains
+                .iter()
+                .map(|(id, entry)| (id.to_string(), entry.status.clone()))
+                .collect()
+        })
     }
 
     fn publish_native(&self, read: &NativeRead, result: Result<(U256, u8), String>) {

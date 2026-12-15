@@ -426,7 +426,7 @@ impl PrivateSwapsView {
                 // The close button sits 8px below the dialog's top edge; this padding centers
                 // the title row, a small control tall, on it.
                 .pt_2()
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, cx| {
                     let _ = close_view.update(cx, Self::dialog_closed);
                 });

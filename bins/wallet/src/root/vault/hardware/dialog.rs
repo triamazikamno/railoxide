@@ -268,4 +268,88 @@ mod tests {
             assert!(root.hardware_profile_unlock.unlock_warning.is_none());
         });
     }
+
+    #[gpui::test]
+    fn enter_on_close_dismisses_a_pin_prompt_without_sending_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(gpui_component::init);
+        let mut root = None;
+        let (_host, cx) = cx.add_window_view(|window, cx| {
+            root = Some(crate::root::tests::public_accounts::fixture_root(
+                directory.path(),
+                &runtime,
+                window,
+                cx,
+            ));
+            let view = cx.new(|_| TestWindow);
+            gpui_component::Root::new(view, window, cx)
+        });
+        let root = root.unwrap();
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        // Controls click on key up.
+        let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            settle(cx);
+        };
+        // Opens the Trezor unlock dialog at a PIN prompt with one position entered, and focuses
+        // its passphrase mode.
+        let open = |cx: &mut gpui::VisualTestContext| {
+            let (response_tx, response_rx) = std::sync::mpsc::channel();
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.choose_hardware_wallet(HardwareDeviceKind::Trezor, window, cx);
+                    root.hardware_profile_unlock.trezor_pin_matrix_prompt =
+                        Some(TrezorPinMatrixPromptState {
+                            kind: wallet_ops::hardware::trezor::TrezorPinMatrixRequestKind::Current,
+                            positions: "5".into(),
+                            response_tx: Some(response_tx),
+                        });
+                    cx.notify();
+                });
+            });
+            settle(cx);
+            cx.update(|window, cx| {
+                let focus = root
+                    .read(cx)
+                    .hardware_profile
+                    .trezor_passphrase_mode_focus
+                    .clone();
+                focus.focus(window, cx);
+            });
+            settle(cx);
+            response_rx
+        };
+        cx.update(|window, cx| root.update(cx, |root, cx| root.lock_vault(window, cx)));
+
+        let response_rx = open(cx);
+        // Continue, then the dialog's Close, follow the passphrase mode.
+        press(cx, "tab");
+        press(cx, "tab");
+        press(cx, "enter");
+        cx.update(|window, cx| assert!(!window.has_active_dialog(cx), "Enter on Close closes"));
+        assert!(response_rx.try_recv().is_err(), "no PIN was sent");
+
+        let response_rx = open(cx);
+        press(cx, "enter");
+        assert_eq!(
+            response_rx.try_recv().unwrap().as_str(),
+            "5",
+            "Enter in the content submits the PIN"
+        );
+        cx.update(|window, _| window.remove_window());
+    }
 }

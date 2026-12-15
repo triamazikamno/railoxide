@@ -162,6 +162,33 @@ impl StealthAccountsView {
         cx.notify();
     }
 
+    fn recovery_can_continue(&self) -> bool {
+        if self.job.is_some() {
+            return false;
+        }
+        if self.recovery.prepared.is_some() {
+            return true;
+        }
+        if self.recovery.native_funding {
+            self.recovery_has_native_balance()
+                && (self.recovery.gas_quote.is_some() || self.recovery.gas_mode != GasFeeMode::Auto)
+        } else {
+            self.recovery.fee_estimate.is_some()
+        }
+    }
+
+    /// The recovery form's primary button, and Enter in its inputs.
+    pub(super) fn submit_recovery_form(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.recovery_can_continue() {
+            return;
+        }
+        if self.recovery.prepared.is_some() {
+            self.request_recovery_submission(None, window, cx);
+        } else {
+            self.request_recovery_preparation(window, cx);
+        }
+    }
+
     pub(super) fn focus_recovery_amount(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.recovery
             .amount
@@ -353,23 +380,8 @@ impl StealthAccountsView {
             )
             .debug_selector(|| "stealth-prepare-recovery".into())
             .primary()
-            .disabled(
-                busy || self.recovery.prepared.is_none()
-                    && if self.recovery.native_funding {
-                        !self.recovery_has_native_balance()
-                            || self.recovery.gas_quote.is_none()
-                                && self.recovery.gas_mode == GasFeeMode::Auto
-                    } else {
-                        self.recovery.fee_estimate.is_none()
-                    },
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.recovery.prepared.is_some() {
-                    this.request_recovery_submission(None, window, cx);
-                } else {
-                    this.request_recovery_preparation(window, cx);
-                }
-            })),
+            .disabled(!self.recovery_can_continue())
+            .on_click(cx.listener(|this, _, window, cx| this.submit_recovery_form(window, cx))),
         );
         if self.recovery.dialog.is_some() {
             form = form.child(

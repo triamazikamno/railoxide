@@ -234,7 +234,7 @@ impl PrivateSwapsView {
             .chain_states
             .get(&chain_id)
             .and_then(|state| state.snapshot())
-            .map(|snapshot| {
+            .map_or_default(|snapshot| {
                 public_broadcaster_fee_token_options_from_snapshot(
                     snapshot,
                     &rows,
@@ -247,8 +247,7 @@ impl PrivateSwapsView {
                             .cached_rate(chain_id, token)
                     },
                 )
-            })
-            .unwrap_or_default();
+            });
         let token = options.first().map(|first| {
             let preferred = preferred
                 .or_else(|| {
@@ -274,11 +273,9 @@ impl PrivateSwapsView {
                 &options,
             )
         });
-        let candidates = token
-            .map(|token| {
-                self.broadcaster_candidates(chain_id, token, allow_out_of_range, favorites_only, cx)
-            })
-            .unwrap_or_default();
+        let candidates = token.map_or_default(|token| {
+            self.broadcaster_candidates(chain_id, token, allow_out_of_range, favorites_only, cx)
+        });
         (options, token, candidates)
     }
 

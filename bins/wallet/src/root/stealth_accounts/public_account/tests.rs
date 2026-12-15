@@ -1092,6 +1092,70 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
             panel.read_with(cx, |panel, cx| panel.recovery.amount.read(cx).value()),
             "2"
         );
+        // Enter submits the ready form only from an input. A focused control takes it instead.
+        let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        // Walks back from the amount: the asset, Close, Recover, then the max tip pencil.
+        let focus_before_amount = |cx: &mut gpui::VisualTestContext, stops: usize| {
+            cx.update(|window, cx| {
+                panel.update(cx, |panel, cx| panel.focus_recovery_amount(window, cx));
+            });
+            for _ in 0..stops {
+                press(cx, "shift-tab");
+            }
+        };
+        panel.update(cx, |panel, cx| {
+            panel.recovery.gas_quote = Some(SelfBroadcastGasFeeQuote {
+                observed_fee_model: None,
+                rpc_gas_price: 1_000_000_000,
+                current_base_fee_per_gas: None,
+                suggested_max_fee_per_gas: 1_000_000_000,
+                suggested_max_priority_fee_per_gas: 1_000_000_000,
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        focus_before_amount(cx, 4);
+        assert!(!cx.update(WindowExt::has_focused_input));
+        press(cx, "enter");
+        assert!(
+            cx.update(WindowExt::has_focused_input),
+            "Enter on the pencil opens its field"
+        );
+        assert!(panel.read_with(cx, |panel, _| panel.pending_authorization.is_none()));
+
+        focus_before_amount(cx, 0);
+        press(cx, "enter");
+        assert!(
+            panel.read_with(cx, |panel, _| panel.pending_authorization.is_some()),
+            "Enter in the amount requests the review"
+        );
+        press(cx, "escape");
+        assert!(panel.read_with(cx, |panel, _| panel.pending_authorization.is_none()));
+        assert!(cx.update(WindowExt::has_active_dialog));
+
+        focus_before_amount(cx, 2);
+        press(cx, "enter");
+        assert!(
+            !cx.update(WindowExt::has_active_dialog),
+            "Enter on Close closes"
+        );
+        assert!(panel.read_with(cx, |panel, _| panel.pending_authorization.is_none()));
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_recovery(operations[0], Some(ExecutorAsset::Native), None, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
         panel.update(cx, |panel, cx| {
             panel
                 .observations
@@ -1197,6 +1261,20 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
         assert!(
             cx.update(WindowExt::has_active_dialog),
             "closing the picker retains recovery"
+        );
+        let switch = cx.debug_bounds("out-of-range").unwrap();
+        let track = gpui::point(switch.left() + gpui::px(8.), switch.center().y);
+        cx.simulate_click(track, gpui::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let out_of_range = |panel: &StealthAccountsView| {
+            panel.recovery_picker_context().unwrap().allow_out_of_range
+        };
+        assert!(panel.read_with(cx, |panel, _| out_of_range(panel)));
+        press(cx, "enter");
+        assert!(
+            panel.read_with(cx, |panel, _| !out_of_range(panel)
+                && panel.pending_authorization.is_none()),
+            "Enter on the focused switch toggles it"
         );
         // Authorized preparation opens progress over the form. Dismissing it
         // must not let an asynchronous failure reopen progress or review.

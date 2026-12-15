@@ -48,7 +48,8 @@ fn render_hardware_unlock_warning(
                         .map(|paragraph| ui::controls::app_text(paragraph).whitespace_normal()),
                 ),
         )
-        .child(
+        .child(ui::dialog::focus_on_appear(
+            "hardware-unlock-warning-focus",
             app_button("hardware-unlock-warning-continue", "Continue")
                 .primary()
                 .w_full()
@@ -57,7 +58,7 @@ fn render_hardware_unlock_warning(
                         root.continue_hardware_unlock_warning(window, cx);
                     });
                 }),
-        )
+        ))
 }
 
 fn hardware_unlock_warning_copy(warning: HardwareUnlockWarning) -> (&'static str, Vec<String>) {

@@ -199,8 +199,7 @@ pub(in crate::root) fn unshield_utxo_output(
 pub(super) fn temp_wallet_db_root(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
+        .map_or_default(|duration| duration.as_nanos());
     std::env::temp_dir().join(format!(
         "railoxide-wallet-root-tests-{name}-{}-{nanos}",
         std::process::id()

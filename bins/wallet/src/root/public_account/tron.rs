@@ -224,8 +224,7 @@ impl WalletRoot {
             return self.public_refreshing_accounts();
         }
         self.tron_balance_scope()
-            .map(|scope| self.tron_public.balance_cache.refreshing_accounts(&scope))
-            .unwrap_or_default()
+            .map_or_default(|scope| self.tron_public.balance_cache.refreshing_accounts(&scope))
     }
 
     pub(in crate::root) fn listed_failed_accounts(&self) -> BTreeSet<String> {
@@ -233,8 +232,7 @@ impl WalletRoot {
             return self.public_failed_accounts();
         }
         self.tron_balance_scope()
-            .map(|scope| self.tron_public.balance_cache.failed_accounts(&scope))
-            .unwrap_or_default()
+            .map_or_default(|scope| self.tron_public.balance_cache.failed_accounts(&scope))
     }
 
     pub(in crate::root) fn listed_balance_error(

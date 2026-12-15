@@ -37,7 +37,7 @@ impl WalletRoot {
             let content_root = root.clone();
             dialog
                 .w(dialog_width)
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
                 .title(walletconnect_title_row("WalletConnect"))
                 .on_close(move |_event, _window, cx| {

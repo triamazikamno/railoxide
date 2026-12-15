@@ -263,8 +263,7 @@ impl TorBridgeActivity {
         let observations = self
             .tracker
             .lock()
-            .map(|mut tracker| tracker.observations(now))
-            .unwrap_or_default();
+            .map_or_default(|mut tracker| tracker.observations(now));
         let mut successful: Vec<_> = observations
             .iter()
             .filter(|observation| observation.succeeded)

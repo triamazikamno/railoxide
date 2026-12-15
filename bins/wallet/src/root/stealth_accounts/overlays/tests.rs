@@ -185,6 +185,148 @@ fn restore_dialog_keeps_the_form_and_review_reachable(cx: &mut gpui::TestAppCont
     );
 }
 
+fn dialog_window(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestContext {
+    cx.update(gpui_component::init);
+    cx.update(ui::theme::apply_zenburn_component_theme);
+    cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| DialogHost);
+        Root::new(view, window, cx)
+    })
+    .1
+}
+
+fn settle(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn confirm_footer_enter_on_the_focused_cancel_does_not_confirm(cx: &mut gpui::TestAppContext) {
+    let cx = dialog_window(cx);
+    let (oks, cancels) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let body_clicks = Rc::new(Cell::new(0));
+    let open = |cx: &mut gpui::VisualTestContext| {
+        let (oks, cancels) = (oks.clone(), cancels.clone());
+        let body_clicks = body_clicks.clone();
+        cx.update(|window, cx| {
+            window.open_wallet_alert_dialog(cx, move |dialog, _, _| {
+                let (oks, cancels) = (oks.clone(), cancels.clone());
+                let body_clicks = body_clicks.clone();
+                dialog
+                    .title("Delete?")
+                    .child(
+                        ui::controls::app_button("details", "Details")
+                            .on_click(move |_, _, _| body_clicks.set(body_clicks.get() + 1)),
+                    )
+                    .footer(ui::dialog::confirm_footer(
+                        gpui_component::button::Button::new("cancel").label("Cancel"),
+                        gpui_component::button::Button::new("ok")
+                            .label("Delete")
+                            .debug_selector(|| "confirm-footer-ok".into()),
+                    ))
+                    .on_ok(move |_, _, _| {
+                        oks.set(oks.get() + 1);
+                        true
+                    })
+                    .on_cancel(move |_, _, _| {
+                        cancels.set(cancels.get() + 1);
+                        true
+                    })
+            });
+        });
+        settle(cx);
+    };
+
+    open(cx);
+    press(cx, "enter");
+    assert_eq!(
+        (oks.get(), cancels.get()),
+        (0, 1),
+        "Cancel holds initial focus despite the body button, and Enter cancels"
+    );
+
+    open(cx);
+    press(cx, "shift-tab");
+    press(cx, "enter");
+    assert_eq!(
+        (body_clicks.get(), oks.get(), cancels.get()),
+        (1, 0, 1),
+        "Enter on a body button clicks it and does not confirm"
+    );
+    press(cx, "escape");
+    assert_eq!(cancels.get(), 2);
+
+    open(cx);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert_eq!(
+        (oks.get(), cancels.get()),
+        (1, 2),
+        "Tab then Enter confirms"
+    );
+
+    open(cx);
+    let ok = cx.debug_bounds("confirm-footer-ok").unwrap();
+    cx.simulate_click(ok.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!((oks.get(), cancels.get()), (2, 2), "clicking OK confirms");
+}
+
+#[gpui::test]
+fn dialog_footer_enter_on_the_focused_cancel_does_not_confirm(cx: &mut gpui::TestAppContext) {
+    let cx = dialog_window(cx);
+    let (oks, cancels) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let open = |cx: &mut gpui::VisualTestContext| {
+        let (oks, cancels) = (oks.clone(), cancels.clone());
+        cx.update(|window, cx| {
+            window.open_wallet_dialog(cx, move |dialog, _, _| {
+                let (oks, cancels) = (oks.clone(), cancels.clone());
+                dialog
+                    .title("Sign?")
+                    .footer(crate::root::ui_helpers::dialog_footer("Sign", true))
+                    .on_ok(move |_, _, _| {
+                        oks.set(oks.get() + 1);
+                        true
+                    })
+                    .on_cancel(move |_, _, _| {
+                        cancels.set(cancels.get() + 1);
+                        true
+                    })
+            });
+        });
+        settle(cx);
+    };
+
+    open(cx);
+    press(cx, "enter");
+    assert_eq!(
+        (oks.get(), cancels.get()),
+        (1, 0),
+        "the action holds initial focus, so Enter confirms"
+    );
+
+    open(cx);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert_eq!(
+        (oks.get(), cancels.get()),
+        (1, 1),
+        "Cancel follows the action in tab order, and Enter there cancels"
+    );
+}
+
 #[test]
 fn restore_range_respects_batch_and_derivation_limits() {
     assert_eq!(restore_range(" 12 ", "64"), Ok(12..76));
@@ -202,4 +344,94 @@ fn restore_range_respects_batch_and_derivation_limits() {
     ] {
         assert!(restore_range(start, count).is_err(), "{start}, {count}");
     }
+}
+
+/// The reward claim form disables its action during every estimate.
+#[gpui::test]
+fn focus_on_appear_survives_disabling_without_stealing_focus(cx: &mut gpui::TestAppContext) {
+    let cx = dialog_window(cx);
+    let ready = Rc::new(Cell::new(false));
+    let (reviews, toggles) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    cx.update(|window, cx| {
+        let (ready, reviews, toggles) = (ready.clone(), reviews.clone(), toggles.clone());
+        window.open_wallet_dialog(cx, move |dialog, _, _| {
+            let (reviews, toggles) = (reviews.clone(), toggles.clone());
+            dialog
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
+                .child(
+                    gpui_component::checkbox::Checkbox::new("reward")
+                        .on_click(move |_, _, _| toggles.set(toggles.get() + 1)),
+                )
+                .child(ui::dialog::focus_on_appear(
+                    "review-focus",
+                    ui::controls::app_button("review", "Review")
+                        .disabled(!ready.get())
+                        .on_click(move |_, _, _| reviews.set(reviews.get() + 1)),
+                ))
+        });
+    });
+    let set_ready = |value: bool, cx: &mut gpui::VisualTestContext| {
+        ready.set(value);
+        cx.update(|window, _| window.refresh());
+        settle(cx);
+    };
+    settle(cx);
+
+    press(cx, "enter");
+    assert_eq!(reviews.get(), 0);
+    set_ready(true, cx);
+    press(cx, "enter");
+    assert_eq!((reviews.get(), toggles.get()), (1, 0));
+
+    press(cx, "shift-tab");
+    set_ready(false, cx);
+    set_ready(true, cx);
+    press(cx, "enter");
+    assert_eq!(
+        (reviews.get(), toggles.get()),
+        (1, 1),
+        "Enter still goes to the checkbox after a new estimate"
+    );
+}
+
+#[gpui::test]
+fn focused_action_takes_focus_over_or_in_place_of_another_dialog(cx: &mut gpui::TestAppContext) {
+    let cx = dialog_window(cx);
+    let oks = Rc::new(Cell::new(0));
+    // The body's button comes first in tab order, so Enter confirms only on the focused action.
+    let open = |window: &mut Window, cx: &mut gpui::App| {
+        let oks = oks.clone();
+        window.open_wallet_dialog(cx, move |dialog, _, _| {
+            let oks = oks.clone();
+            dialog
+                .child(ui::controls::app_button("body", "Body"))
+                .footer(ui::dialog::focused_action_footer(
+                    gpui_component::button::Button::new("cancel").label("Cancel"),
+                    gpui_component::button::Button::new("ok").label("OK"),
+                ))
+                .on_ok(move |_, _, _| {
+                    oks.set(oks.get() + 1);
+                    true
+                })
+        });
+    };
+    cx.update(|window, cx| open(window, cx));
+    settle(cx);
+
+    cx.update(|window, cx| open(window, cx));
+    settle(cx);
+    press(cx, "enter");
+    assert_eq!(oks.get(), 1, "a dialog opened over another takes focus");
+
+    cx.update(|window, cx| {
+        gpui_component::WindowExt::close_dialog(window, cx);
+        open(window, cx);
+    });
+    settle(cx);
+    press(cx, "enter");
+    assert_eq!(
+        oks.get(),
+        2,
+        "a dialog opened as the previous one closes takes focus"
+    );
 }

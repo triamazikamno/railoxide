@@ -692,3 +692,45 @@ fn keyboard_navigation_starts_each_batch_at_its_warnings(cx: &mut gpui::TestAppC
         root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
     });
 }
+
+#[gpui::test]
+fn enter_in_session_dialogs_disconnects_only_from_a_focused_button(cx: &mut gpui::TestAppContext) {
+    with_request_window(cx, |root, cx, _| {
+        let mut session = test_walletconnect_session("session-topic");
+        session.selected_public_account_uuid = "account-0".to_owned();
+        root.update(cx, |root, _| root.walletconnect.sessions = vec![session]);
+        for account_dialog in [false, true] {
+            root.update_in(cx, |root, window, cx| {
+                root.walletconnect.error = None;
+                if account_dialog {
+                    root.open_walletconnect_account_sessions_dialog(
+                        Arc::from("account-0"),
+                        window,
+                        cx,
+                    );
+                } else {
+                    root.open_walletconnect_sessions_dialog(window, cx);
+                }
+            });
+            cx.run_until_parked();
+            draw_review(cx);
+            cx.update(|window, cx| window.press("enter", cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+            // Disconnect has no relay identity in this vault, so running it only sets an error.
+            root.read_with(cx, |root, _| assert!(root.walletconnect.error.is_none()));
+            cx.update(|window, cx| {
+                window.press("tab", cx);
+                assert_eq!(
+                    window
+                        .find("walletconnect-disconnect-session-uuid")
+                        .focused(),
+                    Some(true)
+                );
+                window.press("enter", cx);
+            });
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| assert!(root.walletconnect.error.is_some()));
+        }
+    });
+}

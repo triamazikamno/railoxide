@@ -212,8 +212,7 @@ impl WalletRoot {
             .map(|retry| retry.fee_amount)
             .or(context.custom_fee_amount)
             .or(current_fee)
-            .map(|amount| format_send_amount_input(amount, decimals))
-            .unwrap_or_default();
+            .map_or_default(|amount| format_send_amount_input(amount, decimals));
         let retry_token = retry.as_ref().map(|retry| (retry.generation_id, pin));
         let last_attempt = retry.map(|retry| {
             (

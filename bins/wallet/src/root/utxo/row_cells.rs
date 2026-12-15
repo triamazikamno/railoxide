@@ -79,7 +79,8 @@ pub(in crate::root) fn local_pending_spent_card(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .child(ui::dialog::focus_on_appear(
+                        SharedString::from(format!("{id}-cancel-clear-local-focus")),
                         app_button(
                             SharedString::from(format!("{id}-cancel-clear-local-pending-spent")),
                             "Cancel",
@@ -87,7 +88,7 @@ pub(in crate::root) fn local_pending_spent_card(
                         .outline()
                         .small()
                         .on_click(move |_event, window, cx| cancel(window, cx)),
-                    )
+                    ))
                     .child(
                         app_button(
                             SharedString::from(format!("{id}-confirm-clear-local-pending-spent")),

@@ -12,6 +12,7 @@ use gpui_component::{
     shimmer::ShimmerText,
 };
 
+use crate::dialog::enter_activates;
 use crate::theme::{self, AMOUNT_PANEL_TEXT_SIZE, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 
 /// Searchable items whose custom rows fill the menu width.
@@ -144,9 +145,10 @@ pub fn amount_max_button(id: impl Into<ElementId>, amount: Option<String>) -> Bu
     .compact()
 }
 
+/// Enter on it clicks it, also inside a dialog, where Enter otherwise runs the dialog's Confirm.
 #[must_use]
 pub fn app_button_base(id: impl Into<ElementId>) -> Button {
-    Button::new(id).secondary()
+    enter_activates(Button::new(id).secondary())
 }
 
 /// Shared Public action mode control. The caller owns the selected mode.

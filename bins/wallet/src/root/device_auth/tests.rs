@@ -111,6 +111,40 @@ fn vault_device_auth_ignores_results_after_password_unlock_and_relock(cx: &mut T
 }
 
 #[cfg(feature = "hardware")]
+fn assert_enter_on_trezor_passphrase_mode_submits(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.device_auth.in_progress = false;
+            root.choose_hardware_wallet(
+                wallet_ops::hardware::HardwareDeviceKind::Trezor,
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        root.read(cx)
+            .hardware_profile
+            .trezor_passphrase_mode_focus
+            .clone()
+            .focus(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(cx, |root, _| root.hardware_profile_unlock.error.clone())
+            .as_deref(),
+        Some("Enter the vault password to continue"),
+        "Enter on the passphrase mode submits the unlock"
+    );
+}
+
+#[cfg(feature = "hardware")]
 #[gpui::test]
 fn hardware_device_auth_ignores_results_after_dialog_replacement(cx: &mut TestAppContext) {
     use wallet_ops::hardware::HardwareDeviceKind;
@@ -219,6 +253,8 @@ fn hardware_device_auth_ignores_results_after_dialog_replacement(cx: &mut TestAp
             window.close_all_dialogs(cx);
         });
     });
+
+    assert_enter_on_trezor_passphrase_mode_submits(&root, cx);
     cx.update(|window, _| window.remove_window());
 }
 
@@ -443,7 +479,7 @@ fn device_auth_enrollment_refreshes_root_without_closing_or_focusing_a_newer_dia
         });
         cx.run_until_parked();
         let (send, receive) = tokio::sync::oneshot::channel();
-        let replacement_focus = cx.update(|window, cx| {
+        cx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {
                 dialog.observe_enrollment(async move { receive.await.unwrap() }, window, cx);
             });
@@ -451,13 +487,14 @@ fn device_auth_enrollment_refreshes_root_without_closing_or_focusing_a_newer_dia
                 window.close_all_dialogs(cx);
             }
             window.open_wallet_dialog(cx, |dialog, _, _| dialog.title("Newer dialog"));
-            window.focused(cx).unwrap()
         });
         let old = dialog.downgrade();
         // Keep one closed entity alive to prove that entity lifetime is not dialog lifetime.
         let retained = retain.then_some(dialog);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
+        // The newer dialog moves focus to its first control after its first frame.
+        let replacement_focus = cx.update(|window, cx| window.focused(cx).unwrap());
         if !retain {
             assert!(old.upgrade().is_none());
         }

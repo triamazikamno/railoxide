@@ -195,7 +195,7 @@ pub(crate) fn open_wallet_window(
         ..Default::default()
     };
 
-    if let Err(error) = app.open_window(window_options, |window, cx| {
+    let window = app.open_window(window_options, move |window, cx| {
         let root = cx.new(|cx| {
             WalletStartupRoot::new(
                 options, runtime, monitor, event_tx, event_rx, &chain_ids, logs, window, cx,
@@ -203,9 +203,13 @@ pub(crate) fn open_wallet_window(
         });
         register_wallet_shortcut_root(window, &root, cx);
         cx.new(|cx| Root::new(root, window, cx))
-    }) {
-        tracing::error!(%error, "failed to open wallet window");
-    }
+    });
+    app.spawn(async move |_| {
+        if let Err(error) = window.await {
+            tracing::error!(%error, "failed to open wallet window");
+        }
+    })
+    .detach();
 }
 
 fn render_status_hover_note_base(

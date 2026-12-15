@@ -338,9 +338,9 @@ fn blocked_shield_refund_origin_option(
         )
 }
 
-/// Enter and dismissal of the refund dialog of the blocked Shield `utxo_id`. Enter does
-/// nothing, as in the spend review: the dialog's Confirm runs before a focused Close or
-/// Refresh sees the key, so Enter there must not start a refund. A dismissal ends the refund
+/// Enter and dismissal of the refund dialog of the blocked Shield `utxo_id`. Enter goes
+/// to the focused control, as in the spend review, so on Close or Refresh it doesn't start a
+/// refund. A dismissal ends the refund
 /// flow and drops a device's PIN prompt.
 pub(super) fn blocked_shield_refund_dialog_keys(
     dialog: gpui_component::dialog::Dialog,
@@ -349,7 +349,7 @@ pub(super) fn blocked_shield_refund_dialog_keys(
 ) -> gpui_component::dialog::Dialog {
     let close_root = root.clone();
     dialog
-        .on_ok(|_, _, _| false)
+        .on_ok(crate::root::ui_helpers::confirm_focused_control)
         .on_close(move |_event, _window, cx| {
             close_root.update(cx, |root, cx| {
                 root.forget_blocked_shield_refund_return(utxo_id);

@@ -1141,20 +1141,25 @@ impl GatewayView {
             .gap_2();
         if terminal {
             primary_actions = primary_actions.children(operation_actions);
-            if draft.can_retry {
-                primary_actions = primary_actions.child(
-                    app_button("private-retry", "Edit and retry")
-                        .outline()
-                        .flex_1()
-                        .on_click(cx.listener(|this, _, window, cx| this.retry_draft(window, cx))),
-                );
-            }
-            primary_actions = primary_actions.child(
-                app_button("private-done", "Done")
-                    .primary()
-                    .flex_1()
-                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_draft(cx))),
-            );
+            let done = app_button("private-done", "Done")
+                .primary()
+                .flex_1()
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss_draft(cx)));
+            primary_actions = if draft.can_retry {
+                primary_actions
+                    .child(ui::dialog::focus_on_appear(
+                        "private-retry-focus",
+                        app_button("private-retry", "Edit and retry")
+                            .outline()
+                            .flex_1()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.retry_draft(window, cx)),
+                            ),
+                    ))
+                    .child(done)
+            } else {
+                primary_actions.child(ui::dialog::focus_on_appear("private-done-focus", done))
+            };
         } else {
             primary_actions = primary_actions.child(
                 app_button("private-hide", "Hide")

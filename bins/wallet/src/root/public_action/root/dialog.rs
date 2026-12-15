@@ -55,7 +55,7 @@ impl WalletRoot {
                     asset_label.clone(),
                     icon_path.clone(),
                 ))
-                .on_ok(|_, _, _| false)
+                .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_event, window, cx| {
                     close_root.update(cx, |root, cx| {
                         root.clear_public_action_dialog_inputs(window, cx);
