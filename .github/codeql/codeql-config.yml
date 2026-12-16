@@ -1,0 +1,5 @@
+# Test code holds fixed keys and secrets on purpose; scanning it only adds noise.
+paths-ignore:
+  - '**/tests/**'
+  - '**/tests.rs'
+  - '**/*_tests.rs'
