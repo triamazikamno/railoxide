@@ -10,7 +10,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 spake2 = "=0.4.0"
-snow = "=0.9.6"
+snow = "=0.9.7"
 getrandom02 = { package = "getrandom", version = "=0.2.17" }
 zeroize.workspace = true
 

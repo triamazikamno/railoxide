@@ -1,16 +1,16 @@
 use std::path::PathBuf;
 
+use clap::Parser;
 use directories::BaseDirs;
-use structopt::StructOpt;
 
 const DEFAULT_DB_PATH: &str = "db";
 const APP_DATA_DIR: &str = "RailOxide";
 
-#[derive(Clone, StructOpt)]
-#[structopt(name = "wallet", about = "Railgun wallet desktop GUI.")]
+#[derive(Clone, Parser)]
+#[command(name = "wallet", version, about = "Railgun wallet desktop GUI.")]
 pub(crate) struct Options {
     /// Dedicated profile directory. On Unix it (or a symlink's target) is made private (0700).
-    #[structopt(long, parse(from_os_str))]
+    #[arg(long)]
     pub(crate) db_path: Option<PathBuf>,
 }
 
@@ -23,19 +23,19 @@ pub(crate) fn default_db_path() -> PathBuf {
 
 impl Options {
     pub(crate) fn from_args() -> Self {
-        <Self as StructOpt>::from_args()
+        <Self as Parser>::parse()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Options;
-    use structopt::StructOpt;
+    use clap::Parser;
 
     #[test]
     fn accepts_db_path() {
         let options =
-            Options::from_iter_safe(["wallet", "--db-path", "custom-db"]).expect("parse db path");
+            Options::try_parse_from(["wallet", "--db-path", "custom-db"]).expect("parse db path");
         assert_eq!(
             options.db_path.as_deref(),
             Some(std::path::Path::new("custom-db"))
@@ -52,7 +52,7 @@ mod tests {
             "--poi-artifact-gateway",
         ] {
             assert!(
-                Options::from_iter_safe(["wallet", flag, "value"]).is_err(),
+                Options::try_parse_from(["wallet", flag, "value"]).is_err(),
                 "{flag} should be rejected"
             );
         }
