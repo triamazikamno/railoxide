@@ -1,4 +1,3 @@
-use alloy::dyn_abi::{DynSolValue, TypedData};
 use alloy::primitives::{Address, U256};
 use gpui::{Pixels, px};
 use railgun_ui::{format_usd_micro_value, native_currency_icon_asset_path};
@@ -6,6 +5,7 @@ use serde_json::Value;
 use wallet_ops::{
     HeldSiteLists, TokenAnchorRateCache, WalletConnectDecodedCallKind,
     WalletConnectDecodedTransaction, WalletConnectEvmTransaction, WalletConnectParsedRequest,
+    dapp_request::TypedDataClassification,
     is_bidi_control, sanitize_display_name,
     settings::{EffectiveChainConfig, EffectiveChainRegistry, EffectiveTokenRegistry},
     site_list_provider_names,
@@ -195,6 +195,7 @@ impl WalletConnectHeroSummary {
     pub(super) fn description(&self) -> Option<&community::Description> {
         match self {
             Self::ContractCall { description, .. } => description.as_deref(),
+            Self::TypedData(summary) => summary.description.as_deref(),
             _ => None,
         }
     }
@@ -210,13 +211,7 @@ pub(super) struct WalletConnectPersonalMessageSummary {
 pub(super) struct WalletConnectTypedDataSummary {
     pub(super) domain_name: Option<String>,
     pub(super) primary_type: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct WalletConnectTokenPermit {
-    token: Address,
-    spender: Address,
-    value: U256,
+    pub(super) description: Option<Box<community::Description>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -271,6 +266,7 @@ pub(super) enum WalletConnectRisk {
         selector: Option<[u8; 4]>,
     },
     UnrecognizedTypedData,
+    DescribedTypedData,
     WouldRevert {
         reason: String,
     },
@@ -399,6 +395,7 @@ impl WalletConnectRisk {
                 selector_label(*selector)
                     .map_or_else(String::new, |selector| format!(" ({selector})"))
             ),
+            Self::DescribedTypedData => "Signing can authorize token transfers.".to_owned(),
             Self::UnrecognizedTypedData => {
                 "Unknown typed-data effect; it can authorize token transfers".to_owned()
             }
@@ -476,6 +473,14 @@ pub(super) struct WalletConnectIntentView<'a> {
     pub(super) provenance: WalletConnectPeerProvenance,
 }
 
+impl WalletConnectIntentView<'_> {
+    pub(super) fn show_zero_native_value(&self) -> bool {
+        self.transaction.is_some()
+            && self.hero.summary.description().is_some()
+            && self.attached_native.is_none()
+    }
+}
+
 /// Only the desktop review and its software authorization need the typed tree.
 /// Queue summaries and the footer's direct-allowance check use the plain builder.
 pub(super) fn build_walletconnect_review_intent<'a>(
@@ -529,7 +534,7 @@ pub(super) fn build_walletconnect_intent<'a>(
         }
         WalletConnectParsedRequest::EthSignTypedData { typed_data, .. }
         | WalletConnectParsedRequest::EthSignTypedDataV4 { typed_data, .. } => {
-            let resolved = resolve_typed_data(context, typed_data, selected_account);
+            let resolved = resolve_typed_data(request, context, typed_data, selected_account);
             action = resolved.action;
             amount = resolved.amount;
             icon = resolved.icon;
@@ -777,6 +782,7 @@ fn walletconnect_approval_effect(
 }
 
 fn resolve_typed_data(
+    request: &WalletConnectRequestUi,
     context: WalletConnectIntentContext<'_>,
     typed_data: &Value,
     selected_account: Address,
@@ -790,30 +796,39 @@ fn resolve_typed_data(
             context.public_address_book,
         )
     };
+    let classification = request
+        .description
+        .classify_typed_data(typed_data, selected_account);
+    let mut summary = typed_data_summary(typed_data);
+    if matches!(classification, TypedDataClassification::Other { .. }) {
+        summary.description = context
+            .description
+            .and_then(|tree| community::resolve(tree, context, selected_account));
+    }
     let mut resolved = ResolvedIntent {
         action: WalletConnectIntentAction::TypedDataSign,
-        hero_summary: WalletConnectHeroSummary::TypedData(typed_data_summary(typed_data)),
+        hero_summary: WalletConnectHeroSummary::TypedData(summary),
         amount: WalletConnectAmount::None,
         icon: None,
         attached_native: None,
         parties: Vec::new(),
         risks: Vec::new(),
     };
-    let parsed = serde_json::from_value::<TypedData>(typed_data.clone()).ok();
-    if let Some(permit) = parsed
-        .as_ref()
-        .and_then(|typed_data| parse_token_permit(typed_data, selected_account))
+    if let TypedDataClassification::SignerPermit {
+        token,
+        spender,
+        value,
+    } = classification
     {
         resolved.action = WalletConnectIntentAction::Approve;
-        (resolved.amount, resolved.icon) =
-            resolve_token_amount(context, Some(permit.token), permit.value, true);
+        (resolved.amount, resolved.icon) = resolve_token_amount(context, Some(token), value, true);
         resolved
             .parties
-            .push(party(WalletConnectPartyRole::Spender, permit.spender));
+            .push(party(WalletConnectPartyRole::Spender, spender));
         if matches!(resolved.amount, WalletConnectAmount::Unlimited { .. }) {
-            resolved.risks.push(WalletConnectRisk::UnlimitedAllowance {
-                spender: permit.spender,
-            });
+            resolved
+                .risks
+                .push(WalletConnectRisk::UnlimitedAllowance { spender });
         }
     } else {
         resolved
@@ -821,12 +836,13 @@ fn resolve_typed_data(
             .push(party(WalletConnectPartyRole::Signer, selected_account));
         resolved
             .risks
-            .push(WalletConnectRisk::UnrecognizedTypedData);
+            .push(if resolved.hero_summary.description().is_some() {
+                WalletConnectRisk::DescribedTypedData
+            } else {
+                WalletConnectRisk::UnrecognizedTypedData
+            });
     }
-    if let Some(verifying_contract) = parsed
-        .as_ref()
-        .and_then(|typed_data| typed_data.domain.verifying_contract)
-    {
+    if let Some(verifying_contract) = classification.verifying_contract() {
         resolved
             .parties
             .push(party(WalletConnectPartyRole::Contract, verifying_contract));
@@ -1413,51 +1429,8 @@ fn typed_data_summary(value: &Value) -> WalletConnectTypedDataSummary {
     WalletConnectTypedDataSummary {
         domain_name,
         primary_type,
+        description: None,
     }
-}
-
-/// Reads an EIP-2612 or DAI-style permit from the values Alloy signs, so JSON the signer ignores
-/// cannot hide it.
-fn parse_token_permit(
-    typed_data: &TypedData,
-    selected_account: Address,
-) -> Option<WalletConnectTokenPermit> {
-    let encode_type = typed_data.encode_type().ok()?;
-    let token = typed_data.domain.verifying_contract?;
-    let message = typed_data.coerce().ok()?;
-    let (_, _, fields) = message.as_custom_struct()?;
-    let (owner, spender, value) = match (encode_type.as_str(), fields) {
-        (
-            "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)",
-            [
-                DynSolValue::Address(owner),
-                DynSolValue::Address(spender),
-                DynSolValue::Uint(value, 256),
-                ..,
-            ],
-        ) => (*owner, *spender, *value),
-        // DAI sets the allowance to `uint(-1)` when `allowed` is true and to zero otherwise.
-        (
-            "Permit(address holder,address spender,uint256 nonce,uint256 expiry,bool allowed)",
-            [
-                DynSolValue::Address(holder),
-                DynSolValue::Address(spender),
-                _,
-                _,
-                DynSolValue::Bool(allowed),
-            ],
-        ) => (
-            *holder,
-            *spender,
-            if *allowed { U256::MAX } else { U256::ZERO },
-        ),
-        _ => return None,
-    };
-    (owner == selected_account).then_some(WalletConnectTokenPermit {
-        token,
-        spender,
-        value,
-    })
 }
 
 fn selector_label(selector: Option<[u8; 4]>) -> Option<String> {

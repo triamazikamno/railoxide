@@ -6,13 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-alloy.workspace = true
+alloy = { workspace = true, features = ["dyn-abi"] }
+# Enable alloy-dyn-abi/eip712 via alloy-signer. Alloy 2.6.1's umbrella eip712
+# feature resolves alloy-signer-trezor, which conflicts with our trezor-client 0.1.5 pin.
+alloy-signer.workspace = true
 chrono.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
-alloy = { workspace = true, features = ["dyn-abi", "json-abi"] }
+alloy = { workspace = true, features = ["json-abi"] }
 eyre.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

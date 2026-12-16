@@ -125,7 +125,7 @@ fn plain_intent_uses_local_names_and_units_without_adopting_descriptor_threshold
         matches!(&fields[2].value, FieldValue::Amount { raw, display, .. }
         if raw == &U256::MAX.to_string() && display == &expected)
     );
-    assert_eq!(fields[4].value, FieldValue::Text("12.5%".into()));
+    assert_eq!(fields[3].value, FieldValue::Text("12.5%".into()));
 }
 
 fn assert_address_copy(
@@ -756,17 +756,18 @@ fn signed_swap_amount_keeps_the_sign_with_local_token_units() {
         let FieldValue::Amount {
             raw,
             display,
-            asset,
+            contract,
             ..
         } = &described(&intent).fields[0].value
         else {
             panic!("lost signed amount");
         };
-        assert_eq!(asset.unwrap().address, Some(USDC));
         assert_eq!(raw, "-1500000");
         if token == USDC {
+            assert_eq!(contract.as_ref().unwrap().address, USDC);
             assert_eq!(display, "-1.5 USDC");
         } else {
+            assert!(display.contains(&USDC.to_string()));
             assert!(display.starts_with("-1500000 raw token units"));
             assert!(display.contains("decimals unknown"));
         }
@@ -870,7 +871,18 @@ fn community_payment_and_approval_share_a_safe_symbol_and_exact_values(
         .iter()
         .position(|row| row.label == "Token")
         .unwrap();
-    assert_address_copy(description, token, USDC, "USDC", cx);
+    assert!(
+        matches!(&description.fields[token].value, FieldValue::Token { symbol, .. } if symbol == "USDC")
+    );
+    review_window(description.clone(), cx).update(|window, cx| {
+        use gpui_kit::test::TestWindowExt as _;
+        window.render_frame(cx);
+        window.click(("field", token), cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            USDC.to_checksum(None)
+        );
+    });
     assert!(description.fields.iter().any(|row| matches!(&row.value,
         FieldValue::Amount { display, raw, .. } if display == "1 USDC" && raw == "1000000"
     )));

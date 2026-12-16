@@ -1,4 +1,4 @@
-//! Run all indexed v2 calldata fixtures and check each remaining effective format.
+//! Run all indexed v2 calldata and typed-data fixtures and check each remaining effective format.
 //! cargo run --locked --offline -p erc7730 --example conformance -- REGISTRY REPORT
 
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::Path};
@@ -19,6 +19,7 @@ mod presentation;
 #[path = "../compile/signature.rs"]
 mod signature;
 mod supplemental;
+mod typed;
 
 const FIXTURES: &str = "afc4541ee61afdd00b0f49c3ac680f960bee488f38f4596b0e18c0ef349eaa72";
 
@@ -27,8 +28,17 @@ fn main() -> Result<()> {
     let [root, report] = args.as_slice() else {
         return Err(eyre!("usage: conformance REGISTRY REPORT"));
     };
+    let report = Path::new(report);
+    let typed_report = report.with_file_name("typed-coverage.tsv");
+    ensure!(
+        report != typed_report,
+        "choose a separate calldata report path"
+    );
     let coverage = fixtures(Path::new(root))?;
-    fs::write(report, complete(&coverage)?)?;
+    let calldata = complete(&coverage)?;
+    let typed = typed::run(Path::new(root))?;
+    fs::write(report, calldata)?;
+    fs::write(typed_report, typed)?;
     Ok(())
 }
 
@@ -44,9 +54,14 @@ type Files = BTreeMap<String, (&'static Descriptor, Vec<u8>)>;
 
 // Use the compiler's path + NUL + big-endian size + content framing. Verify the
 // entire set before allowing case-specific corrections on the same input bytes.
-fn load(root: &Path) -> Result<Files> {
+fn load(
+    root: &Path,
+    descriptors: impl Iterator<Item = &'static Descriptor>,
+    pin: &str,
+    count: usize,
+) -> Result<Files> {
     let mut files = BTreeMap::new();
-    for descriptor in &registry().descriptors {
+    for descriptor in descriptors {
         let (dir, filename) = descriptor
             .source
             .rsplit_once('/')
@@ -72,8 +87,8 @@ fn load(root: &Path) -> Result<Files> {
     }
     let digest = hex::encode(hash.finalize());
     ensure!(
-        digest == FIXTURES && files.len() == 604,
-        "expected the pinned 604 indexed v2 files, got {} with digest {digest}",
+        digest == pin && files.len() == count,
+        "expected the pinned {count} indexed v2 files, got {} with digest {digest}",
         files.len()
     );
     Ok(files)
@@ -114,7 +129,7 @@ fn fixtures(root: &Path) -> Result<Coverage> {
     let mut coverage = Coverage::new();
     let mut totals = Counts::default();
     let mut failed = 0;
-    for (path, (descriptor, bytes)) in load(root)? {
+    for (path, (descriptor, bytes)) in load(root, registry().descriptors.iter(), FIXTURES, 604)? {
         let fixture: Fixture = serde_json::from_slice(&bytes).wrap_err_with(|| path.clone())?;
         let filename = descriptor.source.rsplit('/').next().unwrap();
         ensure!(

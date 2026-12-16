@@ -1,6 +1,63 @@
 use super::*;
 
 #[tokio::test]
+async fn described_orders_still_require_the_granted_chain_and_explicit_approval() {
+    use crate::dapp_request::PendingTransactionDescription;
+    use crate::gateway::GatewayApprovalFailure;
+
+    let (path, mut provider, view) = fixture();
+    let (_, grant) = authorize(
+        &mut provider,
+        &view,
+        url::Url::parse("http://127.0.0.1:1").unwrap(),
+    );
+    let account = provider.resolve(&grant.origin).unwrap().1.address;
+    let orders: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../erc7730/local/eip712-CoW.tests.json"
+    )))
+    .unwrap();
+    for method in ["eth_signTypedData", "eth_signTypedData_v4"] {
+        let submit = |provider: &mut DappProvider, order: &Value| {
+            provider
+                .request(
+                    1,
+                    "doc".into(),
+                    "order".into(),
+                    method,
+                    json!([account, order.to_string()]),
+                    Instant::now(),
+                )
+                .unwrap();
+        };
+        // A valid BNB Chain order cannot use the Ethereum grant.
+        submit(&mut provider, &orders["tests"][1]["data"]);
+        assert_eq!(result(&messages(&mut provider))["error"]["code"], -32602);
+        submit(&mut provider, &orders["tests"][0]["data"]);
+        let pending = provider.approval_updates.borrow()[0].clone();
+        assert!(
+            PendingTransactionDescription::default()
+                .for_review(&pending.parsed, pending.chain_id)
+                .is_some()
+        );
+        assert!(provider.reads.is_empty());
+        provider
+            .complete_approval(
+                &pending.id,
+                Err(GatewayApprovalFailure::Local(
+                    LocalProviderFailure::UserRejected,
+                )),
+            )
+            .unwrap();
+        assert_eq!(result(&messages(&mut provider))["error"]["code"], 4001);
+        assert!(provider.approval_updates.borrow().is_empty());
+    }
+    drop(provider);
+    drop(view);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
 async fn locked_connect_and_sign_share_capacity_and_original_expiry() {
     let (path, mut provider, view) = fixture();
     authorize(

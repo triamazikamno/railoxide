@@ -1,5 +1,12 @@
 //! Ephemeral authority for a desktop-owned dapp request.
 use crate::{RpcBrokerError, WalletConnectParsedRequest};
+use alloy::{
+    dyn_abi::{DynSolValue, TypedData},
+    primitives::{Address, U256},
+    sol_types::Eip712Domain,
+};
+use serde::Deserialize as _;
+use serde_json::Value;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicU8, Ordering},
@@ -15,28 +22,149 @@ pub const MAX_APPROVAL_PARAMS_LEN: usize = 1024 * 1024;
 /// One immutable envelope per pending desktop request. Clones used for
 /// authorization and revalidation share both successful decodes and misses.
 #[derive(Clone, Default)]
-pub struct PendingTransactionDescription(Arc<OnceLock<Option<erc7730::Description>>>);
+pub struct PendingTransactionDescription(Arc<PendingReview>);
+
+#[derive(Default)]
+struct PendingReview {
+    classification: OnceLock<TypedDataClassification>,
+    description: OnceLock<Option<erc7730::Description>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum TypedDataClassification {
+    SignerPermit {
+        token: Address,
+        spender: Address,
+        value: U256,
+    },
+    ForeignPermit {
+        token: Address,
+    },
+    Other {
+        verifying_contract: Option<Address>,
+    },
+}
+
+impl TypedDataClassification {
+    #[must_use]
+    pub const fn verifying_contract(self) -> Option<Address> {
+        match self {
+            Self::SignerPermit { token, .. } | Self::ForeignPermit { token } => Some(token),
+            Self::Other { verifying_contract } => verifying_contract,
+        }
+    }
+}
 
 impl PendingTransactionDescription {
+    /// Queue summaries need the built-in action and contract, but neither a
+    /// second copy of the message nor an ERC-7730 lookup.
+    #[must_use]
+    pub fn classify_typed_data(&self, value: &Value, signer: Address) -> TypedDataClassification {
+        *self.0.classification.get_or_init(|| {
+            if let Some(permit) = parse_token_permit(value, signer) {
+                return permit;
+            }
+            TypedDataClassification::Other {
+                verifying_contract: Eip712Domain::deserialize(&value["domain"])
+                    .ok()
+                    .and_then(|domain| domain.verifying_contract),
+            }
+        })
+    }
+
     #[must_use]
     pub fn for_review(
         &self,
         request: &WalletConnectParsedRequest,
         chain_id: u64,
     ) -> Option<&erc7730::Description> {
-        let WalletConnectParsedRequest::EthSendTransaction { transaction } = request else {
-            return None;
-        };
-        self.0
-            .get_or_init(|| transaction.community_description(chain_id))
-            .as_ref()
+        let description = &self.0.description;
+        match request {
+            WalletConnectParsedRequest::EthSendTransaction { transaction } => {
+                description.get_or_init(|| transaction.community_description(chain_id))
+            }
+            WalletConnectParsedRequest::EthSignTypedData {
+                account,
+                typed_data,
+                ..
+            }
+            | WalletConnectParsedRequest::EthSignTypedDataV4 {
+                account,
+                typed_data,
+                ..
+            } => {
+                if !matches!(
+                    self.classify_typed_data(typed_data, *account),
+                    TypedDataClassification::Other { .. }
+                ) {
+                    return None;
+                }
+                description.get_or_init(|| {
+                    let data = TypedData::deserialize(typed_data).ok()?;
+                    erc7730::evaluate_typed(chain_id, *account, &data)?
+                        .description
+                        .ok()
+                })
+            }
+            _ => return None,
+        }
+        .as_ref()
     }
 
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn cached_for_test(&self) -> Option<&Option<erc7730::Description>> {
-        self.0.get()
+        self.0.description.get()
     }
+}
+
+/// Reads an EIP-2612 or DAI-style permit from the values Alloy signs, so JSON the signer ignores
+/// cannot hide it.
+fn parse_token_permit(value: &Value, selected_account: Address) -> Option<TypedDataClassification> {
+    if value["primaryType"] != "Permit" {
+        return None;
+    }
+    let typed_data = TypedData::deserialize(value).ok()?;
+    let encode_type = typed_data.encode_type().ok()?;
+    let token = typed_data.domain.verifying_contract?;
+    let message = typed_data.coerce().ok()?;
+    let (_, _, fields) = message.as_custom_struct()?;
+    let (owner, spender, value) = match (encode_type.as_str(), fields) {
+        (
+            "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)",
+            [
+                DynSolValue::Address(owner),
+                DynSolValue::Address(spender),
+                DynSolValue::Uint(value, 256),
+                ..,
+            ],
+        ) => (*owner, *spender, *value),
+        // DAI sets the allowance to `uint(-1)` when `allowed` is true and to zero otherwise.
+        (
+            "Permit(address holder,address spender,uint256 nonce,uint256 expiry,bool allowed)",
+            [
+                DynSolValue::Address(holder),
+                DynSolValue::Address(spender),
+                _,
+                _,
+                DynSolValue::Bool(allowed),
+            ],
+        ) => (
+            *holder,
+            *spender,
+            if *allowed { U256::MAX } else { U256::ZERO },
+        ),
+        _ => return None,
+    };
+    Some(if owner == selected_account {
+        TypedDataClassification::SignerPermit {
+            token,
+            spender,
+            value,
+        }
+    } else {
+        TypedDataClassification::ForeignPermit { token }
+    })
 }
 
 #[derive(Clone)]

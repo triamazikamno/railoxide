@@ -15,7 +15,8 @@ CRATE = Path(__file__).resolve().parent
 ROOT = CRATE.parents[1]
 LIVE = CRATE / "generated"
 CACHE = ROOT / "target/erc7730-update"
-OUTPUTS = ("decoders.rs", "registry.msgpack", "coverage.tsv")
+REPORTS = ("coverage.tsv", "typed-coverage.tsv")
+OUTPUTS = ("decoders.rs", "registry.msgpack", "typed.msgpack", *REPORTS)
 
 
 def stage_workspace(stage):
@@ -40,30 +41,44 @@ def run(workspace, example, registry, output):
     )
 
 
+def fixture_digest(rows, expected="fixtures-sha256"):
+    header, digest = rows.readline().rstrip().split("\t")
+    if header != f"# {expected}" or len(bytes.fromhex(digest)) != 32:
+        raise SystemExit(f"Missing {expected} in {rows.name}")
+    return digest
+
+
 def candidate(stage, registry):
     stage_workspace(stage)
     directory = stage / CRATE.relative_to(ROOT) / "generated"
     # The compiler already compares two independent compilations. Build the
-    # runner *after* generating both includes, never against the live set.
+    # runner *after* generating all includes, never against the live set.
     run(ROOT, "compile", registry, directory)
     report = directory / "coverage.tsv"
     run(stage, "conformance", registry, report)
-    repeat = stage / "repeat.tsv"
-    run(stage, "conformance", registry, repeat)
-    if repeat.read_bytes() != report.read_bytes():
-        raise SystemExit("Nondeterministic coverage report")
+    run(stage, "conformance", registry, stage / "coverage.tsv")
+    for name in REPORTS:
+        if (stage / name).read_bytes() != (directory / name).read_bytes():
+            raise SystemExit(f"Nondeterministic coverage report {name}")
 
-    with report.open(encoding="utf-8") as rows:
-        header, fixtures = rows.readline().rstrip().split("\t")
-        if header != "# fixtures-sha256" or len(bytes.fromhex(fixtures)) != 32:
-            raise SystemExit("Missing fixture digest in coverage report")
+    record_digests(directory)
+    return directory
+
+
+def record_digests(directory):
+    with (directory / "coverage.tsv").open(encoding="utf-8") as rows:
+        fixtures = fixture_digest(rows)
+    with (directory / "typed-coverage.tsv").open(encoding="utf-8") as rows:
+        typed = fixture_digest(rows)
+        local = fixture_digest(rows, "local-fixtures-sha256")
     with (directory / "SOURCES.md").open("a", encoding="utf-8") as sources:
-        sources.write(f"\nFixture inputs SHA-256 `{fixtures}`\n\nOutput SHA-256\n\n```\n")
+        sources.write(f"\nCalldata fixture inputs SHA-256 `{fixtures}`\n")
+        sources.write(f"\nEIP-712 fixture inputs SHA-256 `{typed}`\n")
+        sources.write(f"\nLocal order vectors SHA-256 `{local}`\n\nOutput SHA-256\n\n```\n")
         for name in OUTPUTS:
             digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
             sources.write(f"{digest}  {name}\n")
         sources.write("```\n")
-    return directory
 
 
 def snapshot(directory):

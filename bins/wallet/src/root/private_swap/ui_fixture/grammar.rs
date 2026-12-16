@@ -93,6 +93,11 @@ fn update_check_state(state: &str) -> Option<UpdateCheck> {
 
 fn walletconnect_state(family: &str, state: &str) -> Option<WalletConnectFixture> {
     Some(match (family, state) {
+        ("walletconnect-request", "cow") => WalletConnectFixture::Cow,
+        ("walletconnect-request", "permit") => WalletConnectFixture::Permit,
+        ("walletconnect-request", "miss") => WalletConnectFixture::Miss,
+        ("walletconnect-listed", "batch") => WalletConnectFixture::ListedBatch,
+        ("walletconnect-listed", "safe") => WalletConnectFixture::ListedSafe,
         ("walletconnect-request", "complete") => WalletConnectFixture::Complete,
         ("walletconnect-request", "undecoded") => WalletConnectFixture::Undecoded,
         ("walletconnect-listed", "send") => WalletConnectFixture::ListedSend,

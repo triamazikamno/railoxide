@@ -28,6 +28,10 @@ pub enum Formatter {
     TokenTicker(Option<Chain>),
     TokenAmount(Box<TokenAmount>),
     Calldata(Box<Calldata>),
+    /// Zero expires at the timestamp of the block that processes the permit.
+    Permit2Expiration,
+    /// Zero means the order has no expiration time.
+    WyvernExpiration,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

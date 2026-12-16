@@ -1,4 +1,4 @@
-use alloy::{dyn_abi::DynSolType, json_abi::Param};
+use alloy::dyn_abi::DynSolType;
 use erc7730::plan::{Binding, Field, Format, Formatter, Item, Iteration, Part, Step, Visibility};
 use eyre::{OptionExt, Result, WrapErr, ensure, eyre};
 use serde::Deserialize;
@@ -19,6 +19,8 @@ struct Rule {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
+    #[serde(rename = "$id")]
+    _id: Option<String>,
     label: Option<String>,
     iteration: Option<Iteration>,
     path: Option<String>,
@@ -52,19 +54,18 @@ struct Encryption {
 pub(super) fn compile(
     doc: &Value,
     key: &str,
-    params: &[Param],
+    root: &Scope<'_>,
     shape: u16,
     rule: &Value,
 ) -> Result<Format> {
     let rule = Rule::deserialize(rule)?;
     ensure!(!rule.intent.is_empty(), "missing intent");
-    let root = Scope::root(params);
     let mut plan = Plan {
         doc,
-        root: &root,
+        root,
         bindings: Vec::new(),
     };
-    let fields = plan.fields(&root, rule.fields)?;
+    let fields = plan.fields(root, rule.fields)?;
     let interpolation =
         plan.interpolate(rule.interpolated_intent.as_deref().unwrap_or_default())?;
     Ok(Format {
@@ -226,6 +227,8 @@ const fn supports(formatter: &Formatter, ty: &DynSolType) -> bool {
     match formatter {
         F::Unspecified | F::Raw => true,
         F::Calldata(_) => matches!(ty, T::Bytes),
+        F::Permit2Expiration => matches!(ty, T::Uint(48)),
+        F::WyvernExpiration => matches!(ty, T::Uint(256)),
         F::Amount | F::ChainId | F::Duration | F::NftName(_) => matches!(ty, T::Uint(_)),
         F::TokenAmount(_) | F::Unit { .. } | F::Timestamp => {
             matches!(ty, T::Uint(_) | T::Int(_) | T::Bytes | T::FixedBytes(_))

@@ -76,12 +76,21 @@ pub(in crate::root) fn is_fixture_key(key: &str) -> bool {
     key.starts_with(KEY)
 }
 
-/// Only the contract-call fixtures may preview spend authorization.
+/// Only the review fixtures may preview spend authorization.
 pub(super) fn stops_before_authorization(request: &WalletConnectRequestUi) -> bool {
     is_fixture_request(request)
         && !matches!(
             ui_fixture_walletconnect_request(),
-            Some(Fixture::Complete | Fixture::Undecoded | Fixture::ListedPartial)
+            Some(
+                Fixture::Complete
+                    | Fixture::Undecoded
+                    | Fixture::ListedPartial
+                    | Fixture::Cow
+                    | Fixture::Permit
+                    | Fixture::Miss
+                    | Fixture::ListedBatch
+                    | Fixture::ListedSafe
+            )
         )
 }
 
@@ -168,7 +177,7 @@ pub(in crate::root) fn site_lists() -> Option<Arc<HeldSiteLists>> {
     )])))
 }
 
-fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json::Value {
+pub(super) fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json::Value {
     let value = U256::from(10_000_000_000_000_000_u64);
     let approval = || {
         Bytes::from(
@@ -182,6 +191,9 @@ fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json:
     let opaque = Bytes::from_static(&[0xde, 0xad, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78]);
     match fixture {
         Fixture::TypedData => json!([from, permit_single(weth)]),
+        Fixture::Cow => json!([from, cow_order()]),
+        Fixture::Permit => json!([from, token_permit(from)]),
+        Fixture::ListedBatch => json!([from, permit_batch(weth)]),
         Fixture::ListedSend => json!([{ "from": from, "to": RECIPIENT, "value": value }]),
         Fixture::Complete => {
             let vault = address!("073db5f29d670e66bde5c520c12d4f4faeaac39d");
@@ -195,7 +207,7 @@ fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json:
             );
             json!([{ "from": from, "to": vault, "data": data }])
         }
-        Fixture::ListedPartial => {
+        Fixture::ListedPartial | Fixture::ListedSafe | Fixture::Miss => {
             let safe = address!("2cc8475177918e8C4d840150b68815A4b6f0f5f3");
             let data = Bytes::from(
                 batchExecuteCall {
@@ -214,7 +226,11 @@ fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json:
                 }
                 .abi_encode(),
             );
-            json!([{ "from": from, "to": safe, "value": value, "data": data }])
+            if fixture == Fixture::ListedPartial {
+                json!([{ "from": from, "to": safe, "value": value, "data": data }])
+            } else {
+                json!([from, safe_transaction(fixture, safe, value, &data)])
+            }
         }
         Fixture::Undecoded => json!([{ "from": from, "to": RECIPIENT, "data": opaque }]),
         Fixture::Approval | Fixture::ListedApproval | Fixture::Flood => {
@@ -231,20 +247,29 @@ pub(super) fn fixture_request(
     let weth = known_tokens_for_chain(1)
         .find(|token| token.symbol == "WETH")?
         .token;
-    let method = if fixture == Fixture::TypedData {
+    let params = fixture_params(fixture, account.address, weth);
+    request_from_params(account, fixture, &params)
+}
+
+pub(super) fn request_from_params(
+    account: &PublicAccountMetadata,
+    fixture: Fixture,
+    params: &serde_json::Value,
+) -> Option<WalletConnectRequestUi> {
+    // The canned params are either [signer, typed data] or [transaction].
+    let method = if params.get(1).is_some() {
         "eth_signTypedData_v4"
     } else {
         "eth_sendTransaction"
     };
-    let params = fixture_params(fixture, account.address, weth);
-    let parsed = parse_walletconnect_session_request(1, method, &params).ok()?;
+    let parsed = parse_walletconnect_session_request(1, method, params).ok()?;
     let item = parsed.desktop_approval(
         1,
         TRANSPORT,
         "Uniswap",
         "eip155:1",
         Some(account.address),
-        None,
+        (fixture == Fixture::Cow).then(|| super::helpers::current_unix_seconds() + 300),
     );
     let owning_private_wallet_uuid = match &account.scope {
         PublicAccountScope::PrivateWallet { wallet_uuid } => Some(wallet_uuid.clone()),
@@ -348,5 +373,82 @@ fn permit_single(token: Address) -> serde_json::Value {
             "spender": ROUTER,
             "sigDeadline": "1798761600",
         },
+    })
+}
+
+fn cow_order() -> serde_json::Value {
+    let mut suite: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/erc7730/local/eip712-CoW.tests.json"
+    )))
+    .expect("local CoW vectors");
+    suite["tests"][0]["data"].take()
+}
+
+fn permit_batch(token: Address) -> serde_json::Value {
+    let mut batch = permit_single(token);
+    let mut fields = batch["types"]
+        .as_object_mut()
+        .unwrap()
+        .remove("PermitSingle")
+        .unwrap();
+    fields[0]["type"] = json!("PermitDetails[]");
+    batch["types"]["PermitBatch"] = fields;
+    batch["primaryType"] = json!("PermitBatch");
+    let maximum = batch["message"]["details"].take();
+    batch["message"]["details"] = json!([maximum, {
+        "token": RECIPIENT,
+        "amount": "1250500000",
+        "expiration": "1801440000",
+        "nonce": "1",
+    }]);
+    batch
+}
+
+fn token_permit(owner: Address) -> serde_json::Value {
+    json!({
+        "types": {
+            "Permit": [
+                {"name": "owner", "type": "address"},
+                {"name": "spender", "type": "address"},
+                {"name": "value", "type": "uint256"},
+                {"name": "nonce", "type": "uint256"},
+                {"name": "deadline", "type": "uint256"}
+            ]
+        },
+        "primaryType": "Permit",
+        "domain": {"name": "USD Coin", "version": "2", "chainId": 1,
+                   "verifyingContract": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"},
+        "message": {"owner": owner, "spender": ROUTER, "value": "1250500000",
+                    "deadline": "1798761600", "nonce": "0"}
+    })
+}
+
+fn safe_transaction(fixture: Fixture, to: Address, value: U256, data: &Bytes) -> serde_json::Value {
+    let verifier = if fixture == Fixture::Miss {
+        RECIPIENT
+    } else {
+        address!("41675C099F32341bf84BFc5382aF534df5C7461a")
+    };
+    json!({
+        "types": {
+            "SafeTx": [
+                {"name": "to", "type": "address"},
+                {"name": "value", "type": "uint256"},
+                {"name": "data", "type": "bytes"},
+                {"name": "operation", "type": "uint8"},
+                {"name": "safeTxGas", "type": "uint256"},
+                {"name": "baseGas", "type": "uint256"},
+                {"name": "gasPrice", "type": "uint256"},
+                {"name": "gasToken", "type": "address"},
+                {"name": "refundReceiver", "type": "address"},
+                {"name": "nonce", "type": "uint256"}
+            ]
+        },
+        "primaryType": "SafeTx",
+        "domain": {"chainId": 1, "verifyingContract": verifier},
+        "message": {"to": to, "value": value, "data": data, "operation": 0, "safeTxGas": "0",
+                    "baseGas": "0", "gasPrice": "0", "gasToken": Address::ZERO,
+                    "refundReceiver": Address::ZERO, "nonce": "42"}
     })
 }

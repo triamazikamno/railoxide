@@ -167,3 +167,6 @@ pub(super) fn with_request_window(
     cx.run_until_parked();
     fs::remove_dir_all(path).unwrap();
 }
+
+#[cfg(debug_assertions)]
+mod measure_typed_review;

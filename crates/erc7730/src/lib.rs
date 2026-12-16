@@ -7,5 +7,6 @@ pub mod plan;
 mod evaluate;
 pub mod format;
 pub use evaluate::{
-    Asset, Call, Description, Failure, Field, Operation, TextBudget, evaluate, registry,
+    Asset, Call, Description, Failure, Field, Operation, TextBudget, evaluate, evaluate_typed,
+    evaluate_typed_plan, registry, typed_registry,
 };

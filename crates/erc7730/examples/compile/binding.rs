@@ -23,10 +23,21 @@ impl<'a> Scope<'a> {
         }
     }
 
+    pub(super) const fn typed(ty: DynSolType) -> Self {
+        Self {
+            components: &[],
+            ty,
+            steps: Vec::new(),
+        }
+    }
+
     pub(super) fn group(&self, root: &Self, path: &str) -> Result<Self> {
         let scope = self.descend(root, path)?;
         ensure!(
-            matches!(scope.ty, DynSolType::Tuple(_)),
+            matches!(
+                scope.ty,
+                DynSolType::Tuple(_) | DynSolType::CustomStruct { .. }
+            ),
             "group path {path} is not a tuple"
         );
         Ok(scope)
@@ -40,7 +51,9 @@ impl<'a> Scope<'a> {
         Ok(match path {
             "@.from" => (Binding::From, DynSolType::Address),
             "@.to" => (Binding::To, DynSolType::Address),
-            "@.value" => (Binding::Value, DynSolType::Uint(256)),
+            "@.value" if matches!(root.ty, DynSolType::Tuple(_)) => {
+                (Binding::Value, DynSolType::Uint(256))
+            }
             "@.chainId" => (Binding::ChainId, DynSolType::Uint(256)),
             _ => {
                 let item = self.descend(root, path)?;
@@ -65,6 +78,20 @@ impl<'a> Scope<'a> {
     fn advance(&mut self, segment: &str) -> Result<()> {
         if let Some(selector) = segment.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             return self.select(selector);
+        }
+        if let DynSolType::CustomStruct {
+            prop_names, tuple, ..
+        } = &self.ty
+        {
+            let mut matches = prop_names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| *name == segment);
+            let (index, _) = matches.next().ok_or_eyre("unknown typed member")?;
+            ensure!(matches.next().is_none(), "ambiguous typed member");
+            self.steps.push(Step::Component(index.try_into()?));
+            self.ty = tuple[index].clone();
+            return Ok(());
         }
         ensure!(
             !segment.is_empty() && matches!(self.ty, DynSolType::Tuple(_)),

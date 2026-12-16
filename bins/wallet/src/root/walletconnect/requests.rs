@@ -9,7 +9,7 @@ use super::{
         WalletConnectPartyRole, WalletConnectRisk, walletconnect_party_role_label,
         walletconnect_selected_account_provenance_visible,
     },
-    render::chain_label_for_caip2,
+    render::{chain_label_for_caip2, walletconnect_raw_request_text},
     *,
 };
 
@@ -626,19 +626,7 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
         SpendAuthorizationSummaryRow::new("Intent", intent.authorization.clone())
             .with_icon(intent.icon.clone()),
     );
-    if let WalletConnectHeroSummary::TypedData(summary) = &intent.hero.summary {
-        rows.push(SpendAuthorizationSummaryRow::new(
-            "Typed data",
-            format!(
-                "{} / {}",
-                summary
-                    .domain_name
-                    .as_deref()
-                    .unwrap_or("No domain name supplied"),
-                summary.primary_type
-            ),
-        ));
-    }
+    append_typed_identity(&mut rows, request, intent);
     append_authorization_parties(&mut rows, intent);
     if let Some(fee) = reviewed_fee.and_then(WalletConnectReviewedFeeProjection::projection) {
         rows.push(SpendAuthorizationSummaryRow::new(
@@ -665,7 +653,7 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
             WalletConnectRisk::AttachedNativeValue(attached_native.clone()).authorization_label(),
         ));
     }
-    SpendAuthorizationSummary::new(
+    let summary = SpendAuthorizationSummary::new(
         if request.request_control.is_some() {
             "Authorize dapp request"
         } else {
@@ -680,7 +668,45 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
     )
     .with_warnings(warnings)
     .with_community_description(intent.hero.summary.description())
-    .requiring_explicit_review()
+    .requiring_explicit_review();
+    if matches!(intent.hero.summary, WalletConnectHeroSummary::TypedData(_)) {
+        summary.with_payload(
+            "raw request",
+            walletconnect_raw_request_text(intent.raw_request),
+        )
+    } else {
+        summary
+    }
+}
+
+fn append_typed_identity(
+    rows: &mut Vec<SpendAuthorizationSummaryRow>,
+    request: &WalletConnectRequestUi,
+    intent: &WalletConnectIntentView<'_>,
+) {
+    if let WalletConnectHeroSummary::TypedData(summary) = &intent.hero.summary {
+        rows.push(SpendAuthorizationSummaryRow::new(
+            "Typed data",
+            format!(
+                "{} / {}",
+                summary
+                    .domain_name
+                    .as_deref()
+                    .unwrap_or("No domain name supplied"),
+                summary.primary_type
+            ),
+        ));
+        if summary.description.is_some() {
+            rows.push(SpendAuthorizationSummaryRow::new(
+                "Request expiry",
+                request
+                    .item
+                    .expiry_timestamp
+                    .and_then(|seconds| erc7730::format::timestamp(U256::from(seconds)))
+                    .unwrap_or_else(|| "Unavailable".to_owned()),
+            ));
+        }
+    }
 }
 
 fn append_authorization_parties(
@@ -695,6 +721,8 @@ fn append_authorization_parties(
                 | WalletConnectPartyRole::Spender
         ) || (party.role == WalletConnectPartyRole::Caller
             && intent.hero.summary.description().is_some())
+            || (party.role == WalletConnectPartyRole::Signer
+                && intent.action == WalletConnectIntentAction::TypedDataSign)
     }) {
         let label = walletconnect_party_role_label(party.role);
         rows.push(if intent.hero.summary.description().is_some() {
@@ -707,7 +735,7 @@ fn append_authorization_parties(
                 .with_shortened_copyable()
         });
     }
-    if intent.hero.summary.description().is_some() && intent.attached_native.is_none() {
+    if intent.show_zero_native_value() {
         rows.push(SpendAuthorizationSummaryRow::review_field(
             "Native value",
             ReviewField::NativeValue(intent.native_currency.format_amount(U256::ZERO)),

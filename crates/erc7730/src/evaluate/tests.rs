@@ -1,3 +1,5 @@
+mod typed;
+
 use alloy::{
     primitives::{Address, B256, Bytes, U256, address},
     sol,
@@ -209,15 +211,17 @@ fn nested_bytes_are_charged_at_each_level_and_across_siblings() {
         let nested = calls.iter().map(|call| call.len()).sum::<usize>() + a.len() + b.len();
         let data = batch(calls);
         assert_eq!(data.len() + nested, 1024 * 1024 + extra * 3);
-        let root = review(UMA, data);
-        assert!(children(&children(&root)[3])[0].description.is_ok());
-        let last = &children(&children(&root)[4])[0];
-        if extra == 0 {
-            assert!(!root.is_partial());
-        } else {
-            assert!(root.is_partial());
-            assert!(matches!(last.description, Err(Failure::Bytes)));
-            assert_eq!(last.call.data, b);
+        let signed = crate::evaluate_typed(1, Address::ZERO, &typed::safe(&data, 0)).unwrap();
+        for root in [&review(UMA, data), &children(&signed)[0]] {
+            assert!(children(&children(root)[3])[0].description.is_ok());
+            let last = &children(&children(root)[4])[0];
+            if extra == 0 {
+                assert!(!root.is_partial());
+            } else {
+                assert!(root.is_partial());
+                assert!(matches!(last.description, Err(Failure::Bytes)));
+                assert_eq!(last.call.data, b);
+            }
         }
     }
 }

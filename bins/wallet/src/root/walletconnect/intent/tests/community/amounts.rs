@@ -43,6 +43,7 @@ fn swap_output_identifies_the_contract_even_when_symbols_match(cx: &mut gpui::Te
     }
     let other = Address::repeat_byte(3);
     let mut tokens = registry(USDC);
+    tokens.tokens.values_mut().next().unwrap().built_in = true;
     tokens.tokens.extend(registry(other).tokens);
     let chain = chain(None);
     let rates = TokenAnchorRateCache::new();
@@ -64,13 +65,29 @@ fn swap_output_identifies_the_contract_even_when_symbols_match(cx: &mut gpui::Te
         let ix = description.fields.iter().position(|row| {
             matches!(&row.value, FieldValue::Amount { display, .. } if display == "100.49 USDC")
         }).unwrap();
-        let contract = &description.fields[ix + 1].value;
-        assert!(
-            matches!(contract, FieldValue::Address(value) if value.display == output.to_checksum(None))
-        );
+        let FieldValue::Amount {
+            contract: Some(contract),
+            ..
+        } = &description.fields[ix].value
+        else {
+            panic!("missing token contract")
+        };
+        if output == other {
+            assert_eq!(
+                contract.label,
+                walletconnect_checksummed_address_label(&other)
+            );
+        } else {
+            assert!(!contract.label.contains("0x"));
+        }
         review_window(description.clone(), cx).update(|window, cx| {
             window.render_frame(cx);
-            window.click(("field", ix + 1), cx);
+            window.click(("field", ix), cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "100490000"
+            );
+            window.click(("contract", ix), cx);
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().unwrap(),
                 output.to_checksum(None)
@@ -166,13 +183,10 @@ fn exhausted_community_fields_keep_the_listed_approval_warning() {
         to: usdt,
         ..approval_entry()
     };
-    let request = request(
-        SAFE,
-        &batchExecuteCall {
-            calls: vec![exit, approval],
-        },
-        U256::ZERO,
-    );
+    let batch = batchExecuteCall {
+        calls: vec![exit, approval],
+    };
+    let request = request(SAFE, &batch, U256::ZERO);
     let tree = request.description.for_review(&request.parsed, 1).unwrap();
     // Two batch bindings and the Kiln validators use every community field.
     assert!(matches!(
@@ -205,4 +219,71 @@ fn exhausted_community_fields_keep_the_listed_approval_warning() {
         &request, &intent,
     );
     assert_eq!(summary.community_description.as_deref(), Some(description));
+
+    #[cfg(debug_assertions)]
+    assert_signed_batch_warning(&batch, context(&chain, &registry, &rates, &[], &[]));
+}
+
+// The signed Safe operation consumes fields from the same budget. Kiln
+// becomes opaque but its later sibling must still carry the approval risk.
+#[cfg(debug_assertions)]
+fn assert_signed_batch_warning(batch: &batchExecuteCall, context: WalletConnectIntentContext<'_>) {
+    use crate::root::{private_swap::WalletConnectFixture, walletconnect::ui_fixture};
+    let mut params = ui_fixture::fixture_params(
+        WalletConnectFixture::ListedSafe,
+        Address::repeat_byte(0x11),
+        WETH,
+    );
+    let data = &mut params[1];
+    data["message"]["data"] = json!(alloy::hex::encode_prefixed(batch.abi_encode()));
+    let signed = signing_request("eth_signTypedData_v4", data);
+    let intent = build_walletconnect_review_intent(&signed, context);
+    assert_eq!(intent.action, WalletConnectIntentAction::TypedDataSign);
+    let root = described(&intent);
+    assert!(root.partial && !root.children[0].delegate);
+    let Interpretation::Community(batch) = &root.children[0].interpretation else {
+        panic!("lost signed batch");
+    };
+    assert!(matches!(
+        batch.children[0].interpretation,
+        Interpretation::Opaque(erc7730::Failure::Fields)
+    ));
+    assert_approval_warning(&batch.children[1]);
+    assert!(matches!(
+        batch.children[1].interpretation,
+        Interpretation::BuiltIn {
+            allowance_owner: Some("Allowance owner unknown"),
+            ..
+        }
+    ));
+    let summary = crate::root::walletconnect::requests::walletconnect_request_authorization_summary(
+        &signed, &intent,
+    );
+    assert_eq!(summary.community_description.as_deref(), Some(root));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn delegate_approval_is_opaque_even_when_the_target_has_an_approval_plan() {
+    use super::super::typed_descriptions::review_order;
+    use crate::root::{private_swap::WalletConnectFixture, walletconnect::ui_fixture};
+
+    let mut params = ui_fixture::fixture_params(
+        WalletConnectFixture::ListedSafe,
+        Address::repeat_byte(0x11),
+        WETH,
+    );
+    let data = &mut params[1];
+    let approval = approval_entry().data;
+    data["message"]["data"] = json!(approval);
+    data["message"]["to"] = json!(address!("dac17f958d2ee523a2206206994597c13d831ec7"));
+    data["message"]["value"] = json!(0);
+    let ordinary = review_order(data).unwrap();
+    assert_approval_warning(&ordinary.children[0]);
+    data["message"]["operation"] = json!(1);
+    let delegated = review_order(data).unwrap();
+    let child = &delegated.children[0];
+    assert!(child.delegate && delegated.partial);
+    assert!(matches!(child.interpretation, Interpretation::Opaque(_)));
+    assert_eq!(child.call.data, approval);
 }

@@ -1,6 +1,11 @@
 use super::fixtures::*;
 use super::*;
 
+mod transports;
+use transports::{
+    assert_shared_approval_review, assert_typed_signature, gateway_approval, relay_approval,
+};
+
 #[test]
 fn hardware_typed_data_error_maps_to_unsupported_method() {
     let mut request = test_walletconnect_request("session-topic:7", Some(1_700_000_300));
@@ -590,14 +595,10 @@ const BLUR_POOL: alloy::primitives::Address =
 fn shared_approval_cases(
     account: alloy::primitives::Address,
     wrapper: Option<alloy::primitives::Address>,
-) -> [(&'static str, Value); 5] {
-    let typed_data = json!({
-        "types": {"EIP712Domain": [{"name":"chainId","type":"uint256"}], "Message": [{"name":"contents","type":"string"}]},
-        "domain": {"chainId": 1}, "primaryType": "Message", "message": {"contents": "Approve this message"}
-    });
-    [
+    order: &Value,
+) -> Vec<(&'static str, Value)> {
+    let mut cases = vec![
         ("personal_sign", json!(["0x68656c6c6f", account])),
-        ("eth_signTypedData_v4", json!([account, typed_data])),
         (
             "eth_sendTransaction",
             json!([{
@@ -617,7 +618,17 @@ fn shared_approval_cases(
                 "erc7730": {"display": {"formats": {"withdraw(uint256)": {"intent": "Claim rewards"}}}}
             }]),
         ),
-    ]
+    ];
+    let mut hit = order.clone();
+    hit["descriptorUrl"] = json!("https://example.invalid/order.json");
+    hit["erc7730"] = json!({"display": {"formats": {"Order": {"intent": "Claim rewards"}}}});
+    let mut miss = hit.clone();
+    miss["domain"]["version"] = json!("v3");
+    for method in ["eth_signTypedData", "eth_signTypedData_v4"] {
+        cases.push((method, json!([account, hit])));
+        cases.push((method, json!([account, miss])));
+    }
+    cases
 }
 
 fn assert_local_description(
@@ -639,54 +650,6 @@ fn assert_local_description(
     );
 }
 
-fn assert_shared_approval_review(
-    request: &WalletConnectRequestUi,
-    parsed: WalletConnectParsedRequest,
-    context: super::super::intent::WalletConnectIntentContext<'_>,
-    account: alloy::primitives::Address,
-) {
-    use super::super::fee::{
-        WalletConnectFeeState, WalletConnectGas, walletconnect_request_payload_fingerprint,
-    };
-    use super::super::intent::{WalletConnectIntentAction, build_walletconnect_review_intent};
-    let mut relay = test_walletconnect_request("session-topic:7", request.item.expiry_timestamp);
-    relay.parsed = parsed;
-    relay.item = relay
-        .parsed
-        .pending_approval(
-            7,
-            "session-topic",
-            "Example",
-            "eip155:1",
-            account,
-            request.item.expiry_timestamp,
-        )
-        .unwrap();
-    let native_intent = build_walletconnect_review_intent(request, context);
-    let relay_intent = build_walletconnect_review_intent(&relay, context);
-    assert_eq!(native_intent.action, relay_intent.action);
-    assert_eq!(native_intent.hero, relay_intent.hero);
-    assert_eq!(native_intent.risks, relay_intent.risks);
-    assert_eq!(request.item.raw_details, relay.item.raw_details);
-    if let WalletConnectParsedRequest::EthSendTransaction { transaction } = &relay.parsed {
-        let wrap = transaction.to == context.chain.wrapped_native_token;
-        assert_local_description(&native_intent, transaction.to);
-        let action = if wrap {
-            WalletConnectIntentAction::Wrap
-        } else {
-            WalletConnectIntentAction::ContractCall
-        };
-        assert_eq!(native_intent.action, action);
-        for review in [request, &relay] {
-            let gas = WalletConnectGas::for_request(review, context.chains);
-            assert_eq!(gas.operation_raw_gas.is_some(), wrap);
-            let fingerprint = walletconnect_request_payload_fingerprint(review).unwrap();
-            let fee = WalletConnectFeeState::new(review, fingerprint, gas, 0, 0);
-            assert_eq!(fee.offers_simulation(), !wrap);
-        }
-    }
-}
-
 #[tokio::test]
 async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity() {
     use super::super::intent::WalletConnectIntentContext;
@@ -696,19 +659,19 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         EffectiveTokenRegistry, IndexedArtifactSettings, WalletSettings,
         build_effective_chain_configs,
     };
-    use wallet_ops::vault::GatewayPermission;
 
-    let account = PublicAccountMetadata {
-        public_account_uuid: "approved-account".to_owned(),
-        address: alloy::primitives::Address::from([0x11; 20]),
-        label: None,
-        source: PublicAccountSource::Imported,
-        scope: PublicAccountScope::Global,
-        derivation_index: None,
-        hardware_descriptor: None,
-        status: PublicAccountStatus::Active,
-        display_order: 0,
-    };
+    let (root_dir, store) = walletconnect_test_store();
+    let store = Arc::new(store);
+    let view = Arc::new(import_test_wallet(&store, "dapp-review", "Review"));
+    let account = store
+        .import_public_account(TEST_PASSWORD, &view, TEST_IMPORTED_PRIVATE_KEY, None, true)
+        .unwrap();
+    let vectors: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/erc7730/local/eip712-CoW.tests.json"
+    )))
+    .unwrap();
+    let order = &vectors["tests"][0];
     let origin =
         wallet_ops::RpcOrigin::dapp("paired-browser", "https://example.com/path?q=1#fragment")
             .unwrap();
@@ -737,36 +700,12 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         public_address_book: &[],
         site_lists: &wallet_ops::HeldSiteLists::default(),
     };
-    for (method, params) in
-        shared_approval_cases(account.address, context.chain.wrapped_native_token)
-    {
-        let parsed = wallet_ops::walletconnect::parse_dapp_request_for_account(
-            0,
-            method,
-            &params,
-            account.address,
-        )
-        .unwrap();
-        let control = DappRequestControl::new(deadline, || Ok(()));
-        let approval = GatewayApprovalRequest {
-            id: format!("opaque-{method}"),
-            deadline,
-            origin: origin.clone(),
-            authorization: Some(wallet_ops::gateway::GatewayApprovalAccount {
-                permission: GatewayPermission {
-                    permission_id: "grant".to_owned(),
-                    origin: origin.clone(),
-                    public_account_uuid: account.public_account_uuid.clone(),
-                    public_account_scope: account.scope.clone(),
-                    owning_private_wallet_uuid: None,
-                    chain_id: 1,
-                },
-                account: account.clone(),
-            }),
-            chain_id: 1,
-            parsed: parsed.clone(),
-            control: control.clone(),
-        };
+    for (method, params) in shared_approval_cases(
+        account.address,
+        context.chain.wrapped_native_token,
+        &order["data"],
+    ) {
+        let approval = gateway_approval(&origin, &account, deadline, method, &params);
         let reads = || {
             wallet_ops::DappRpcReadClient::new(|_, _| {
                 Box::pin(async { panic!("intent rendering must not read RPC") })
@@ -774,7 +713,14 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
         };
         let request =
             super::super::root::gateway_pending_request(&approval, reads(), operation()).unwrap();
-        assert_shared_approval_review(&request, parsed, context, account.address);
+        let relay = relay_approval(&store, &view, &account, method, &params);
+        assert_shared_approval_review(&request, &relay, context, order);
+        if matches!(method, "eth_signTypedData" | "eth_signTypedData_v4") {
+            assert_eq!(request.item.raw_details, params[1]);
+            for pending in [&request, &relay] {
+                assert_typed_signature(pending, &store, &view, context.chain, &http, order).await;
+            }
+        }
         assert_eq!(
             request
                 .binding
@@ -826,7 +772,9 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
             &BTreeSet::new(),
             &request.key
         ));
-        control.invalidate(&wallet_ops::RpcBrokerError::OriginRejected);
+        approval
+            .control
+            .invalidate(&wallet_ops::RpcBrokerError::OriginRejected);
         assert!(!request.is_current());
         assert!(
             super::super::root::gateway_pending_request(&approval, reads(), operation()).is_none()
@@ -836,6 +784,9 @@ async fn gateway_ready_requests_use_shared_intent_and_frozen_approval_identity()
             vec![request.key]
         );
     }
+    drop(view);
+    drop(store);
+    fs::remove_dir_all(root_dir).unwrap();
     let approval = GatewayApprovalRequest {
         id: "unconnected-chain-add".to_owned(),
         deadline,

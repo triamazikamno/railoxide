@@ -562,9 +562,12 @@
 //!   `walletconnect-listed:partial` preview authorization on Approve. Both the password and
 //!   hardware-backed executor dialogs refuse confirmation before authorizing a spend.
 //! - `walletconnect-typed-data` is `walletconnect-request` with an `eth_signTypedData_v4`
-//!   Permit2 `PermitSingle` in place of the transaction: the wallet doesn't recognize it, so
-//!   the dialog shows its unknown-effect warning and Permit2 as the verifying contract. It has
-//!   no fee.
+//!   Permit2 `PermitSingle` in place of the transaction. Typed fixtures have no fee.
+//!   `walletconnect-request:cow`, `:permit` and `:miss` show a local `CoW` sell order, a
+//!   signer-owned USDC permit and an unlisted Safe proxy. `walletconnect-listed:batch`
+//!   shows a Permit2 batch and `walletconnect-listed:safe` shows a Safe transaction at
+//!   a listed implementation with a WETH approval and an opaque sibling. These five modes
+//!   preview authorization on Approve and refuse confirmation.
 //! - `walletconnect-flood` is `walletconnect-request` with three copies of the request, under
 //!   one `WalletConnect` session id that has no record, so the dialog shows the alert that
 //!   offers to disconnect a dapp with more than two pending requests. Its Disconnect is
@@ -754,6 +757,11 @@ enum Mode {
 pub(in crate::root) enum WalletConnectFixture {
     Approval,
     TypedData,
+    Cow,
+    Permit,
+    Miss,
+    ListedBatch,
+    ListedSafe,
     Flood,
     Complete,
     Undecoded,
@@ -767,7 +775,12 @@ impl WalletConnectFixture {
     pub(in crate::root) const fn listed(self) -> bool {
         matches!(
             self,
-            Self::ListedSend | Self::ListedApproval | Self::ListedPartial | Self::ListedProposal
+            Self::ListedSend
+                | Self::ListedApproval
+                | Self::ListedPartial
+                | Self::ListedProposal
+                | Self::ListedBatch
+                | Self::ListedSafe
         )
     }
 }

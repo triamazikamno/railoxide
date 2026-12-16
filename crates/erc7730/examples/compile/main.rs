@@ -40,22 +40,29 @@ fn main() -> Result<()> {
         candidate == generate(&sources)?,
         "nondeterministic compiler output"
     );
+    let typed = source::typed::generate(Path::new(root))?;
+    ensure!(
+        typed == source::typed::generate(Path::new(root))?,
+        "nondeterministic typed compiler output"
+    );
     let (rust, data) = candidate;
     // Never overwrite the active set. Conformance and publication are separate.
     let output = Path::new(output);
     fs::create_dir(output)?;
     fs::write(output.join("decoders.rs"), &rust)?;
     fs::write(output.join("registry.msgpack"), &data)?;
+    fs::write(output.join("typed.msgpack"), typed.data)?;
     let source = "https://github.com/ethereum/clear-signing-erc7730-registry";
     fs::write(
         output.join("SOURCES.md"),
         format!(
-            "# ERC-7730 calldata registry\n\n\
+            "# ERC-7730 registry\n\n\
              [Ethereum registry contributors]({source}/tree/{REVISION}), \
              [CC0 1.0]({source}/blob/{REVISION}/LICENSE.md)\n\n\
              Revision `{REVISION}`\n\n\
              Reproduce with `crates/erc7730/update.py REGISTRY --check` from the workspace root.\n\n\
-             Registry inputs SHA-256 `{actual}`\n"
+             Calldata registry inputs SHA-256 `{actual}`\n{}",
+            typed.sources
         ),
     )?;
     println!("{} decoder bytes, {} data bytes", rust.len(), data.len());
@@ -144,7 +151,13 @@ impl Compiler {
             self.shapes.push(ty);
             id
         };
-        let format = display::compile(doc, key, &function.inputs, shape, rule)?;
+        let format = display::compile(
+            doc,
+            key,
+            &binding::Scope::root(&function.inputs),
+            shape,
+            rule,
+        )?;
         let bytes = rmp_serde::to_vec(&format)?;
         let id = if let Some(&id) = self.format_ids.get(&bytes) {
             id

@@ -18,14 +18,17 @@ use ui::{
 };
 
 use super::super::{WalletConnectAmount, WalletConnectIntentAction as Action};
-use super::{CALLDATA_PAGE_BYTES, Description, FieldValue, InferredCall, Interpretation, Kind};
+use super::{
+    CALLDATA_PAGE_BYTES, Description, FieldValue, InferredCall, Interpretation, Kind, Source,
+    TokenContract,
+};
 use crate::assets::WalletIconSource;
 use crate::root::walletconnect::{ReviewAddress, review};
 use crate::root::{app_panel, decoded_tag};
 
 // Upper bounds for text added by the view, beyond the strings and hex pages
 // charged by Presentation. The section includes the tag, the disclaimer, both
-// notices and one visible raw-amount tooltip (at most 79 decimal characters).
+// notices, transfer warning and one tooltip (raw amount or chain and contract).
 pub(super) const SECTION_TEXT_BYTES: usize = 256 + 128;
 // Per child: ordinal, verb, chain and raw native fallback (192), plus up to
 // three labeled 42-byte addresses or the target and disclosure controls (192).
@@ -33,10 +36,22 @@ pub(super) const CHILD_TEXT_BYTES: usize = 192 + 192;
 
 impl Description {
     pub(in crate::root) fn render_section(&self, id: impl Into<ElementId>) -> impl IntoElement {
-        let disclaimer = if self.children.is_empty() {
-            "Community description. May be incomplete or incorrect."
-        } else {
-            "Community description. May be incomplete or incorrect. The wallet infers nested calls and their risks from it."
+        let disclaimer = match self.source {
+            Source::WalletSignature => {
+                "RailOxide description. May be incomplete or incorrect. Actual settlement can differ from these signed terms."
+            }
+            Source::CommunitySignature if self.children.is_empty() => {
+                "Community signature description. May be incomplete or incorrect."
+            }
+            Source::CommunitySignature => {
+                "Community signature description. May be incomplete or incorrect. Nested calls and their risks are inferred."
+            }
+            Source::CommunityCall if self.children.is_empty() => {
+                "Community description. May be incomplete or incorrect."
+            }
+            Source::CommunityCall => {
+                "Community description. May be incomplete or incorrect. The wallet infers nested calls and their risks from it."
+            }
         };
         app_panel(theme::SURFACE_ELEVATED, theme::BORDER_SUBTLE)
             .id(id)
@@ -62,7 +77,11 @@ impl Description {
                 this.child(
                     Alert::warning(
                         "partial",
-                        "Partially decoded transaction. Some details are unknown.",
+                        if self.source == Source::CommunityCall {
+                            "Partially decoded transaction. Some details are unknown."
+                        } else {
+                            "Partially decoded signature request. Some details are unknown."
+                        },
                     )
                     .small(),
                 )
@@ -94,17 +113,29 @@ impl Description {
                 FieldValue::Address(value) => {
                     body = body.child(value.render(("field", ix), &row.label));
                 }
-                FieldValue::Amount {
-                    display, raw, icon, ..
+                FieldValue::Token {
+                    contract,
+                    symbol,
+                    icon,
                 } => {
-                    body = body.child(amount_row(
-                        ("field", ix),
-                        &row.label,
-                        display,
-                        raw,
-                        icon.as_ref(),
-                        false,
-                    ));
+                    let line = asset_line(symbol, icon.as_ref(), false)
+                        .flex_wrap()
+                        .child(contract_copy(("field", ix), contract));
+                    body = body.child(review::field(&row.label, line));
+                }
+                FieldValue::Amount {
+                    display,
+                    raw,
+                    icon,
+                    contract,
+                } => {
+                    let line = asset_line(display, icon.as_ref(), false)
+                        .child(amount_copy(("field", ix), raw))
+                        .when_some(contract.as_ref(), |line, token| {
+                            line.flex_wrap()
+                                .child(contract_copy(("contract", ix), token))
+                        });
+                    body = body.child(review::field(&row.label, line));
                 }
                 FieldValue::Child(position) => {
                     body = body
@@ -133,47 +164,50 @@ impl RenderOnce for Disclaimer {
 impl InferredCall {
     fn render_call(&self, ix: usize, label: &str) -> impl IntoElement {
         let call = &self.call;
-        let mut details = v_flex().min_w_0().gap_2();
-        let title = match &self.interpretation {
-            Interpretation::Community(nested) => {
-                details = details
+        let details = v_flex().min_w_0().gap_2();
+        let (title, details) = match &self.interpretation {
+            Interpretation::Community(nested) => (
+                nested.intent.as_str(),
+                details
                     .child(address_row("Target", call.to))
-                    .child(nested.render_operations());
-                &nested.intent
-            }
-            Interpretation::Opaque(_) => {
-                details = details
-                    .child(address_row("Target", call.to))
-                    .when_some(call.selector(), |this, selector| {
-                        this.child(value_row("selector", "Selector", selector.to_string()))
-                    })
-                    .child(CallData(call.data.clone()));
-                "Undecoded"
-            }
+                    .child(nested.render_operations()),
+            ),
+            Interpretation::Opaque(reason) => opaque_call(details, call, *reason),
             Interpretation::BuiltIn {
                 kind,
                 token_amount,
                 token_icon,
+                token_contract,
                 allowance_owner,
                 warnings,
             } => {
-                let (action, parties) = built_in_parties(kind, call.to);
-                details = details.child(parties);
+                let (action, parties) = built_in_parties(kind, call.to, token_contract.is_some());
+                let mut details = details.child(parties);
                 if let Some(amount) = token_amount.as_deref() {
                     let label = if allowance_owner.is_some() {
                         "Allowance"
                     } else {
                         "Amount"
                     };
-                    details = details.child(token_amount_row(label, amount, token_icon.as_ref()));
+                    details = details.child(token_amount_row(
+                        label,
+                        amount,
+                        token_icon.as_ref(),
+                        token_contract.as_ref(),
+                    ));
                 }
                 details = details
                     .children(allowance_owner.map(app_strong_text))
                     .children(warnings.iter().enumerate().map(|(ix, warning)| {
                         Alert::warning(("warning", ix), warning.clone()).small()
                     }));
-                action.verb()
+                (action.verb(), details)
             }
+        };
+        let mode = if self.delegate {
+            "Delegate call · "
+        } else {
+            ""
         };
         // The position in immutable calldata identifies even identical siblings.
         v_flex()
@@ -184,13 +218,23 @@ impl InferredCall {
             .border_l_2()
             .border_color(rgb(theme::BORDER_SUBTLE))
             .gap_1()
-            .child(app_strong_text(format!("{label} {} · {title}", ix + 1)).whitespace_normal())
+            .child(
+                app_strong_text(format!("{label} {} · {mode}{title}", ix + 1)).whitespace_normal(),
+            )
             .child(self.render_native_value())
             .child(details)
     }
 
     fn render_native_value(&self) -> Div {
         let call = &self.call;
+        if self.delegate {
+            return h_flex().min_w_0().child(
+                Alert::warning("delegate-authority", format!(
+                    "Inferred · Chain {} · The target’s code runs with the calling contract’s authority and can change its storage. The value field is ignored.",
+                    call.chain_id
+                )).small(),
+            );
+        }
         let value = self.native_display.clone().unwrap_or_else(|| {
             call.value
                 .map_or_else(|| "Unknown".to_owned(), |v| format!("{v} raw native units"))
@@ -212,8 +256,30 @@ impl InferredCall {
     }
 }
 
-fn built_in_parties(kind: &Kind, target: Option<Address>) -> (Action, Div) {
+fn opaque_call(
+    details: Div,
+    call: &erc7730::Call,
+    reason: erc7730::Failure,
+) -> (&'static str, Div) {
+    let (title, selector_label) = match reason {
+        erc7730::Failure::ReplaceableCalldata => {
+            ("Template can change at settlement", "Template selector")
+        }
+        _ => ("Undecoded", "Selector"),
+    };
+    let details = details
+        .child(address_row("Target", call.to))
+        .when_some(call.selector(), |this, selector| {
+            this.child(value_row("selector", selector_label, selector.to_string()))
+        })
+        .child(CallData(call.data.clone()));
+    (title, details)
+}
+
+fn built_in_parties(kind: &Kind, target: Option<Address>, token_identified: bool) -> (Action, Div) {
     let parties = v_flex().min_w_0().gap_2();
+    // Known contracts are already inspectable alongside the amount.
+    let target_row = |label| (!token_identified).then(|| address_row(label, target));
     match kind {
         Kind::NativeTransfer => (
             Action::NativeTransfer,
@@ -222,27 +288,24 @@ fn built_in_parties(kind: &Kind, target: Option<Address>) -> (Action, Div) {
         Kind::Erc20Transfer { recipient, .. } => (
             Action::TokenTransfer,
             parties
-                .child(address_row("Token", target))
+                .children(target_row("Token"))
                 .child(address_row("Recipient", Some(*recipient))),
         ),
         Kind::Erc20TransferFrom { from, to, .. } => (
             Action::TransferFrom,
             parties
-                .child(address_row("Token", target))
+                .children(target_row("Token"))
                 .child(address_row("Source", Some(*from)))
                 .child(address_row("Recipient", Some(*to))),
         ),
         Kind::Erc20Approve { spender, .. } => (
             Action::Approve,
             parties
-                .child(address_row("Token", target))
+                .children(target_row("Token"))
                 .child(address_row("Spender", Some(*spender))),
         ),
-        Kind::WrappedDeposit => (Action::Wrap, parties.child(address_row("Contract", target))),
-        Kind::WrappedWithdraw { .. } => (
-            Action::Unwrap,
-            parties.child(address_row("Contract", target)),
-        ),
+        Kind::WrappedDeposit => (Action::Wrap, parties.children(target_row("Contract"))),
+        Kind::WrappedWithdraw { .. } => (Action::Unwrap, parties.children(target_row("Contract"))),
         Kind::ContractCall { .. } | Kind::ContractCreation => unreachable!("not a built-in"),
     }
 }
@@ -258,13 +321,19 @@ fn token_amount_row(
     label: &str,
     amount: &WalletConnectAmount,
     icon: Option<&WalletIconSource>,
+    contract: Option<&TokenContract>,
 ) -> Div {
     match amount {
         WalletConnectAmount::KnownToken { raw, display, .. }
         | WalletConnectAmount::RawToken { raw, display, .. }
         | WalletConnectAmount::Unlimited { raw, display, .. } => {
             let unlimited = matches!(amount, WalletConnectAmount::Unlimited { .. });
-            amount_row("amount", label, display, raw, icon, unlimited)
+            let line = asset_line(display, icon, unlimited)
+                .child(amount_copy("amount", raw))
+                .when_some(contract, |line, token| {
+                    line.flex_wrap().child(contract_copy("contract", token))
+                });
+            review::field(label, line)
         }
         WalletConnectAmount::Native { .. } | WalletConnectAmount::None => {
             unreachable!("token amount")
@@ -272,23 +341,24 @@ fn token_amount_row(
     }
 }
 
-fn amount_row(
-    id: impl Into<ElementId>,
-    label: &str,
-    display: &str,
-    raw: impl std::fmt::Display,
-    icon: Option<&WalletIconSource>,
-    unlimited: bool,
-) -> Div {
-    review::field(
-        label,
-        review::value_line()
-            .when_some(icon, |line, path| {
-                line.child(img(path.clone()).size(px(18.)).rounded_full().flex_none())
-            })
-            .child(review::amount(display.to_owned(), unlimited))
-            .child(amount_copy(id, raw)),
-    )
+fn asset_line(display: &str, icon: Option<&WalletIconSource>, unlimited: bool) -> Div {
+    review::value_line()
+        .when_some(icon, |line, path| {
+            line.child(img(path.clone()).size(px(18.)).rounded_full().flex_none())
+        })
+        .child(review::amount(display.to_owned(), unlimited))
+}
+
+fn contract_copy(id: impl Into<ElementId>, token: &TokenContract) -> impl IntoElement {
+    let address = token.address.to_checksum(None);
+    let copy = clipboard_with_toast(id, address.clone())
+        .label(token.label.clone())
+        .accessibility_label("Copy token contract address")
+        .tooltip(format!(
+            "Copy token contract · Chain {}\n{address}",
+            token.chain_id
+        ));
+    h_flex().ml_auto().flex_none().child(copy)
 }
 
 fn amount_copy(id: impl Into<ElementId>, raw: impl std::fmt::Display) -> impl IntoElement {

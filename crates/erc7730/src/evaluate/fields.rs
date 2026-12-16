@@ -88,7 +88,7 @@ impl Expansion<'_> {
         self.context
             .visit(&item.binding, &mut Vec::new(), |value, indices| {
                 *self.remaining = self.remaining.checked_sub(1).ok_or(Failure::Fields)?;
-                let visible = visibility(&item.visibility, value)?;
+                let visible = visibility(&item.visibility, value, self.context.call.chain_id)?;
                 let asset = self.context.asset(&item.formatter, value, indices)?;
                 self.output.push(Field {
                     item,
@@ -105,10 +105,13 @@ impl Expansion<'_> {
     }
 }
 
-fn visibility(rule: &Visibility, value: &Value) -> Result<bool, Failure> {
+fn visibility(rule: &Visibility, value: &Value, chain_id: u64) -> Result<bool, Failure> {
     let matches = |values: &[Literal]| values.iter().any(|literal| equal(value, literal));
     match rule {
-        Visibility::Always | Visibility::Optional => Ok(true),
+        Visibility::RequireCurrentChain if value.uint() != Some(U256::from(chain_id)) => {
+            Err(Failure::Condition)
+        }
+        Visibility::RequireCurrentChain | Visibility::Always | Visibility::Optional => Ok(true),
         Visibility::MustMatch(allowed) if !matches(allowed) => Err(Failure::Condition),
         Visibility::MustMatch(_) | Visibility::Never => Ok(false),
         Visibility::IfNotIn(hidden) => Ok(!matches(hidden)),

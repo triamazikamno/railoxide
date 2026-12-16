@@ -19,8 +19,16 @@ mod view;
 
 const CALLDATA_PAGE_BYTES: usize = 128;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::root::walletconnect) enum Source {
+    CommunityCall,
+    CommunitySignature,
+    WalletSignature,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::root) struct Description {
+    pub(in crate::root::walletconnect) source: Source,
     pub(in crate::root::walletconnect) intent: String,
     pub(in crate::root::walletconnect) fields: Vec<Row>,
     /// A container can lose its rows while its children remain inspectable.
@@ -37,11 +45,23 @@ pub(in crate::root::walletconnect) struct Row {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::root::walletconnect) struct TokenContract {
+    pub chain_id: u64,
+    pub address: Address,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::root::walletconnect) enum FieldValue {
     Text(String),
     Address(ReviewAddress),
+    Token {
+        contract: TokenContract,
+        symbol: String,
+        icon: Option<WalletIconSource>,
+    },
     Amount {
-        asset: Option<Asset>,
+        contract: Option<TokenContract>,
         icon: Option<WalletIconSource>,
         raw: String,
         display: String,
@@ -52,6 +72,7 @@ pub(in crate::root::walletconnect) enum FieldValue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::root::walletconnect) struct InferredCall {
     pub call: Call,
+    pub delegate: bool,
     pub native_display: Option<String>,
     pub interpretation: Interpretation,
 }
@@ -62,6 +83,7 @@ pub(in crate::root::walletconnect) enum Interpretation {
         kind: Kind,
         token_amount: Option<Box<WalletConnectAmount>>,
         token_icon: Option<WalletIconSource>,
+        token_contract: Option<TokenContract>,
         /// A descriptor's inferred sender never establishes the ERC-20 caller.
         allowance_owner: Option<&'static str>,
         /// Qualified here, never promoted to direct authority in the footer.
@@ -93,18 +115,18 @@ pub(super) fn resolve(
     };
     presentation.budget.charge(view::SECTION_TEXT_BYTES).ok()?;
     let mut description = presentation.prepare(tree).ok()?;
-    presentation
-        .populate(
-            tree,
-            &mut description,
-            Sender::Transaction(selected_account),
-        )
-        .ok()?;
+    let sender = if tree.is_typed() {
+        Sender::Signature
+    } else {
+        Sender::Transaction(selected_account)
+    };
+    presentation.populate(tree, &mut description, sender).ok()?;
     Some(Box::new(description))
 }
 
 #[derive(Clone, Copy)]
 enum Sender {
+    Signature,
     Transaction(Address),
     Inferred(Option<Address>),
 }
@@ -149,12 +171,20 @@ impl<'a> Presentation<'a> {
                 }
                 Ok(InferredCall {
                     call: op.call.clone(),
+                    delegate: op.is_delegate_call(),
                     native_display,
                     interpretation,
                 })
             })
             .collect::<Result<_, Failure>>()?;
         Ok(Description {
+            source: if tree.is_local() {
+                Source::WalletSignature
+            } else if tree.is_typed() {
+                Source::CommunitySignature
+            } else {
+                Source::CommunityCall
+            },
             intent,
             fields: Vec::new(),
             field_failure: None,
@@ -172,12 +202,18 @@ impl<'a> Presentation<'a> {
             .value
             .map(|raw| self.native(call.chain_id, raw))
             .transpose()?;
+        // Built-ins also require fixed calldata and ordinary call semantics.
         // Respect traversal and text limits. Built-ins use no community fields,
         // so exhausting those fields cannot hide an already bound approval.
         let interpretation = match &op.description {
-            Err(reason @ (Failure::Depth | Failure::Calls | Failure::Bytes | Failure::Text)) => {
-                Interpretation::Opaque(*reason)
-            }
+            Err(
+                reason @ (Failure::DelegateCall
+                | Failure::ReplaceableCalldata
+                | Failure::Depth
+                | Failure::Calls
+                | Failure::Bytes
+                | Failure::Text),
+            ) => Interpretation::Opaque(*reason),
             _ if let Some(built_in) = self.built_in(call)? => built_in,
             Ok(nested) => self
                 .prepare(nested)
@@ -195,7 +231,7 @@ impl<'a> Presentation<'a> {
     ) -> Result<(), Failure> {
         match self.rows(tree, sender) {
             Ok(rows) => description.fields = rows,
-            Err(Failure::Text) if !description.children.is_empty() => {
+            Err(Failure::Text) if !tree.is_typed() && !description.children.is_empty() => {
                 description.field_failure = Some(Failure::Text);
                 description.partial = true;
             }
@@ -222,40 +258,34 @@ impl<'a> Presentation<'a> {
         let label = |text: &str| sanitize_display_name(text).ok_or(Failure::Binding);
         let mut fields = Vec::new();
         for field in tree.fields.iter().filter(|field| field.visible) {
-            let row = Row {
+            fields.push(Row {
                 group: field.group.map(label).transpose()?,
                 label: label(&field.item.label)?,
                 value: self.value(field, sender)?,
-            };
-            // A swap path can be hidden and a symbol can name multiple contracts.
-            // Unknown amounts already include the contract in their raw fallback.
-            let contract = self.amount_contract(&row)?;
-            fields.push(row);
-            fields.extend(contract);
+            });
         }
         Ok(fields)
     }
 
-    fn amount_contract(&mut self, row: &Row) -> Result<Option<Row>, Failure> {
-        let FieldValue::Amount {
-            asset: Some(asset), ..
-        } = row.value
-        else {
+    fn contract(
+        &mut self,
+        chain_id: u64,
+        address: Address,
+    ) -> Result<Option<TokenContract>, Failure> {
+        let Some(info) = self.context.token_registry.get(chain_id, &address) else {
             return Ok(None);
         };
-        let chain_id = asset.chain_id;
-        let Some(token) = asset
-            .address
-            .filter(|token| self.context.token_registry.get(chain_id, token).is_some())
-        else {
-            return Ok(None);
+        // A custom token can share its symbol and icon with a built-in token.
+        let label = if info.built_in {
+            "Contract".to_owned()
+        } else {
+            super::walletconnect_checksummed_address_label(&address)
         };
-        Ok(Some(Row {
-            group: row.group.clone(),
-            label: self
-                .budget
-                .write(format_args!("Token · Chain {chain_id}"))?,
-            value: self.address_value(ReviewAddress::full(token))?,
+        self.budget.charge(label.len())?;
+        Ok(Some(TokenContract {
+            chain_id,
+            address,
+            label,
         }))
     }
 
@@ -276,11 +306,15 @@ impl<'a> Presentation<'a> {
             _ => return Ok(None),
         };
         let approval = matches!(kind, Kind::Erc20Approve { .. });
-        let (token_amount, token_icon) = if let Some(raw) = token_amount {
+        let (token_amount, token_icon, token_contract) = if let Some(raw) = token_amount {
             let (amount, icon) = self.token(call.chain_id, target, raw, approval)?;
-            (Some(Box::new(amount)), icon)
+            (
+                Some(Box::new(amount)),
+                icon,
+                self.contract(call.chain_id, target)?,
+            )
         } else {
-            (None, None)
+            (None, None, None)
         };
         let allowance_owner = approval.then_some("Allowance owner unknown");
         if let Some(label) = allowance_owner {
@@ -291,6 +325,7 @@ impl<'a> Presentation<'a> {
             kind,
             token_amount,
             token_icon,
+            token_contract,
             allowance_owner,
             warnings,
         }))
@@ -360,11 +395,7 @@ impl<'a> Presentation<'a> {
             } if let Some(address) = field.value.address() => {
                 self.address(address, sources, sender_address, sender)
             }
-            Formatter::TokenTicker(_) if let Some((token, symbol)) = self.known_ticker(field) => {
-                let mut value = ReviewAddress::full(token);
-                value.badge = Some(symbol.to_owned());
-                self.address_value(value)
-            }
+            Formatter::TokenTicker(_) => self.ticker(field),
             Formatter::Raw | Formatter::Unspecified
                 if let Value::Address(address) = field.value =>
             {
@@ -394,13 +425,26 @@ impl<'a> Presentation<'a> {
         Ok(escaped.collect())
     }
 
-    // The lookup address can be just the suffix of a bytes32 identifier.
-    // On a miss, let the scalar formatter preserve the original field.
-    fn known_ticker(&self, field: &Field) -> Option<(Address, &'a str)> {
-        let asset = field.asset?;
-        let token = asset.address?;
-        let info = self.context.token_registry.get(asset.chain_id, &token)?;
-        Some((token, &info.symbol))
+    fn ticker(&mut self, field: &Field) -> Result<FieldValue, Failure> {
+        if let Some(Asset {
+            chain_id,
+            address: Some(token),
+        }) = field.asset
+            && let Some(contract) = self.contract(chain_id, token)?
+            && let Some(mut metadata) =
+                super::token_display_metadata(Some(self.context.token_registry), chain_id, &token)
+        {
+            self.budget.charge(metadata.symbol.len())?;
+            metadata.symbol.retain(super::safe_metadata_character);
+            return Ok(FieldValue::Token {
+                contract,
+                symbol: metadata.symbol,
+                icon: metadata.icon_path,
+            });
+        }
+        // The lookup address can be just the suffix of a bytes32 identifier.
+        let text = self.scalar(field)?;
+        self.argument_text(text).map(FieldValue::Text)
     }
 
     fn amount(&mut self, field: &Field) -> Result<FieldValue, Failure> {
@@ -411,6 +455,7 @@ impl<'a> Presentation<'a> {
             value => (value.uint().ok_or(Failure::Binding)?, false),
         };
         let mut icon = None;
+        let mut contract = None;
         let mut display = match field.asset {
             Some(Asset {
                 chain_id,
@@ -418,6 +463,7 @@ impl<'a> Presentation<'a> {
             }) => {
                 let (amount, path) = self.token(chain_id, token, raw, false)?;
                 icon = path;
+                contract = self.contract(chain_id, token)?;
                 match amount {
                     WalletConnectAmount::KnownToken { display, .. }
                     | WalletConnectAmount::RawToken { display, .. } => display,
@@ -444,7 +490,7 @@ impl<'a> Presentation<'a> {
             display.insert(0, '-');
         }
         Ok(FieldValue::Amount {
-            asset: field.asset,
+            contract,
             icon,
             raw,
             display,
@@ -468,7 +514,14 @@ impl<'a> Presentation<'a> {
                 let scaled = format::quantity(value, *decimals).ok_or(Failure::Binding)?;
                 return self.budget.write(format_args!("{scaled}{base}"));
             }
-            Formatter::Timestamp => {
+            Formatter::Permit2Expiration if number()?.is_zero() => {
+                return self
+                    .label("When the block timestamp passes the permit inclusion timestamp (0)");
+            }
+            Formatter::WyvernExpiration if number()?.is_zero() => {
+                return self.label("No expiration (0)");
+            }
+            Formatter::Timestamp | Formatter::Permit2Expiration | Formatter::WyvernExpiration => {
                 if let Some(date) = format::timestamp(number()?) {
                     return self.budget.write(format_args!("{date}"));
                 }
@@ -501,18 +554,7 @@ impl<'a> Presentation<'a> {
         sender: Sender,
     ) -> Result<FieldValue, Failure> {
         if placeholders.contains(&address) {
-            return match sender {
-                Sender::Transaction(from) => self
-                    .budget
-                    .write(format_args!("Sender {from} (encoded as {address})")),
-                Sender::Inferred(Some(from)) => self.budget.write(format_args!(
-                    "Inferred sender {from} (encoded as {address})"
-                )),
-                Sender::Inferred(None) => self
-                    .budget
-                    .write(format_args!("Sender unknown (encoded as {address})")),
-            }
-            .map(FieldValue::Text);
+            return self.sender_placeholder(address, sender);
         }
         let book = if sources.contains(&NameSource::Local) {
             self.context.public_address_book
@@ -526,6 +568,33 @@ impl<'a> Presentation<'a> {
             book,
         );
         self.address_value(badge.review_address(address))
+    }
+
+    fn sender_placeholder(
+        &mut self,
+        address: Address,
+        sender: Sender,
+    ) -> Result<FieldValue, Failure> {
+        let text = match sender {
+            // At this pin every typed senderAddress marks an order receiver
+            // (1inch, Ophis or CoW). The owner can be a contract distinct
+            // from the signer. Recheck this assumption on registry updates.
+            Sender::Signature => {
+                let mut value = ReviewAddress::full(address);
+                value.badge = Some("Order owner".into());
+                return self.address_value(value);
+            }
+            Sender::Transaction(from) => self
+                .budget
+                .write(format_args!("Sender {from} (encoded as {address})")),
+            Sender::Inferred(Some(from)) => self.budget.write(format_args!(
+                "Inferred sender {from} (encoded as {address})"
+            )),
+            Sender::Inferred(None) => self
+                .budget
+                .write(format_args!("Sender unknown (encoded as {address})")),
+        };
+        text.map(FieldValue::Text)
     }
 
     fn address_value(&mut self, mut value: ReviewAddress) -> Result<FieldValue, Failure> {

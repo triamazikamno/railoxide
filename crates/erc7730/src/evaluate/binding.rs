@@ -170,6 +170,27 @@ impl Context<'_> {
         }))
     }
 
+    pub(super) fn delegate_call(&self, binding: Option<&Binding>) -> Result<bool, Failure> {
+        let Some(path) = binding else {
+            return Ok(false);
+        };
+        match self.resolve(path, &[], |v| u8::try_from(v.uint()?).ok())? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Failure::Condition),
+        }
+    }
+
+    pub(super) fn replaceable(&self, binding: Option<&Binding>) -> Result<bool, Failure> {
+        let Some(path) = binding else {
+            return Ok(false);
+        };
+        self.resolve(path, &[], |value| match value {
+            Value::Bytes(mask) => Some(mask.iter().any(|&byte| byte != 0)),
+            _ => None,
+        })
+    }
+
     pub(super) fn child(&self, field: &Field, params: &Calldata) -> Result<Call, Failure> {
         let Value::Bytes(data) = &field.value else {
             return Err(Failure::Binding);

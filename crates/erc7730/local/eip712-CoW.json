@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ethereum/clear-signing-erc7730-registry/39ec54235d61581ada2ce7db92a2b50703e729a4/specs/erc7730-v2.schema.json",
+  "$comment": "SPDX-License-Identifier: MIT. RailOxide local descriptor. See SOURCES.md for contract references.",
+  "context": {
+    "eip712": {
+      "domain": { "name": "Gnosis Protocol", "version": "v2" },
+      "deployments": [
+        { "chainId": 1, "address": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        { "chainId": 56, "address": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        { "chainId": 137, "address": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        { "chainId": 42161, "address": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        { "chainId": 8453, "address": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" }
+      ]
+    }
+  },
+  "metadata": { "owner": "CoW Protocol", "contractName": "GPv2Settlement" },
+  "display": {
+    "formats": {
+      "Order(address sellToken,address buyToken,address receiver,uint256 sellAmount,uint256 buyAmount,uint32 validTo,bytes32 appData,uint256 feeAmount,string kind,bool partiallyFillable,string sellTokenBalance,string buyTokenBalance)": {
+        "intent": "CoW order · Full-fill terms",
+        "fields": [
+          { "path": "kind", "label": "Supported kind", "visible": { "mustMatch": ["sell", "buy"] } },
+          { "path": "sellTokenBalance", "label": "Supported sell balance", "visible": { "mustMatch": ["erc20", "external", "internal"] } },
+          { "path": "buyTokenBalance", "label": "Supported buy balance", "visible": { "mustMatch": ["erc20", "internal"] } },
+          { "path": "kind", "label": "Order kind", "format": "raw" },
+          { "path": "sellAmount", "label": "Sell (maximum for buy orders)", "format": "tokenAmount", "params": { "tokenPath": "sellToken" } },
+          {
+            "path": "buyAmount",
+            "label": "Buy (minimum for sell orders)",
+            "format": "tokenAmount",
+            "params": { "tokenPath": "buyToken", "nativeCurrencyAddress": ["0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"] }
+          },
+          { "path": "feeAmount", "label": "Fee in sell token", "format": "tokenAmount", "params": { "tokenPath": "sellToken" } },
+          {
+            "path": "receiver",
+            "label": "Recipient",
+            "format": "addressName",
+            "params": { "senderAddress": ["0x0000000000000000000000000000000000000000"] }
+          },
+          { "path": "validTo", "label": "Order valid until", "format": "date", "params": { "encoding": "timestamp" } },
+          { "path": "partiallyFillable", "label": "Partial fills allowed", "format": "raw" },
+          { "path": "sellTokenBalance", "label": "Sell balance", "format": "raw" },
+          { "path": "buyTokenBalance", "label": "Buy balance", "format": "raw" },
+          { "path": "appData", "label": "App data hash", "format": "raw" }
+        ]
+      }
+    }
+  }
+}

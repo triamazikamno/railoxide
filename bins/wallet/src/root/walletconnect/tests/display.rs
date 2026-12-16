@@ -537,6 +537,48 @@ fn hardware_executor_authorization_keeps_partial_batch_and_inferred_risks(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn permit_batch_exposes_the_signed_maximum_in_review_and_authorization(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::root::private_swap::WalletConnectFixture;
+
+    with_request_window(cx, |root, cx, _| {
+        cx.simulate_resize(gpui::size(px(900.), px(1700.)));
+        root.update_in(cx, |root, window, cx| {
+            let mut request = ui_fixture::fixture_request(
+                &root.public_accounts[1],
+                WalletConnectFixture::ListedBatch,
+            )
+            .unwrap();
+            request.key = "review:7".into();
+            root.walletconnect
+                .pending_requests
+                .insert(request.key.clone(), request);
+            root.open_walletconnect_request_dialog("review:7".into(), window, cx);
+        });
+        for section in ["community-review:7", "authorization-community"] {
+            if section == "authorization-community" {
+                root.update_in(cx, |root, window, cx| {
+                    root.approve_walletconnect_request("review:7", window, cx);
+                });
+            }
+            draw_review(cx);
+            cx.update(|window, cx| {
+                let mut section = window.within(section);
+                section.find("community-disclaimer");
+                section.click(("field", 1_usize), cx);
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().unwrap(),
+                    alloy::primitives::aliases::U160::MAX.to_string()
+                );
+            });
+        }
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn enter_inspects_calldata_in_review_and_password_dialog(cx: &mut gpui::TestAppContext) {
     with_request_window(cx, |root, cx, _| {
         cx.simulate_resize(gpui::size(px(900.), px(1700.)));
@@ -574,6 +616,10 @@ fn resizing_a_request_keeps_approval_and_opaque_values_inside_the_dialog(
     with_request_window(cx, |root, cx, _| {
         cx.simulate_resize(gpui::size(px(900.), px(780.)));
         root.update_in(cx, |root, window, cx| {
+            root.effective_token_registry = wallet_ops::settings::build_effective_token_registry(
+                &wallet_ops::settings::WalletSettings::default(),
+            )
+            .unwrap();
             stage_partial_request(root, "review:7");
             root.open_walletconnect_request_dialog("review:7".into(), window, cx);
         });
@@ -586,6 +632,7 @@ fn resizing_a_request_keeps_approval_and_opaque_values_inside_the_dialog(
             for (call, id) in [
                 (0_usize, "Spender"),
                 (0, "amount"),
+                (0, "contract"),
                 (1, "Target"),
                 (1, "selector"),
             ] {

@@ -7,13 +7,15 @@ use alloy::primitives::{Address, Bytes, Selector, U256};
 
 use crate::{
     Value, decode,
-    plan::{Descriptor, Format, Formatter, Item, Registry},
+    plan::{Descriptor, Format, Formatter, Item, Registry, TypedFormat},
 };
 
 mod binding;
 mod fields;
 mod text;
+mod typed;
 pub use text::TextBudget;
+pub use typed::{evaluate_typed, evaluate_typed_plan, typed_registry};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
@@ -31,17 +33,28 @@ impl Call {
     }
 }
 
-/// Only the root is the actual transaction. Every child, including its sender,
-/// target, chain and amount, is an inference from a community descriptor.
+/// The root represents a transaction or a typed signature. Every child, including
+/// its sender, target, chain and amount, is inferred from a descriptor.
 #[derive(Debug)]
 pub struct Operation {
     pub call: Call,
     /// Zero-based in the enclosing operation, absent at the root.
     pub position: Option<usize>,
     pub description: Result<Description, Failure>,
+    delegate_call: bool,
 }
 
 impl Operation {
+    #[must_use]
+    pub const fn is_delegate_call(&self) -> bool {
+        self.delegate_call
+    }
+
+    #[must_use]
+    pub fn is_local(&self) -> bool {
+        self.description.as_ref().is_ok_and(Description::is_local)
+    }
+
     /// Community coverage before a consumer applies any local interpretations.
     #[must_use]
     pub fn is_partial(&self) -> bool {
@@ -61,6 +74,19 @@ pub struct Description {
     pub fields: Vec<Field>,
     /// Independent of field visibility, including for opaque operations.
     pub children: Vec<Operation>,
+    typed: Option<&'static TypedFormat>,
+}
+
+impl Description {
+    #[must_use]
+    pub const fn is_typed(&self) -> bool {
+        self.typed.is_some()
+    }
+
+    #[must_use]
+    pub fn is_local(&self) -> bool {
+        self.typed.is_some_and(|plan| plan.local)
+    }
 }
 
 #[derive(Debug)]
@@ -92,6 +118,10 @@ pub enum Failure {
     Abi,
     Binding,
     Condition,
+    /// The matching order can change the signed calldata before execution.
+    ReplaceableCalldata,
+    /// The target supplies code but the caller owns the execution context.
+    DelegateCall,
     Depth,
     Calls,
     Bytes,
@@ -125,25 +155,31 @@ struct Budget {
 
 #[must_use]
 pub fn evaluate(call: Call) -> Operation {
-    let mut budget = Budget {
-        calls: 64 - 1, // The root already occupies one slot.
-        bytes: 1024 * 1024,
-        fields: 512,
-    };
-    budget.operation(call, None, 0)
+    Operation {
+        description: Budget::default().describe(&call, 0, None),
+        call,
+        position: None,
+        delegate_call: false,
+    }
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            calls: 64 - 1, // The root already occupies one slot.
+            bytes: 1024 * 1024,
+            fields: 512,
+        }
+    }
 }
 
 impl Budget {
-    fn operation(&mut self, call: Call, position: Option<usize>, depth: usize) -> Operation {
-        let description = self.describe(&call, depth);
-        Operation {
-            call,
-            position,
-            description,
-        }
-    }
-
-    fn describe(&mut self, call: &Call, depth: usize) -> Result<Description, Failure> {
+    fn describe(
+        &mut self,
+        call: &Call,
+        depth: usize,
+        opaque: Option<Failure>,
+    ) -> Result<Description, Failure> {
         if depth > 4 {
             return Err(Failure::Depth);
         }
@@ -151,6 +187,9 @@ impl Budget {
             .bytes
             .checked_sub(call.data.len())
             .ok_or(Failure::Bytes)?;
+        if let Some(reason) = opaque {
+            return Err(reason);
+        }
         let registry = registry();
         let target = call.to.ok_or(Failure::Binding)?;
         let id = registry
@@ -163,7 +202,31 @@ impl Budget {
         let format = &registry.formats[usize::from(*format_id)];
         let args = Value::Tuple(decode(format.shape, &call.data).ok_or(Failure::Abi)?);
         let context = binding::Context { call, args: &args };
-        let mut fields = fields::expand(&context, &format.fields, &mut self.fields)?;
+        self.expand(&context, depth, descriptor, format, None)
+    }
+
+    fn expand(
+        &mut self,
+        context: &binding::Context<'_>,
+        depth: usize,
+        descriptor: &'static Descriptor,
+        format: &'static Format,
+        typed: Option<&'static TypedFormat>,
+    ) -> Result<Description, Failure> {
+        let delegate_call =
+            context.delegate_call(typed.and_then(|plan| plan.operation.as_ref()))?;
+        // A Wyvern mask can change even the selector. A delegated target
+        // supplies code only, so neither its own plan nor its child bindings
+        // can establish effects on the target's storage.
+        let opaque =
+            if context.replaceable(typed.and_then(|plan| plan.replacement_pattern.as_ref()))? {
+                Some(Failure::ReplaceableCalldata)
+            } else if delegate_call {
+                Some(Failure::DelegateCall)
+            } else {
+                None
+            };
+        let mut fields = fields::expand(context, &format.fields, &mut self.fields)?;
 
         // Reserve every sibling before descent. A deeper subtree cannot crowd
         // out a later sibling, even if it runs out of calls partway through.
@@ -175,9 +238,19 @@ impl Budget {
         let mut children = Vec::with_capacity(count);
         for field in &mut fields {
             if let Formatter::Calldata(params) = &field.item.formatter {
-                let child = context.child(field, params)?;
+                let mut child = context.child(field, params)?;
+                // DELEGATECALL takes no value argument. Keep the signed field
+                // on the parent, but do not bind it as the child's @.value.
+                if delegate_call {
+                    child.value = None;
+                }
                 field.child = Some(children.len());
-                children.push(self.operation(child, field.child, depth + 1));
+                children.push(Operation {
+                    description: self.describe(&child, depth + 1, opaque),
+                    call: child,
+                    position: field.child,
+                    delegate_call,
+                });
             }
         }
         Ok(Description {
@@ -185,6 +258,7 @@ impl Budget {
             format,
             fields,
             children,
+            typed,
         })
     }
 }

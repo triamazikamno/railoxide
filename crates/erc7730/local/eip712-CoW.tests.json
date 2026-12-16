@@ -1,0 +1,364 @@
+{
+  "descriptor": "eip712-CoW.json",
+  "dataProvider": {
+    "tokens": {
+      "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": {
+        "symbol": "USDC",
+        "decimals": 6,
+        "name": "USD Coin"
+      },
+      "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": {
+        "symbol": "USDC",
+        "decimals": 18,
+        "name": "USD Coin"
+      },
+      "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359": {
+        "symbol": "USDC",
+        "decimals": 6,
+        "name": "USD Coin"
+      },
+      "0xaf88d065e77c8cc2239327c5edb3a432268e5831": {
+        "symbol": "USDC",
+        "decimals": 6,
+        "name": "USD Coin"
+      },
+      "0x82af49447d8a07e3bd95bd0d56f35241523fbab1": {
+        "symbol": "WETH",
+        "decimals": 18,
+        "name": "Wrapped Ether"
+      },
+      "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": {
+        "symbol": "USDC",
+        "decimals": 6,
+        "name": "USD Coin"
+      }
+    }
+  },
+  "tests": [
+    {
+      "description": "Ethereum sell order",
+      "data": {
+        "primaryType": "Order",
+        "types": {
+          "EIP712Domain": [
+            { "name": "name", "type": "string" },
+            { "name": "version", "type": "string" },
+            { "name": "chainId", "type": "uint256" },
+            { "name": "verifyingContract", "type": "address" }
+          ],
+          "Order": [
+            { "name": "sellToken", "type": "address" },
+            { "name": "buyToken", "type": "address" },
+            { "name": "receiver", "type": "address" },
+            { "name": "sellAmount", "type": "uint256" },
+            { "name": "buyAmount", "type": "uint256" },
+            { "name": "validTo", "type": "uint32" },
+            { "name": "appData", "type": "bytes32" },
+            { "name": "feeAmount", "type": "uint256" },
+            { "name": "kind", "type": "string" },
+            { "name": "partiallyFillable", "type": "bool" },
+            { "name": "sellTokenBalance", "type": "string" },
+            { "name": "buyTokenBalance", "type": "string" }
+          ]
+        },
+        "domain": {
+          "name": "Gnosis Protocol",
+          "version": "v2",
+          "chainId": 1,
+          "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+        },
+        "message": {
+          "sellToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "buyToken": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+          "receiver": "0x0000000000000000000000000000000000000000",
+          "sellAmount": "2500000000",
+          "buyAmount": "800000000000000000",
+          "validTo": 1893456000,
+          "appData": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee",
+          "feeAmount": "1250000",
+          "kind": "sell",
+          "partiallyFillable": false,
+          "sellTokenBalance": "erc20",
+          "buyTokenBalance": "erc20"
+        }
+      },
+      "digest": "0x0b9bf1aae1a69aba4ec10a96606d3125fbfd517e2cd79b2ad56e34b90fd9a59e",
+      "expected": {
+        "intent": "CoW order · Full-fill terms",
+        "owner": "CoW Protocol",
+        "fields": [
+          { "label": "Order kind", "value": "sell" },
+          { "label": "Sell (maximum for buy orders)", "value": "2500 USDC" },
+          { "label": "Buy (minimum for sell orders)", "value": "0.8 ETH" },
+          { "label": "Fee in sell token", "value": "1.25 USDC" },
+          { "label": "Recipient", "value": "Sender" },
+          { "label": "Order valid until", "value": "2030-01-01 00:00:00Z" },
+          { "label": "Partial fills allowed", "value": "false" },
+          { "label": "Sell balance", "value": "erc20" },
+          { "label": "Buy balance", "value": "erc20" },
+          { "label": "App data hash", "value": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee" }
+        ]
+      }
+    },
+    {
+      "description": "BNB Chain buy order",
+      "data": {
+        "primaryType": "Order",
+        "types": {
+          "EIP712Domain": [
+            { "name": "name", "type": "string" },
+            { "name": "version", "type": "string" },
+            { "name": "chainId", "type": "uint256" },
+            { "name": "verifyingContract", "type": "address" }
+          ],
+          "Order": [
+            { "name": "sellToken", "type": "address" },
+            { "name": "buyToken", "type": "address" },
+            { "name": "receiver", "type": "address" },
+            { "name": "sellAmount", "type": "uint256" },
+            { "name": "buyAmount", "type": "uint256" },
+            { "name": "validTo", "type": "uint32" },
+            { "name": "appData", "type": "bytes32" },
+            { "name": "feeAmount", "type": "uint256" },
+            { "name": "kind", "type": "string" },
+            { "name": "partiallyFillable", "type": "bool" },
+            { "name": "sellTokenBalance", "type": "string" },
+            { "name": "buyTokenBalance", "type": "string" }
+          ]
+        },
+        "domain": {
+          "name": "Gnosis Protocol",
+          "version": "v2",
+          "chainId": 56,
+          "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+        },
+        "message": {
+          "sellToken": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+          "buyToken": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+          "receiver": "0x1234567890123456789012345678901234567890",
+          "sellAmount": "600000000000000000000",
+          "buyAmount": "1000000000000000000",
+          "validTo": 1893456000,
+          "appData": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee",
+          "feeAmount": "500000000000000000",
+          "kind": "buy",
+          "partiallyFillable": true,
+          "sellTokenBalance": "external",
+          "buyTokenBalance": "erc20"
+        }
+      },
+      "digest": "0x73c6835bceffc744d766c8e710cd98a2c1fc7279883b813a004cc6a6f202a359",
+      "expected": {
+        "intent": "CoW order · Full-fill terms",
+        "owner": "CoW Protocol",
+        "fields": [
+          { "label": "Order kind", "value": "buy" },
+          { "label": "Sell (maximum for buy orders)", "value": "600 USDC" },
+          { "label": "Buy (minimum for sell orders)", "value": "1 BNB" },
+          { "label": "Fee in sell token", "value": "0.5 USDC" },
+          { "label": "Recipient", "value": "0x1234567890123456789012345678901234567890" },
+          { "label": "Order valid until", "value": "2030-01-01 00:00:00Z" },
+          { "label": "Partial fills allowed", "value": "true" },
+          { "label": "Sell balance", "value": "external" },
+          { "label": "Buy balance", "value": "erc20" },
+          { "label": "App data hash", "value": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee" }
+        ]
+      }
+    },
+    {
+      "description": "Polygon sell order",
+      "data": {
+        "primaryType": "Order",
+        "types": {
+          "EIP712Domain": [
+            { "name": "name", "type": "string" },
+            { "name": "version", "type": "string" },
+            { "name": "chainId", "type": "uint256" },
+            { "name": "verifyingContract", "type": "address" }
+          ],
+          "Order": [
+            { "name": "sellToken", "type": "address" },
+            { "name": "buyToken", "type": "address" },
+            { "name": "receiver", "type": "address" },
+            { "name": "sellAmount", "type": "uint256" },
+            { "name": "buyAmount", "type": "uint256" },
+            { "name": "validTo", "type": "uint32" },
+            { "name": "appData", "type": "bytes32" },
+            { "name": "feeAmount", "type": "uint256" },
+            { "name": "kind", "type": "string" },
+            { "name": "partiallyFillable", "type": "bool" },
+            { "name": "sellTokenBalance", "type": "string" },
+            { "name": "buyTokenBalance", "type": "string" }
+          ]
+        },
+        "domain": {
+          "name": "Gnosis Protocol",
+          "version": "v2",
+          "chainId": 137,
+          "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+        },
+        "message": {
+          "sellToken": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+          "buyToken": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+          "receiver": "0x0000000000000000000000000000000000000000",
+          "sellAmount": "50000000",
+          "buyAmount": "100000000000000000000",
+          "validTo": 1893456000,
+          "appData": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee",
+          "feeAmount": "0",
+          "kind": "sell",
+          "partiallyFillable": true,
+          "sellTokenBalance": "erc20",
+          "buyTokenBalance": "erc20"
+        }
+      },
+      "digest": "0x585e613e27390a36ead77c00d188c6e8472ee73f2d566cd0fad7e1eb709a1c04",
+      "expected": {
+        "intent": "CoW order · Full-fill terms",
+        "owner": "CoW Protocol",
+        "fields": [
+          { "label": "Order kind", "value": "sell" },
+          { "label": "Sell (maximum for buy orders)", "value": "50 USDC" },
+          { "label": "Buy (minimum for sell orders)", "value": "100 POL" },
+          { "label": "Fee in sell token", "value": "0 USDC" },
+          { "label": "Recipient", "value": "Sender" },
+          { "label": "Order valid until", "value": "2030-01-01 00:00:00Z" },
+          { "label": "Partial fills allowed", "value": "true" },
+          { "label": "Sell balance", "value": "erc20" },
+          { "label": "Buy balance", "value": "erc20" },
+          { "label": "App data hash", "value": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee" }
+        ]
+      }
+    },
+    {
+      "description": "Arbitrum One buy order",
+      "data": {
+        "primaryType": "Order",
+        "types": {
+          "EIP712Domain": [
+            { "name": "name", "type": "string" },
+            { "name": "version", "type": "string" },
+            { "name": "chainId", "type": "uint256" },
+            { "name": "verifyingContract", "type": "address" }
+          ],
+          "Order": [
+            { "name": "sellToken", "type": "address" },
+            { "name": "buyToken", "type": "address" },
+            { "name": "receiver", "type": "address" },
+            { "name": "sellAmount", "type": "uint256" },
+            { "name": "buyAmount", "type": "uint256" },
+            { "name": "validTo", "type": "uint32" },
+            { "name": "appData", "type": "bytes32" },
+            { "name": "feeAmount", "type": "uint256" },
+            { "name": "kind", "type": "string" },
+            { "name": "partiallyFillable", "type": "bool" },
+            { "name": "sellTokenBalance", "type": "string" },
+            { "name": "buyTokenBalance", "type": "string" }
+          ]
+        },
+        "domain": {
+          "name": "Gnosis Protocol",
+          "version": "v2",
+          "chainId": 42161,
+          "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+        },
+        "message": {
+          "sellToken": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "buyToken": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "receiver": "0x1234567890123456789012345678901234567890",
+          "sellAmount": "750000000",
+          "buyAmount": "250000000000000000",
+          "validTo": 1893456000,
+          "appData": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee",
+          "feeAmount": "2000000",
+          "kind": "buy",
+          "partiallyFillable": false,
+          "sellTokenBalance": "internal",
+          "buyTokenBalance": "internal"
+        }
+      },
+      "digest": "0x1d745c66bac64a2393e5ba1a863f5eabdd8251a63243f64aae65e1860b49e179",
+      "expected": {
+        "intent": "CoW order · Full-fill terms",
+        "owner": "CoW Protocol",
+        "fields": [
+          { "label": "Order kind", "value": "buy" },
+          { "label": "Sell (maximum for buy orders)", "value": "750 USDC" },
+          { "label": "Buy (minimum for sell orders)", "value": "0.25 WETH" },
+          { "label": "Fee in sell token", "value": "2 USDC" },
+          { "label": "Recipient", "value": "0x1234567890123456789012345678901234567890" },
+          { "label": "Order valid until", "value": "2030-01-01 00:00:00Z" },
+          { "label": "Partial fills allowed", "value": "false" },
+          { "label": "Sell balance", "value": "internal" },
+          { "label": "Buy balance", "value": "internal" },
+          { "label": "App data hash", "value": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee" }
+        ]
+      }
+    },
+    {
+      "description": "Base buy order",
+      "data": {
+        "primaryType": "Order",
+        "types": {
+          "EIP712Domain": [
+            { "name": "name", "type": "string" },
+            { "name": "version", "type": "string" },
+            { "name": "chainId", "type": "uint256" },
+            { "name": "verifyingContract", "type": "address" }
+          ],
+          "Order": [
+            { "name": "sellToken", "type": "address" },
+            { "name": "buyToken", "type": "address" },
+            { "name": "receiver", "type": "address" },
+            { "name": "sellAmount", "type": "uint256" },
+            { "name": "buyAmount", "type": "uint256" },
+            { "name": "validTo", "type": "uint32" },
+            { "name": "appData", "type": "bytes32" },
+            { "name": "feeAmount", "type": "uint256" },
+            { "name": "kind", "type": "string" },
+            { "name": "partiallyFillable", "type": "bool" },
+            { "name": "sellTokenBalance", "type": "string" },
+            { "name": "buyTokenBalance", "type": "string" }
+          ]
+        },
+        "domain": {
+          "name": "Gnosis Protocol",
+          "version": "v2",
+          "chainId": 8453,
+          "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+        },
+        "message": {
+          "sellToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "buyToken": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+          "receiver": "0x0000000000000000000000000000000000000000",
+          "sellAmount": "3000000000",
+          "buyAmount": "1000000000000000000",
+          "validTo": 1893456000,
+          "appData": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee",
+          "feeAmount": "10000",
+          "kind": "buy",
+          "partiallyFillable": true,
+          "sellTokenBalance": "erc20",
+          "buyTokenBalance": "erc20"
+        }
+      },
+      "digest": "0x9cc2d030fe7108b50ae51280a908d7c90d84327f2deb35e6c322f377eb1be901",
+      "expected": {
+        "intent": "CoW order · Full-fill terms",
+        "owner": "CoW Protocol",
+        "fields": [
+          { "label": "Order kind", "value": "buy" },
+          { "label": "Sell (maximum for buy orders)", "value": "3000 USDC" },
+          { "label": "Buy (minimum for sell orders)", "value": "1 ETH" },
+          { "label": "Fee in sell token", "value": "0.01 USDC" },
+          { "label": "Recipient", "value": "Sender" },
+          { "label": "Order valid until", "value": "2030-01-01 00:00:00Z" },
+          { "label": "Partial fills allowed", "value": "true" },
+          { "label": "Sell balance", "value": "erc20" },
+          { "label": "Buy balance", "value": "erc20" },
+          { "label": "App data hash", "value": "0xf4ebf40c726e0f79c9368b8fb2fc78cb3a05c306747d8f2ba5d9a8248174c4ee" }
+        ]
+      }
+    }
+  ]
+}

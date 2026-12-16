@@ -124,7 +124,7 @@ impl Provider {
                 let scaled = format::quantity(value, *decimals).ok_or_eyre("invalid unit")?;
                 return Ok(budget.write(format_args!("{scaled}{base}"))?);
             }
-            F::Timestamp => {
+            F::Timestamp | F::Permit2Expiration | F::WyvernExpiration => {
                 let date = format::timestamp(number()?).ok_or_eyre("timestamp out of range")?;
                 return Ok(budget.write(format_args!("{date}"))?);
             }

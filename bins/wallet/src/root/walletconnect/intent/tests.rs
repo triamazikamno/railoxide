@@ -1,4 +1,5 @@
 mod community;
+mod typed_descriptions;
 
 use super::*;
 use crate::root::dapp_request::{DappRequestBinding, DappSessionIdentity};
@@ -981,14 +982,7 @@ fn keys_the_signer_ignores_do_not_hide_an_unlimited_permit() {
     );
 }
 
-#[test]
-fn dai_style_permit_with_allowed_true_is_an_unlimited_approval() {
-    let account = Address::from([0x11; 20]);
-    let token = Address::from([0x22; 20]);
-    let spender = Address::from([0x33; 20]);
-    let chain = chain(None);
-    let registry = registry(token);
-    let rates = TokenAnchorRateCache::new();
+fn dai_permit_typed_data(token: Address, account: Address, spender: Address) -> Value {
     let mut typed_data = permit_typed_data(token, account, spender, &json!("0"));
     typed_data["types"]["Permit"] = json!([
         {"name": "holder", "type": "address"},
@@ -1004,47 +998,74 @@ fn dai_style_permit_with_allowed_true_is_an_unlimited_approval() {
         "expiry": 0,
         "allowed": true
     });
-    let request = request_with(
-        WalletConnectParsedRequest::EthSignTypedDataV4 {
-            account,
-            typed_data,
-            domain_chain_id: Some(U256::from(1)),
-        },
-        None,
-    );
-    let intent = build_walletconnect_intent(&request, context(&chain, &registry, &rates, &[], &[]));
+    typed_data["domain"]["name"] = json!("Dai Stablecoin");
+    typed_data["domain"]["version"] = json!("1");
+    typed_data
+}
 
-    assert_eq!(intent.action, WalletConnectIntentAction::Approve);
-    assert_eq!(
-        intent.risks,
-        [WalletConnectRisk::UnlimitedAllowance { spender }]
-    );
+fn signing_request(method: &str, data: &Value) -> WalletConnectRequestUi {
+    let signer = Address::repeat_byte(0x11);
+    let parsed =
+        wallet_ops::parse_walletconnect_session_request(7, method, &json!([signer, data])).unwrap();
+    let mut request = request_with(parsed, None);
+    request.item.expiry_timestamp = None;
+    request.item.raw_details = data.clone();
+    request
 }
 
 #[test]
-fn noncanonical_or_foreign_permit_keeps_generic_typed_data_behavior() {
-    let account = Address::from([0x11; 20]);
-    let token = Address::from([0x22; 20]);
-    let spender = Address::from([0x33; 20]);
-    let foreign_owner = Address::from([0x44; 20]);
-    let chain = chain(None);
-    let registry = registry(token);
-    let rates = TokenAnchorRateCache::new();
-    let request = request_with(
-        WalletConnectParsedRequest::EthSignTypedDataV4 {
-            account,
-            typed_data: permit_typed_data(
-                token,
-                foreign_owner,
-                spender,
-                &json!(U256::MAX.to_string()),
-            ),
-            domain_chain_id: Some(U256::from(1)),
-        },
-        None,
-    );
-    let intent = build_walletconnect_intent(&request, context(&chain, &registry, &rates, &[], &[]));
+fn registered_permits_skip_descriptions_for_both_signer_and_foreign_owners() {
+    use alloy::primitives::{B256, address};
 
+    let usdc = address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+    let dai = address!("6b175474e89094c44da98b954eedeac495271d0f");
+    let signer = Address::repeat_byte(0x11);
+    let spender = Address::repeat_byte(0x33);
+    let chain = chain(None);
+    let registry = registry(usdc);
+    let rates = TokenAnchorRateCache::new();
+    let context = context(&chain, &registry, &rates, &[], &[]);
+    for method in ["eth_signTypedData", "eth_signTypedData_v4"] {
+        for (token, owner_field, mut data) in [
+            (
+                usdc,
+                "owner",
+                permit_typed_data(usdc, signer, spender, &json!(U256::MAX.to_string())),
+            ),
+            (dai, "holder", dai_permit_typed_data(dai, signer, spender)),
+        ] {
+            let check_signer = |data: &Value| {
+                let request = signing_request(method, data);
+                let intent = build_walletconnect_review_intent(&request, context);
+                assert!(request.description.cached_for_test().is_none());
+                assert!(intent.hero.summary.description().is_none());
+                assert_eq!(intent.action, WalletConnectIntentAction::Approve);
+                assert_eq!(
+                    intent.risks,
+                    [WalletConnectRisk::UnlimitedAllowance { spender }]
+                );
+            };
+            check_signer(&data);
+            data["message"][owner_field] = json!(Address::repeat_byte(0x44));
+            let foreign = signing_request(method, &data);
+            let intent = build_walletconnect_review_intent(&foreign, context);
+            assert!(foreign.description.cached_for_test().is_none());
+            assert!(intent.hero.summary.description().is_none());
+            assert_foreign_permit(&foreign, &intent, signer, token);
+
+            data["message"][owner_field] = json!(signer);
+            data["domain"]["salt"] = json!(B256::ZERO);
+            check_signer(&data);
+        }
+    }
+}
+
+fn assert_foreign_permit(
+    request: &WalletConnectRequestUi,
+    intent: &WalletConnectIntentView<'_>,
+    account: Address,
+    token: Address,
+) {
     assert_eq!(intent.action, WalletConnectIntentAction::TypedDataSign);
     assert!(matches!(
         intent.hero.summary,
@@ -1067,12 +1088,64 @@ fn noncanonical_or_foreign_permit_keeps_generic_typed_data_behavior() {
     ));
     assert_eq!(intent.risks, [WalletConnectRisk::UnrecognizedTypedData]);
     let summary =
-        super::super::requests::walletconnect_request_authorization_summary(&request, &intent);
+        super::super::requests::walletconnect_request_authorization_summary(request, intent);
     assert!(
         summary
             .warnings_for_test()
             .contains(&WalletConnectRisk::UnrecognizedTypedData.authorization_label())
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn permit_batch_lookup_is_lazy_per_request_and_authorization_uses_current_metadata() {
+    use super::community::FieldValue;
+
+    let chain = chain(None);
+    let rates = TokenAnchorRateCache::new();
+    let empty = EffectiveTokenRegistry {
+        tokens: BTreeMap::new(),
+    };
+    let initial = context(&chain, &empty, &rates, &[], &[]);
+    let updated = registry(Address::repeat_byte(0x11));
+    let current = context(&chain, &updated, &rates, &[], &[]);
+    let typed_data = typed_descriptions::permit_batch().item.raw_details;
+    let mut unlisted = typed_data.clone();
+    unlisted["domain"]["verifyingContract"] = json!(Address::repeat_byte(0x55));
+
+    for method in ["eth_signTypedData", "eth_signTypedData_v4"] {
+        for (payload, hit) in [(&typed_data, true), (&unlisted, false)] {
+            let request = signing_request(method, payload);
+            let queue = build_walletconnect_intent(&request, initial);
+            assert!(queue.hero.summary.description().is_none());
+            assert!(request.description.cached_for_test().is_none());
+
+            let review = build_walletconnect_review_intent(&request, initial);
+            let cached = request.description.cached_for_test().unwrap();
+            assert_eq!(cached.is_some(), hit);
+            let clone = request.clone();
+            let intent = build_walletconnect_review_intent(&clone, current);
+            let summary = super::super::requests::walletconnect_request_authorization_summary(
+                &clone, &intent,
+            );
+            assert!(std::ptr::eq(
+                cached,
+                clone.description.cached_for_test().unwrap()
+            ));
+            if hit {
+                let description = summary.community_description.unwrap();
+                assert!(review.hero.summary.description().unwrap().fields.iter().any(|row| matches!(&row.value,
+                    FieldValue::Amount { display, .. } if display.contains("decimals unknown")
+                )));
+                assert!(description.fields.iter().any(|row| matches!(&row.value,
+                    FieldValue::Amount { display, .. } if display.contains("USDC")
+                )));
+            } else {
+                assert!(summary.community_description.is_none());
+                assert_eq!(intent.risks, [WalletConnectRisk::UnrecognizedTypedData]);
+            }
+        }
+    }
 }
 
 #[test]

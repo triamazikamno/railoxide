@@ -104,11 +104,15 @@ Matching happens on your device, and the site's host is not sent anywhere to che
 - A site in the paired browser is checked by the origin the browser reports. A WalletConnect dapp declares its own URL, so a phishing dapp can give a real site's address and pass the check. The warning still appears when a dapp declares a listed host.
 - The wallet shows nothing for a site no list covers. That doesn't make the site safe. Lists miss new phishing sites, and the wallet uses only the lists its source publishes.
 
-## Dapp Transaction Descriptions
+## Dapp Transaction and Signature Descriptions
 
 When you review a transaction from WalletConnect or the paired browser, RailOxide uses its built-in interpretations first. For other contract calls, it looks for a community description in a snapshot of Ethereum’s ERC-7730 registry compiled into the wallet. The [bundled revision](../crates/erc7730/generated/SOURCES.md) covers all 2,160 indexed deployments across 152 chains and all 3,301 call formats, including inherited formats. New contracts and changes after that revision may be missing.
 
-Lookup and formatting happen on your device, even before sync or with indexed artifacts turned off. The wallet uses local settings and address book entries and ignores descriptions supplied by the dapp. It makes no network requests to look up descriptions, contract code, token details, names or prices, even when it finds no match.
+For typed signatures (EIP-712) from either source, the wallet checks for a token permit first. For other messages it uses the same registry snapshot and a [wallet-maintained CoW order description](../crates/erc7730/local/eip712-CoW.json) for Ethereum, BNB Chain, Polygon, Arbitrum One and Base. The signed chain, verifying contract, domain constraints and message types must match. The registry lists Safe implementations, so an ordinary Safe signing with an unlisted proxy address gets a generic review. The wallet never looks up the proxy's implementation.
+
+Lookup and formatting happen on your device, even before sync or with indexed artifacts turned off. The wallet uses local settings and address book entries and ignores descriptions, labels and descriptor URLs supplied by the dapp. It makes no network requests to look up descriptions, contract code, token details, names, prices or order app data, even when it finds no match.
+
+Signing can authorize token transfers. Both community and wallet-maintained descriptions can be wrong or incomplete. Check the signed terms in the raw request. Calls shown inside a message are inferred from those terms. Reviewing the signature does not simulate or submit those calls.
 
 The usual network activity for fees and submission still applies. Choosing **Simulate on network** sends transaction details to the configured RPC provider. If you approve a generic contract call, the wallet estimates gas before signing, even if you skipped simulation.
 

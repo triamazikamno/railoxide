@@ -39,6 +39,7 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
                 format!(" (selector 0x{})", alloy::hex::encode(selector))
             })
         ),
+        WalletConnectRisk::DescribedTypedData => risk.authorization_label(),
         WalletConnectRisk::UnrecognizedTypedData => {
             "The wallet can't tell what signing this typed data authorizes. Typed-data signatures \
              can authorize token transfers; inspect the raw request before signing."
@@ -57,6 +58,7 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
         WalletConnectRisk::ForeignTransferSource { .. }
         | WalletConnectRisk::AttachedNativeValue(..)
         | WalletConnectRisk::UndecodedContractCall { .. }
+        | WalletConnectRisk::DescribedTypedData
         | WalletConnectRisk::UnrecognizedTypedData => Alert::warning(id, message).small(),
     };
     // Tests find a risk by its id.
@@ -179,15 +181,12 @@ fn render_walletconnect_intent_card(
             .text_color(rgb(theme::TEXT_MUTED)),
         )
     })
-    .when(
-        intent.hero.summary.description().is_some() && intent.attached_native.is_none(),
-        |card| {
-            card.child(review::field(
-                "Native value",
-                review::amount(intent.native_currency.format_amount(U256::ZERO), false),
-            ))
-        },
-    )
+    .when(intent.show_zero_native_value(), |card| {
+        card.child(review::field(
+            "Native value",
+            review::amount(intent.native_currency.format_amount(U256::ZERO), false),
+        ))
+    })
 }
 
 fn walletconnect_intent_chain_display(

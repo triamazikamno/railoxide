@@ -1,4 +1,4 @@
-//! Resolve the local calldata index before interpreting any display rules.
+//! Resolve local registry inputs before interpreting any display rules.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,6 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 mod json;
+pub(super) mod typed;
 
 #[cfg(test)]
 mod tests;
@@ -45,22 +46,26 @@ pub(super) fn load(root: &Path) -> Result<(BTreeMap<String, Descriptor>, [u8; 32
     Ok((descriptors, sources.digest()))
 }
 
+fn deployment(key: &str) -> Result<(u64, Address)> {
+    let (chain, address) = key
+        .strip_prefix("eip155:")
+        .and_then(|id| id.split_once(':'))
+        .ok_or_else(|| eyre!("invalid deployment {key}"))?;
+    Ok((
+        chain.parse().wrap_err_with(|| format!("chain in {key}"))?,
+        address
+            .parse()
+            .wrap_err_with(|| format!("address in {key}"))?,
+    ))
+}
+
 fn group_by_descriptor(index: &Value) -> Result<BTreeMap<String, Deployments>> {
     let entries = index.as_object().ok_or_eyre("expected an index object")?;
     ensure!(!entries.is_empty(), "empty calldata index");
     let mut seen = BTreeSet::new();
     let mut groups = BTreeMap::<String, Deployments>::new();
     for (key, value) in entries {
-        let (chain, address) = key
-            .strip_prefix("eip155:")
-            .and_then(|id| id.split_once(':'))
-            .ok_or_else(|| eyre!("invalid deployment {key}"))?;
-        let deployment = (
-            chain.parse().wrap_err_with(|| format!("chain in {key}"))?,
-            address
-                .parse()
-                .wrap_err_with(|| format!("address in {key}"))?,
-        );
+        let deployment = deployment(key)?;
         ensure!(seen.insert(deployment), "duplicate deployment {key}");
         let name = value
             .as_str()
@@ -169,14 +174,14 @@ impl Descriptor {
     }
 }
 
-fn check_deployments(doc: &Value, indexed: &Deployments) -> Result<()> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Deployment {
-        chain_id: u64,
-        address: Address,
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Deployment {
+    chain_id: u64,
+    address: Address,
+}
 
+fn check_deployments(doc: &Value, indexed: &Deployments) -> Result<()> {
     // The pinned Aave LPV3 descriptor repeats its chain 59144 deployment.
     // Compare sets in both directions. Only the index assigns ownership.
     let declared: Deployments =
