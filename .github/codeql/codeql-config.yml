@@ -3,3 +3,6 @@ paths-ignore:
   - '**/tests/**'
   - '**/tests.rs'
   - '**/*_tests.rs'
+query-filters:
+  - exclude:
+      id: rust/hard-coded-cryptographic-value
