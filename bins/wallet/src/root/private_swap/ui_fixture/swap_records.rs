@@ -54,9 +54,12 @@ fn staged_observations(stage: Detail, swap: &Staged) -> PublicSwapObservations {
     let hash = STAGED_TRANSACTION;
     let fill = BlockNumHash::new(STAGED_DESTINATION_BLOCK + 640, B256::repeat_byte(0xb2));
     let handed_off = |outcome| PublicSwapObservations {
-        traded: Some(at(STAGED_ORIGIN_BLOCK + 21)),
+        traded: swap.order.then(|| at(STAGED_ORIGIN_BLOCK + 21)),
         bridge_handoff: Some(SwapBridgeHandoff {
-            observation: at(STAGED_ORIGIN_BLOCK + 21),
+            observation: SwapObservation {
+                transaction_hash: Some(if swap.order { hash } else { STAGED_DEPOSIT }),
+                ..at(STAGED_ORIGIN_BLOCK + 21)
+            },
             deposit_id: Some(U256::from(1_279_830_u32)),
         }),
         deposited: Some(PublicSwapDeposited {
@@ -71,6 +74,7 @@ fn staged_observations(stage: Detail, swap: &Staged) -> PublicSwapObservations {
         | Detail::SetupPending
         | Detail::AccountReady
         | Detail::Approving
+        | Detail::Depositing(_)
         | Detail::OrderOpen
         | Detail::PermitOrderOpen
         | Detail::PermitUsedUp => PublicSwapObservations::default(),
@@ -81,7 +85,7 @@ fn staged_observations(stage: Detail, swap: &Staged) -> PublicSwapObservations {
             }),
             ..Default::default()
         },
-        Detail::Bridging => handed_off(None),
+        Detail::Bridging | Detail::DirectBridging(_) => handed_off(None),
         Detail::Delivered => handed_off(Some(SwapBridgeOutcome::DeliveredVerified {
             block: fill,
             transaction_hash: hash,
@@ -102,15 +106,19 @@ fn staged_observations(stage: Detail, swap: &Staged) -> PublicSwapObservations {
     }
 }
 
+impl Detail {
+    const fn uses_permit(self) -> bool {
+        matches!(self, Self::PermitOrderOpen | Self::PermitUsedUp)
+    }
+}
+
 /// The public swap a destination record saves for `swap` at `stage`, as stored-record JSON:
-/// its approval, observations, approval transaction and order path.
+/// its approval, observations, transactions and order or deposit path.
 fn staged_saved_swap(stage: Detail, swap: &Staged, valid_to: u32) -> Option<serde_json::Value> {
-    let at = staged_observation;
-    let hash = STAGED_TRANSACTION;
     let account = STAGED_ACCOUNT;
     let observed = staged_observations(stage, swap);
     // An approval signed as a permit binds its pre-hook's gas limit and sends no transaction.
-    let permit = matches!(stage, Detail::PermitOrderOpen | Detail::PermitUsedUp);
+    let permit = stage.uses_permit();
     let pre_hook_gas_limit = if permit { 110_000_u64 } else { 0 };
     let bounds: SwapApprovedBounds = serde_json::from_value(serde_json::json!({
         "sell_amount": swap.sold, "buy_amount": swap.bought,
@@ -145,26 +153,47 @@ fn staged_saved_swap(stage: Detail, swap: &Staged, valid_to: u32) -> Option<serd
         },
     );
     let mut saved = serde_json::to_value(saved).ok()?;
-    let traded = observed.traded.is_some();
-    saved["observations"] = serde_json::to_value(observed).ok()?;
-    if traded {
+    saved["observations"] = serde_json::to_value(&observed).ok()?;
+    if observed.traded.is_some() {
         saved["observations"]["trade_amounts"] = serde_json::json!({
             "sell_amount": swap.sold, "buy_amount": swap.bought, "fee_amount": "0x0"
         });
     }
-    // The setup is on its way until the Public account approves, and its order follows.
+    stage_public_path(&mut saved, stage, swap, valid_to, observed.bridge_handoff)?;
+    Some(saved)
+}
+
+fn stage_public_path(
+    saved: &mut serde_json::Value,
+    stage: Detail,
+    swap: &Staged,
+    valid_to: u32,
+    handoff: Option<SwapBridgeHandoff>,
+) -> Option<()> {
+    // The setup is on its way until the Public account approves, followed by its order or deposit.
     let approves = staged_set_up(stage) && stage != Detail::AccountReady;
-    if approves && !permit {
+    if approves && !stage.uses_permit() {
         let inclusion = (stage != Detail::Approving).then(|| {
             serde_json::json!({
-                "observation": at(STAGED_ORIGIN_BLOCK), "finalized": true, "succeeded": true
+                "observation": staged_observation(STAGED_ORIGIN_BLOCK), "finalized": true, "succeeded": true
             })
         });
         saved["transactions"] = serde_json::json!([{
-            "kind": "Approval", "transaction": {}, "hash": hash, "inclusion": inclusion
+            "kind": "Approval", "transaction": {}, "hash": STAGED_TRANSACTION, "inclusion": inclusion
         }]);
     }
-    if approves && stage != Detail::Approving {
+    if let Detail::Depositing(_) | Detail::DirectBridging(_) = stage {
+        let inclusion = handoff.map(|handoff| {
+            serde_json::json!({
+                "observation": handoff.observation, "finalized": true, "succeeded": true
+            })
+        });
+        saved["path"] = serde_json::json!("Deposit");
+        let deposit = serde_json::json!({
+            "kind": "Deposit", "transaction": {}, "hash": STAGED_DEPOSIT, "inclusion": inclusion
+        });
+        saved["transactions"].as_array_mut()?.push(deposit);
+    } else if approves && stage != Detail::Approving {
         let mut uid = [0_u8; 56];
         uid[52..].copy_from_slice(&valid_to.to_be_bytes());
         saved["path"] = serde_json::json!({ "Order": {
@@ -176,14 +205,14 @@ fn staged_saved_swap(stage: Detail, swap: &Staged, valid_to: u32) -> Option<serd
             },
             "submission_status": "Accepted"
         }});
-        if permit {
+        if stage.uses_permit() {
             saved["path"]["Order"]["permit"] = serde_json::json!({
                 "nonce": U256::ZERO, "deadline": valid_to, "value": swap.sold,
                 "signature": alloy::hex::encode_prefixed([0_u8; 65])
             });
         }
     }
-    Some(saved)
+    Some(())
 }
 
 /// The setup payloads a destination record issued by `stage`, as stored-record JSON. `None`

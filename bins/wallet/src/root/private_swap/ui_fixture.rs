@@ -60,7 +60,12 @@
 //!   `permit-order-open` is an open order whose approval was signed as a permit, with no
 //!   approval transaction, and `permit-used-up` is that order with the warning that its
 //!   signed approval was used up.
-//!   The detail's actions do nothing.
+//!   `depositing` and `direct-bridging` show the same direct deposit of the wrapped native
+//!   token before and after the verified handoff. Unlike `bridging`, neither has an order.
+//!   Append `:checking` (also the wait during an automatic poll), `:checked` or `:failed`
+//!   to either stage for a manual check snapshot, e.g. `detail:depositing:checked`.
+//!   The Private tab's Swap opens these two stages without funds once the session starts,
+//!   using a stand-in Public account. The detail's actions do nothing.
 //! - `accounts` shows three synthesized accounts in Stealth accounts in place of the wallet's
 //!   own. Account #7 is a swap account whose inspector shows each result tag: an executed
 //!   setup, a pre-hook that executed with the cancellation it superseded at the same nonce,
@@ -644,7 +649,9 @@ use super::dialog::SwapDialogView;
 use super::form::SetupSide;
 use super::model::SwapIdentity;
 use super::setup_progress::SetupProgress;
-use super::{PrivateSwapsView, SwapEarlyHint, SwapJob, SwapJobKind, SwapOrderHint};
+use super::{
+    PrivateSwapsView, PublicSwapCheck, SwapEarlyHint, SwapJob, SwapJobKind, SwapOrderHint,
+};
 use crate::assets::WalletIconSource;
 use crate::root::WalletRoot;
 use crate::root::private_broadcaster::{
@@ -1082,12 +1089,23 @@ enum Detail {
     OrderOpen,
     PermitOrderOpen,
     PermitUsedUp,
+    Depositing(Check),
+    DirectBridging(Check),
     Bridging,
     Delivered,
     HeldOnDestination,
     HeldAfterPartialRecovery,
     Refunded,
     Expired,
+}
+
+/// The manual status check shown on a direct deposit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    Idle,
+    Checking,
+    Checked,
+    Failed,
 }
 
 /// The mode the variable names. Its first read says so in the log.
@@ -1188,6 +1206,8 @@ const STAGED_ORIGIN_BLOCK: u64 = 31_204_518;
 const STAGED_DESTINATION_BLOCK: u64 = 402_118_977;
 /// The transaction a `detail:` mode's destination record observes its steps in.
 const STAGED_TRANSACTION: B256 = B256::repeat_byte(0x7a);
+/// A direct deposit has a transaction of its own after the approval.
+const STAGED_DEPOSIT: B256 = B256::repeat_byte(0x7b);
 /// The destination account a `detail:` mode's record is for.
 const STAGED_ACCOUNT: Address = Address::repeat_byte(0x3a);
 /// The delegate a `detail:` mode's destination account is set up with.

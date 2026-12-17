@@ -1,4 +1,65 @@
 use super::*;
+use crate::root::private_swap::{
+    PublicSwapCheck, PublicSwapKey,
+    model::{SwapIdentity, public_swap_stage},
+    public_progress::public_swap_actions,
+};
+
+const CHECK_FAILED: &str = "Couldn't check this swap. Try again.";
+
+/// Only wallet-authored messages may cross the worker boundary. Provider errors can
+/// contain request data, including credentials, even in their outermost context.
+fn tracking_failure(step: &'static str, error: &eyre::Report) -> String {
+    const REFUND: &str = "Refund verification is unavailable. Check status again later.";
+    const DEPOSIT: &str = "Deposit verification on the network the swap pays on is unavailable. The swap will be checked again.";
+    const DELIVERY: &str = "Delivery verification on the destination network is unavailable. The swap will be checked again.";
+    const ORDER: &str = "Order verification on the network the swap pays on is unavailable. The swap will be checked again.";
+    const NETWORK: &str = "Swaps aren't available from this network.";
+    if let Some((cause, reason)) = tracking_provider_failure(error) {
+        tracing::warn!(step, cause, "Public swap check failed");
+        return reason;
+    }
+    let (cause, reason) = match error.root_cause().to_string().as_str() {
+        REFUND => ("refund", REFUND),
+        DEPOSIT => ("deposit", DEPOSIT),
+        "executor asset balance is unavailable" => (
+            "balance",
+            "The destination balance is unavailable. Check status again later.",
+        ),
+        DELIVERY => ("delivery", DELIVERY),
+        ORDER => ("order", ORDER),
+        NETWORK => ("network", NETWORK),
+        _ => ("unavailable", CHECK_FAILED),
+    };
+    tracing::warn!(step, cause, "Public swap check failed");
+    reason.into()
+}
+
+async fn run_public_tracking(
+    (_, operation, id): PublicSwapKey,
+    explicit: bool,
+    owner: Arc<ExecutorOwner>,
+    origin: EffectiveChainConfig,
+    http: wallet_ops::HttpContext,
+) -> Result<wallet_ops::PublicSwapProgress, String> {
+    let clients = public_swap_clients(&origin, &http)
+        .await
+        .map_err(|error| tracking_failure("clients", &error))?;
+    owner
+        .track_public_swap(
+            operation,
+            id,
+            PublicSwapTracking {
+                origin: &origin,
+                across: &clients.across,
+                orderbook: clients.orderbook.as_ref(),
+                explicit,
+                client: &clients.http,
+            },
+        )
+        .await
+        .map_err(|error| tracking_failure("tracking", &error))
+}
 
 impl PrivateSwapsView {
     pub(in crate::root::private_swap::form) fn public_destination_setup_progress(
@@ -42,6 +103,11 @@ impl PrivateSwapsView {
         if ui_fixture::holds_records() {
             return;
         }
+        #[cfg(test)]
+        if self.public_tracking.stub.is_some() {
+            self.reconcile_public_checks();
+            return;
+        }
         self.public_railgun = root
             .effective_chain_configs
             .iter()
@@ -81,6 +147,7 @@ impl PrivateSwapsView {
         }
         records.sort_by_key(|(_, record)| std::cmp::Reverse((record.created_at(), record.index())));
         self.public_records = records;
+        self.reconcile_public_checks();
         // An open swap that ended, or a new one, changes what blocks the form's pair.
         self.refresh_public_conflict(cx);
     }
@@ -146,138 +213,275 @@ impl PrivateSwapsView {
             std::time::Instant::now(),
         );
         for (chain, operation, id, origin) in requests {
-            self.track_public_swap_request(chain, operation, id, origin, false, window, cx);
+            self.track_public_swap_request((chain, operation, id), origin, false, window, cx);
         }
     }
 
-    fn track_public_swap_request(
-        &mut self,
+    /// Missing records can come back on the next read. Only a loaded stage can revoke
+    /// a check, including one whose worker has not returned yet.
+    fn offers_public_check(&self, (chain, operation, id): PublicSwapKey) -> Option<bool> {
+        let (_, record) = self
+            .public_records
+            .iter()
+            .find(|(network, record)| *network == chain && record.operation() == operation)?;
+        let (claimed, swap) = record.public_swap_use(id)?;
+        let now = now_unix();
+        let stage = public_swap_stage(
+            record,
+            claimed,
+            None,
+            now,
+            self.attribution(record),
+            self.public_destination_balance(record, claimed),
+        )?;
+        Some(
+            public_swap_actions(swap, claimed, stage, now).contains(&PublicSwapAction::CheckStatus),
+        )
+    }
+
+    fn reconcile_public_checks(&mut self) {
+        let removed = self
+            .public_tracking
+            .checks
+            .keys()
+            .chain(&self.public_tracking.waiting)
+            .copied()
+            .filter(|key| self.offers_public_check(*key) == Some(false))
+            .collect::<Vec<_>>();
+        for key in removed {
+            self.public_tracking.checks.remove(&key);
+            self.public_tracking.waiting.remove(&key);
+        }
+    }
+
+    pub(in crate::root::private_swap) fn missing_check_destination(
+        &self,
         chain: u64,
-        operation: ExecutorOperationId,
-        id: SwapUseId,
+        cx: &App,
+    ) -> String {
+        let network = network_name(chain);
+        let Some(root) = self.root.upgrade() else {
+            return "The wallet session ended.".into();
+        };
+        match root.read(cx).chain_states.get(&chain) {
+            None | Some(ChainUtxoState::Idle) => {
+                format!("{network} isn't loaded yet. Try again once it's ready.")
+            }
+            Some(ChainUtxoState::Loading { .. } | ChainUtxoState::Syncing { .. }) => {
+                format!("{network} is still loading. Try again once it's ready.")
+            }
+            Some(ChainUtxoState::Error { .. }) => {
+                format!("{network} couldn't sync. Check its network settings and try again.")
+            }
+            Some(ChainUtxoState::Ready { .. }) => {
+                format!("{network}'s wallet session isn't ready. Try again.")
+            }
+        }
+    }
+
+    pub(in crate::root::private_swap::form) fn track_public_swap_request(
+        &mut self,
+        key: PublicSwapKey,
         origin_chain: u64,
         explicit: bool,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
         // Debug UI fixture: a synthesized record has no swap to track.
-        if ui_fixture::holds_records() {
+        if ui_fixture::holds_records() || !self.session_is_current(cx) {
             return;
         }
-        let key = (chain, operation, id);
-        if !self.public_tracking.insert(key) {
+        if explicit && self.offers_public_check(key) != Some(true) {
+            return;
+        }
+        if self.public_tracking.in_flight.contains(&key) {
+            if explicit && !matches!(self.public_check(key), Some(PublicSwapCheck::Checking)) {
+                self.public_tracking.waiting.insert(key);
+                cx.notify();
+            }
             return;
         }
         if explicit {
             self.public_destination_balances.remove(&key);
             cx.notify();
         }
+        if let Err(reason) = self.start_public_tracking(key, origin_chain, explicit, window, cx)
+            && explicit
+        {
+            self.public_tracking
+                .checks
+                .insert(key, PublicSwapCheck::Failed(reason));
+        }
+    }
+
+    fn start_public_tracking(
+        &mut self,
+        key: PublicSwapKey,
+        origin_chain: u64,
+        explicit: bool,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), String> {
+        let chain = key.0;
         let Some((session, owner)) = self.destination_owner(chain, cx) else {
-            self.public_tracking.remove(&key);
-            return;
+            if !explicit {
+                return Ok(());
+            }
+            self.ensure_destination_load(chain, cx);
+            return Err(self.missing_check_destination(chain, cx));
         };
-        let Some(root) = self.root.upgrade() else {
-            self.public_tracking.remove(&key);
-            return;
-        };
-        let (origin, http) = {
-            let root = root.read(cx);
-            (
-                root.effective_chain_configs.get(origin_chain).cloned(),
-                root.http.clone(),
-            )
-        };
-        let Some(origin) = origin else {
-            self.public_tracking.remove(&key);
-            return;
-        };
+        let root = self.root.upgrade().ok_or("The wallet session ended.")?;
+        let origin = root
+            .read(cx)
+            .effective_chain_configs
+            .get(origin_chain)
+            .cloned()
+            .ok_or("The source network is unavailable. Check your network settings.")?;
+        let http = root.read(cx).http.clone();
         root.update(cx, |root, _| {
             root.activate_chains_background([origin_chain, chain]);
         });
+        self.public_tracking.in_flight.insert(key);
+        if explicit {
+            self.public_tracking
+                .checks
+                .insert(key, PublicSwapCheck::Checking);
+        }
+        #[cfg(test)]
+        if let Some(requests) = &mut self.public_tracking.stub {
+            requests.push((explicit, session));
+            return Ok(());
+        }
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |view, cx| {
-            let task = runtime.spawn(async move {
-                let clients = public_swap_clients(&origin, &http).await?;
-                owner
-                    .track_public_swap(
-                        operation,
-                        id,
-                        PublicSwapTracking {
-                            origin: &origin,
-                            across: &clients.across,
-                            orderbook: clients.orderbook.as_ref(),
-                            explicit,
-                            client: &clients.http,
-                        },
-                    )
-                    .await
-            });
+            let task = runtime.spawn(run_public_tracking(key, explicit, owner, origin, http));
             let _abort = AbortOnDrop(task.abort_handle());
-            let result = task.await;
-            let _ = view.update(cx, |view, cx| {
-                view.public_tracking.remove(&key);
-                view.public_schedule.polled(
-                    &std::collections::BTreeSet::from([key]),
-                    std::time::Instant::now(),
+            let result = task.await.unwrap_or_else(|error| {
+                let cause = if error.is_cancelled() {
+                    "cancelled"
+                } else {
+                    "panic"
+                };
+                tracing::warn!(step = "worker", cause, "Public swap check failed");
+                Err(CHECK_FAILED.into())
+            });
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.finish_public_tracking(
+                    key,
+                    origin_chain,
+                    explicit,
+                    &session,
+                    result,
+                    window,
+                    cx,
                 );
-                if !view.session_is_current(cx)
-                    || !view
-                        .destination_owner(chain, cx)
-                        .is_some_and(|(current, _)| Arc::ptr_eq(&current, &session))
-                {
-                    return;
-                }
-                view.refresh_public_swap_records(cx);
-                match &result {
-                    Ok(Ok(progress)) => {
-                        if explicit {
-                            view.public_destination_balances.remove(&key);
-                            if let Some(balance) = progress.destination_balance {
-                                view.public_destination_balances.insert(key, balance);
-                            }
-                        }
-                        view.public_tracking_failures.remove(&(operation, id));
-                        // A warning of the latest step only: it is off again once the
-                        // allowance covers the sale or the order can no longer fill.
-                        if progress.permit_used_up {
-                            view.public_permit_used_up.insert((operation, id));
-                        } else {
-                            view.public_permit_used_up.remove(&(operation, id));
-                        }
-                    }
-                    Ok(Err(_)) => {
-                        let failures = view
-                            .public_tracking_failures
-                            .entry((operation, id))
-                            .or_default();
-                        *failures = failures.saturating_add(1);
-                    }
-                    Err(_) => {}
-                }
-                match result {
-                    Ok(Ok(progress)) if progress.refresh_public_balances => {
-                        view.refresh_public_source_balance(
-                            crate::root::private_swap::model::SwapIdentity {
-                                operation,
-                                swap_use: id,
-                            },
-                            cx,
-                        );
-                    }
-                    // A background pass is read again on the next one, so only a check the
-                    // user asked for reports its failure.
-                    Ok(Err(error)) if explicit => view.error = Some(format!("{error:#}")),
-                    _ => {}
-                }
-                cx.notify();
             });
         })
         .detach();
+        Ok(())
+    }
+
+    pub(in crate::root::private_swap::form) fn finish_public_tracking(
+        &mut self,
+        key: PublicSwapKey,
+        origin_chain: u64,
+        explicit: bool,
+        session: &Arc<WalletSession>,
+        result: Result<wallet_ops::PublicSwapProgress, String>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.public_tracking.in_flight.remove(&key);
+        if !self.session_is_current(cx) {
+            self.public_tracking.waiting.remove(&key);
+            self.public_tracking.checks.remove(&key);
+            return;
+        }
+        self.public_schedule.polled(
+            &std::collections::BTreeSet::from([key]),
+            std::time::Instant::now(),
+        );
+        cx.notify();
+        if !self
+            .destination_owner(key.0, cx)
+            .is_some_and(|(current, _)| Arc::ptr_eq(&current, session))
+        {
+            if matches!(self.public_check(key), Some(PublicSwapCheck::Checking)) {
+                self.public_tracking.waiting.remove(&key);
+                self.public_tracking.checks.insert(
+                    key,
+                    PublicSwapCheck::Failed("The destination session changed. Check again.".into()),
+                );
+            }
+            return;
+        }
+        self.refresh_public_swap_records(cx);
+        self.apply_public_tracking(key, explicit, result, cx);
+        if self.public_tracking.waiting.remove(&key) {
+            self.track_public_swap_request(key, origin_chain, true, window, cx);
+        }
+    }
+
+    fn apply_public_tracking(
+        &mut self,
+        key: PublicSwapKey,
+        explicit: bool,
+        result: Result<wallet_ops::PublicSwapProgress, String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (_, operation, id) = key;
+        // Losing the action clears feedback, but a verified balance still applies.
+        let manual = explicit
+            && matches!(
+                self.public_tracking.checks.get(&key),
+                Some(PublicSwapCheck::Checking)
+            );
+        let progress = match result {
+            Ok(progress) => progress,
+            Err(reason) => {
+                if manual {
+                    self.public_tracking
+                        .checks
+                        .insert(key, PublicSwapCheck::Failed(reason));
+                } else if !explicit {
+                    let failures = self
+                        .public_tracking_failures
+                        .entry((operation, id))
+                        .or_default();
+                    *failures = failures.saturating_add(1);
+                }
+                return;
+            }
+        };
+        self.public_tracking_failures.remove(&(operation, id));
+        if manual {
+            self.public_tracking
+                .checks
+                .insert(key, PublicSwapCheck::Checked(now_unix()));
+        }
+        if let Some(balance) = progress.destination_balance {
+            self.public_destination_balances.insert(key, balance);
+            self.reconcile_public_checks();
+        }
+        if progress.permit_used_up {
+            self.public_permit_used_up.insert((operation, id));
+        } else {
+            self.public_permit_used_up.remove(&(operation, id));
+        }
+        if progress.refresh_public_balances {
+            self.refresh_public_source_balance(
+                SwapIdentity {
+                    operation,
+                    swap_use: id,
+                },
+                cx,
+            );
+        }
     }
 
     pub(in crate::root::private_swap) fn perform_public_swap_action(
         &mut self,
-        identity: crate::root::private_swap::model::SwapIdentity,
+        identity: SwapIdentity,
         action: PublicSwapAction,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -294,10 +498,8 @@ impl PrivateSwapsView {
             return;
         };
         let chain = *chain;
-        let Some((_, swap)) = record.public_swap_use(identity.swap_use) else {
-            return;
-        };
         let Some(SwapUseRole::PublicSourceDestination {
+            swap,
             origin_chain,
             source,
             destination_token,
@@ -308,20 +510,21 @@ impl PrivateSwapsView {
         };
         let (origin_chain, source, destination_token) =
             (*origin_chain, *source, *destination_token);
-        let saved = swap.clone();
-        let Some((session, owner)) = self.destination_owner(chain, cx) else {
-            return;
-        };
-        match action {
-            PublicSwapAction::CheckStatus => self.track_public_swap_request(
-                chain,
-                identity.operation,
-                identity.swap_use,
+        if action == PublicSwapAction::CheckStatus {
+            self.track_public_swap_request(
+                (chain, identity.operation, identity.swap_use),
                 origin_chain,
                 true,
                 window,
                 cx,
-            ),
+            );
+            return;
+        }
+        let Some((session, owner)) = self.destination_owner(chain, cx) else {
+            return;
+        };
+        match action {
+            PublicSwapAction::CheckStatus => unreachable!("handled before requiring an owner"),
             PublicSwapAction::CancelPreparation => {
                 match owner.cancel_public_swap(identity.operation, identity.swap_use) {
                     Ok(_) => {
@@ -336,7 +539,7 @@ impl PrivateSwapsView {
                 let fresh_retry = action == PublicSwapAction::Retry;
                 if fresh_retry
                     && !crate::root::private_swap::public_progress::public_swap_can_retry(
-                        &saved,
+                        swap,
                         now_unix(),
                     )
                 {
@@ -741,5 +944,105 @@ impl PrivateSwapsView {
             }
         };
         summary.requiring_explicit_review()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wallet_ops::cow::CowApiError;
+
+    use super::{BridgeApi, BridgeApiError, CHECK_FAILED, bridge_unreachable, tracking_failure};
+
+    fn assert_redacted(text: &str) {
+        assert!(
+            !text.contains("rpc.invalid")
+                && !text.contains("PRIVATE_PAYLOAD")
+                && !text.contains("0xdeadbeef")
+        );
+    }
+
+    fn assert_orderbook_feedback(provider: &'static str) {
+        let check = |failure: CowApiError| {
+            let report = eyre::Report::from(failure).wrap_err(provider);
+            let reason = tracking_failure("tracking", &report);
+            assert_redacted(&reason);
+            reason
+        };
+        let limited = check(CowApiError::RateLimited);
+        let outage = check(CowApiError::Unavailable { status: 503 });
+        assert!(limited.contains("CoW") && outage.contains("CoW"));
+        assert_ne!(limited, outage);
+        let transport = check(CowApiError::Transport {
+            operation: "order trades",
+            endpoint: provider.into(),
+            cause: "0xdeadbeef".into(),
+        });
+        assert!(transport.contains("CoW"));
+        let rejected = check(CowApiError::Rejected {
+            status: 400,
+            error_type: "PRIVATE_PAYLOAD".into(),
+            description: "0xdeadbeef".into(),
+        });
+        assert_eq!(rejected, CHECK_FAILED);
+    }
+
+    #[test]
+    fn public_check_exposes_only_safe_reasons_and_redacted_diagnostics() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let refund = "Refund verification is unavailable. Check status again later.";
+        let provider = "https://rpc.invalid/token?payload=PRIVATE_PAYLOAD";
+        tracing::subscriber::with_default(subscriber, || {
+            let deposit = "Deposit verification on the network the swap pays on is unavailable. The swap will be checked again.";
+            assert_eq!(tracking_failure("tracking", &eyre::eyre!(deposit)), deposit);
+            let error = eyre::eyre!(refund).wrap_err(provider);
+            assert_eq!(tracking_failure("tracking", &error), refund);
+            let error = eyre::eyre!("{refund} {provider}").wrap_err("0xdeadbeef");
+            assert_eq!(tracking_failure("clients", &error), CHECK_FAILED);
+
+            let api = BridgeApi::Across;
+            let operation = "deposit";
+            for failure in [
+                BridgeApiError::RateLimited { api },
+                BridgeApiError::Unavailable {
+                    api,
+                    operation,
+                    endpoint: provider.into(),
+                    status: 503,
+                },
+                BridgeApiError::Timeout {
+                    api,
+                    operation,
+                    endpoint: provider.into(),
+                },
+                BridgeApiError::Transport {
+                    api,
+                    operation,
+                    endpoint: provider.into(),
+                    cause: "0xdeadbeef".into(),
+                },
+            ] {
+                let report = eyre::Report::from(failure);
+                let reason = tracking_failure("tracking", &report);
+                assert_eq!(reason, bridge_unreachable(&report).unwrap());
+                assert!(reason.contains("Across"));
+                assert_redacted(&reason);
+            }
+
+            assert_orderbook_feedback(provider);
+        });
+        let output = std::fs::read_to_string(log.path()).unwrap();
+        assert!(
+            output.contains("tracking")
+                && output.contains("refund")
+                && output.contains("clients")
+                && output.contains("bridge")
+                && output.contains("orderbook")
+        );
+        assert_redacted(&output);
     }
 }

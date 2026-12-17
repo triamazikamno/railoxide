@@ -109,6 +109,34 @@ pub(super) fn start_polygon_session(
     session
 }
 
+/// Start another sync batch without replacing Polygon's wallet session.
+pub(super) fn resume_polygon_sync(root: &mut WalletRoot) {
+    let Some(ChainUtxoState::Ready {
+        snapshot,
+        session,
+        observer_token,
+        sync_tip,
+        poi_refreshing,
+        ppoi_workflow_status,
+    }) = root.chain_states.remove(&137)
+    else {
+        panic!("ready fixture");
+    };
+    root.chain_states.insert(
+        137,
+        ChainUtxoState::Syncing {
+            snapshot,
+            progress: crate::root::chain_load::ChainSyncProgress::default(),
+            catching_up: true,
+            session,
+            observer_token,
+            sync_tip,
+            poi_refreshing,
+            ppoi_workflow_status,
+        },
+    );
+}
+
 /// The built-in `chain_id` as the default settings configure it.
 pub(super) fn built_in_chain(chain_id: u64) -> EffectiveChainConfig {
     wallet_ops::settings::build_effective_chain_configs(

@@ -851,13 +851,32 @@ fn early_request(
     (hint.unread() || asked).then_some((provider, hint))
 }
 
+type PublicSwapKey = (u64, ExecutorOperationId, SwapUseId);
+
+enum PublicSwapCheck {
+    Checking,
+    Checked(u64),
+    Failed(String),
+}
+
+#[derive(Default)]
+struct PublicTrackingState {
+    in_flight: BTreeSet<PublicSwapKey>,
+    /// Controlled tracking steps over the test's in-memory records.
+    #[cfg(test)]
+    stub: Option<Vec<(bool, Arc<WalletSession>)>>,
+    /// One manual request waiting for an in-flight poll, preserving the last result.
+    waiting: BTreeSet<PublicSwapKey>,
+    checks: BTreeMap<PublicSwapKey, PublicSwapCheck>,
+}
+
 pub(super) struct PrivateSwapsView {
     root: WeakEntity<WalletRoot>,
     origin_chain_id: u64,
     session: Option<Arc<WalletSession>>,
     owner: Option<Arc<ExecutorOwner>>,
     public_records: Vec<(u64, ExecutorRecord)>,
-    public_tracking: BTreeSet<(u64, ExecutorOperationId, SwapUseId)>,
+    public_tracking: PublicTrackingState,
     /// When each Public account swap's status is next checked in the background.
     public_schedule: SwapSchedule<(u64, ExecutorOperationId, SwapUseId)>,
     /// Confirmed destination token balances from explicit held-proceeds checks this session.

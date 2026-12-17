@@ -442,19 +442,72 @@ pub(super) fn near_intents_status(error: &eyre::Report) -> Option<&'static str> 
     }
 }
 
-/// A provider that couldn't be reached on the swap's route. Retry asks on a fresh one.
-pub(super) fn bridge_unreachable(error: &eyre::Report) -> Option<String> {
-    match error.downcast_ref::<BridgeApiError>()? {
-        BridgeApiError::RateLimited { api } => Some(format!(
-            "{api} is limiting requests right now. Retry in a minute."
-        )),
-        // A 5xx, such as 1Click's "Internal server error": the provider was reached.
-        BridgeApiError::Unavailable { api, .. } => Some(format!(
-            "{api} is having a temporary problem. Retry in a few minutes."
-        )),
-        BridgeApiError::Timeout { api, .. } | BridgeApiError::Transport { api, .. } => Some(
-            format!("Couldn't reach {api} through the swap's network route."),
-        ),
-        _ => None,
+/// Only the provider's name and the kind of outage enter user-facing text.
+enum ProviderFailure {
+    RateLimited,
+    Unavailable,
+    Unreachable,
+}
+
+impl ProviderFailure {
+    fn message(self, provider: impl std::fmt::Display) -> String {
+        match self {
+            Self::RateLimited => {
+                format!("{provider} is limiting requests right now. Retry in a minute.")
+            }
+            Self::Unavailable => {
+                format!("{provider} is having a temporary problem. Retry in a few minutes.")
+            }
+            Self::Unreachable => {
+                format!("Couldn't reach {provider} through the swap's network route.")
+            }
+        }
     }
+}
+
+/// Keep both matches exhaustive so new API errors get an explicit disclosure decision.
+pub(super) fn bridge_unreachable(error: &eyre::Report) -> Option<String> {
+    let (api, failure) = match error.downcast_ref::<BridgeApiError>()? {
+        BridgeApiError::RateLimited { api } => (api, ProviderFailure::RateLimited),
+        BridgeApiError::Unavailable { api, .. } => (api, ProviderFailure::Unavailable),
+        BridgeApiError::Timeout { api, .. } | BridgeApiError::Transport { api, .. } => {
+            (api, ProviderFailure::Unreachable)
+        }
+        BridgeApiError::InvalidBaseUrl { .. }
+        | BridgeApiError::InvalidQuoteKey
+        | BridgeApiError::Randomness
+        | BridgeApiError::ResponseTooLarge { .. }
+        | BridgeApiError::InvalidResponse { .. }
+        | BridgeApiError::NotFound { .. }
+        | BridgeApiError::AmountTooLow
+        | BridgeApiError::FillSimulationFailed
+        | BridgeApiError::Rejected { .. }
+        | BridgeApiError::QuoteUnverified(_) => return None,
+    };
+    Some(failure.message(api))
+}
+
+/// A status check can query the orderbook before handoff and the bridge afterwards.
+pub(super) fn tracking_provider_failure(error: &eyre::Report) -> Option<(&'static str, String)> {
+    use wallet_ops::cow::CowApiError;
+
+    if let Some(message) = bridge_unreachable(error) {
+        return Some(("bridge", message));
+    }
+    let failure = match error.downcast_ref::<CowApiError>()? {
+        CowApiError::RateLimited => ProviderFailure::RateLimited,
+        CowApiError::Unavailable { .. } => ProviderFailure::Unavailable,
+        CowApiError::Timeout { .. } | CowApiError::Transport { .. } => ProviderFailure::Unreachable,
+        CowApiError::InvalidBaseUrl
+        | CowApiError::AppDataTooLarge
+        | CowApiError::DuplicatedOrder
+        | CowApiError::SellAmountDoesNotCoverFee
+        | CowApiError::NoLiquidity
+        | CowApiError::UnsupportedToken
+        | CowApiError::NotFound
+        | CowApiError::Rejected { .. }
+        | CowApiError::ResponseTooLarge
+        | CowApiError::InvalidResponse => return None,
+    };
+    Some(("orderbook", failure.message("CoW's orderbook")))
 }

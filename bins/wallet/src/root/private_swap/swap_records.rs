@@ -212,7 +212,7 @@ impl PrivateSwapsView {
             session,
             owner,
             public_records: Vec::new(),
-            public_tracking: BTreeSet::new(),
+            public_tracking: PublicTrackingState::default(),
             public_schedule: SwapSchedule::new(),
             public_destination_balances: BTreeMap::new(),
             public_railgun: BTreeMap::new(),

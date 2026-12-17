@@ -1,10 +1,13 @@
 //! Public-paid swaps are presented on the destination network that owns their durable use.
 
 use alloy::primitives::{Address, U256};
-use gpui::{App, Context, ParentElement as _, SharedString, Styled as _, div};
+use gpui::{
+    App, Context, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _,
+};
 
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, alert::Alert, button::ButtonVariants as _,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, alert::Alert,
+    button::ButtonVariants as _, live_region::LiveRegion,
 };
 use ui::clipboard::clipboard_with_toast;
 use ui::controls::{app_button, app_muted_text, app_strong_text, app_text};
@@ -23,7 +26,10 @@ use super::progress::{
     address_row, amount_with_note, block_label, destination_value, fact_row, hash_row,
     progress_group,
 };
-use super::{PrivateSwapsView, local_date_time_label, local_time_label, short_receiver};
+use super::{
+    PrivateSwapsView, PublicSwapCheck, PublicSwapKey, local_date_time_label, local_time_label,
+    short_receiver,
+};
 use crate::root::public_action::PublicActionStepStatus;
 use crate::root::submission_progress::render_submission_progress_groups;
 use crate::root::ui_helpers::now_unix;
@@ -373,18 +379,63 @@ impl PrivateSwapsView {
             .unwrap_or_else(|| "Swap".into())
     }
 
+    pub(super) fn public_check(&self, key: PublicSwapKey) -> Option<&PublicSwapCheck> {
+        if self.public_tracking.waiting.contains(&key) {
+            Some(&PublicSwapCheck::Checking)
+        } else {
+            self.public_tracking.checks.get(&key)
+        }
+    }
+
+    pub(super) fn public_tracking_warning(&self, key: PublicSwapKey) -> bool {
+        !matches!(self.public_check(key), Some(PublicSwapCheck::Failed(_)))
+            && self
+                .public_tracking_failures
+                .get(&(key.1, key.2))
+                .is_some_and(|failures| *failures >= PUBLIC_TRACKING_FAILURES_SHOWN)
+    }
+
+    fn missing_public_detail(&self, identity: SwapIdentity, cx: &App) -> gpui::Div {
+        // A refresh drops records from unavailable destinations, but keeps their check keys.
+        let destination =
+            self.public_tracking
+                .checks
+                .iter()
+                .find_map(|(&(chain, operation, id), check)| {
+                    (operation == identity.operation
+                        && id == identity.swap_use
+                        && matches!(check, PublicSwapCheck::Failed(_)))
+                    .then_some(chain)
+                });
+        if let Some(chain) = destination
+            && self.destination_owner(chain, cx).is_none()
+        {
+            return div().child(
+                LiveRegion::new(
+                    "public-swap-check",
+                    self.missing_check_destination(chain, cx),
+                )
+                .text_color(cx.theme().danger)
+                .text_size(theme::APP_TEXT_SIZE)
+                .line_height(gpui::relative(theme::APP_TEXT_LINE_HEIGHT))
+                .whitespace_normal(),
+            );
+        }
+        div().child(app_muted_text(
+            "Load the destination network to view this swap.",
+        ))
+    }
+
     pub(super) fn render_public_detail(
         &self,
         identity: SwapIdentity,
         cx: &Context<'_, Self>,
     ) -> (gpui::Div, Option<gpui::Div>) {
         let Some((record, claimed, swap)) = self.public_swap_record(identity) else {
-            return (
-                div().child(app_muted_text(
-                    "Load the destination network to view this swap.",
-                )),
-                None,
-            );
+            return (self.missing_public_detail(identity, cx), None);
+        };
+        let Some(chain) = self.public_record_chain(record) else {
+            return (div(), None);
         };
         let Some(labels) = self.public_labels(record, claimed, cx) else {
             return (div(), None);
@@ -553,6 +604,9 @@ impl PrivateSwapsView {
                 )
             });
         }
+        let tracking_key = (chain, identity.operation, identity.swap_use);
+        let check = self.public_check(tracking_key);
+        let warning = self.public_tracking_warning(tracking_key);
         let note = public_swap_note(swap, stage, &actions, &labels, now_unix());
         // A warning on an order that stays open: the note under it gives what cancelling and
         // waiting cost.
@@ -561,6 +615,7 @@ impl PrivateSwapsView {
                 .public_permit_used_up
                 .contains(&(identity.operation, identity.swap_use));
         let body = div()
+            .max_w_full()
             .flex()
             .flex_col()
             .gap_3()
@@ -588,23 +643,54 @@ impl PrivateSwapsView {
                 .min_w_0()
             }))
             .children(note.map(|note| app_muted_text(note).whitespace_normal()))
-            // One failed check is retried on the next pass and says nothing. Several in a row
-            // explain why the steps above have stopped moving.
-            .children(
-                self.public_tracking_failures
-                    .get(&(identity.operation, identity.swap_use))
-                    .is_some_and(|failures| *failures >= PUBLIC_TRACKING_FAILURES_SHOWN)
-                    .then(|| {
-                        app_muted_text("Can't check this swap's status right now. Still trying.")
-                            .whitespace_normal()
-                    }),
-            )
+            .children(warning.then(|| {
+                app_muted_text("Can't check this swap's status right now. Still trying.")
+                    .whitespace_normal()
+            }))
             .children(self.error.as_ref().map(|error| {
                 Alert::error("public-swap-progress-error", error.clone())
                     .small()
                     .min_w_0()
             }));
+        let checking = matches!(check, Some(PublicSwapCheck::Checking));
+        let buttons = self.public_detail_buttons(identity, &labels, actions, checking, cx);
+        let feedback = match check {
+            Some(PublicSwapCheck::Checked(at)) if !warning => Some(
+                LiveRegion::new(
+                    "public-swap-check",
+                    format!("Checked at {}", local_time_label(*at)),
+                )
+                .text_color(gpui::rgb(theme::TEXT_MUTED)),
+            ),
+            Some(PublicSwapCheck::Failed(error)) => Some(
+                LiveRegion::new("public-swap-check", error.clone()).text_color(cx.theme().danger),
+            ),
+            _ => None,
+        };
         let footer = div()
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(buttons)
+            .children(feedback.map(|message| {
+                message
+                    .text_xs()
+                    .line_height(gpui::relative(theme::APP_TEXT_LINE_HEIGHT))
+                    .whitespace_normal()
+            }));
+        (body, Some(footer))
+    }
+
+    fn public_detail_buttons(
+        &self,
+        identity: SwapIdentity,
+        labels: &PublicSwapLabels,
+        actions: Vec<PublicSwapAction>,
+        checking: bool,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
+        div()
             .w_full()
             .flex()
             .flex_wrap()
@@ -612,6 +698,7 @@ impl PrivateSwapsView {
             .gap_2()
             .children(actions.into_iter().map(|action| {
                 let label = match action {
+                    PublicSwapAction::CheckStatus if checking => "Checking status".to_owned(),
                     PublicSwapAction::CheckStatus => "Check status".to_owned(),
                     PublicSwapAction::Withdraw => format!("Withdraw to {}…", labels.source),
                     PublicSwapAction::RecoverDestination => "Recover…".into(),
@@ -633,7 +720,10 @@ impl PrivateSwapsView {
                 }));
                 // The private detail's variants for the same commands.
                 match action {
-                    PublicSwapAction::CheckStatus => button.outline(),
+                    PublicSwapAction::CheckStatus => button
+                        .outline()
+                        .when(checking, |button| button.icon(IconName::LoaderCircle))
+                        .loading(checking),
                     PublicSwapAction::CancelOrder => button.danger(),
                     _ => button,
                 }
@@ -646,8 +736,7 @@ impl PrivateSwapsView {
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_swap_dialog(window, cx)),
                     ),
-            );
-        (body, Some(footer))
+            )
     }
 
     pub(super) fn public_card_line(&self, cx: &App) -> Option<PublicCardLine> {
@@ -874,6 +963,7 @@ pub(super) fn public_swap_actions(
     if matches!(
         stage,
         PublicSwapStage::DeliveredVerified
+            | PublicSwapStage::DepositFailed
             | PublicSwapStage::Refunded
             | PublicSwapStage::Recovered
             | PublicSwapStage::SwappedNotBridged
@@ -897,7 +987,8 @@ pub(super) fn public_swap_actions(
             .iter()
             .any(|tx| tx.kind == PublicSwapTransactionKind::Invalidation && tx.inclusion.is_none());
     // An accepted order that can still fill offers only its cancellation.
-    let mut actions = if cancellable && stage == PublicSwapStage::OrderOpen {
+    let cancel_only = cancellable && stage == PublicSwapStage::OrderOpen;
+    let mut actions = if unsigned || cancel_only {
         Vec::new()
     } else {
         vec![PublicSwapAction::CheckStatus]

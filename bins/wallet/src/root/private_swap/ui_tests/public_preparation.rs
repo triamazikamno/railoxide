@@ -761,34 +761,7 @@ fn public_preparation_finishing_while_the_destination_syncs_shows_the_swap(
             runtime.block_on(tokio::task::yield_now());
 
             // Polygon starts its next sync batch with the session the swap was reviewed with.
-            cx.update(|_, cx| {
-                root.update(cx, |root, _| {
-                    let Some(ChainUtxoState::Ready {
-                        snapshot,
-                        session,
-                        observer_token,
-                        sync_tip,
-                        poi_refreshing,
-                        ppoi_workflow_status,
-                    }) = root.chain_states.remove(&137)
-                    else {
-                        panic!("ready fixture");
-                    };
-                    root.chain_states.insert(
-                        137,
-                        ChainUtxoState::Syncing {
-                            snapshot,
-                            progress: crate::root::chain_load::ChainSyncProgress::default(),
-                            catching_up: true,
-                            session,
-                            observer_token,
-                            sync_tip,
-                            poi_refreshing,
-                            ppoi_workflow_status,
-                        },
-                    );
-                });
-            });
+            root.update(cx, |root, _| resume_polygon_sync(root));
 
             // The preparation finishes mid-batch. Its result isn't dropped as stale.
             let _ = release.send(());

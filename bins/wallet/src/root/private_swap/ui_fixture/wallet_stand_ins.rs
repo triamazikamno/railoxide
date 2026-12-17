@@ -192,14 +192,17 @@ pub(in crate::root) fn stops_unshield() -> bool {
     holds_delivery() || matches!(mode(), Some(Mode::Refund(_)))
 }
 
-/// The token the Private tab's Swap offers in a `setup:`, `retry-review`, `native-buy` or `max:`
-/// mode, `wrapped_native`, so an unfunded wallet can open the mode's swap. `None` in every other
-/// mode.
+/// The token the Private tab's Swap offers so an unfunded wallet can open the mode's swap.
 pub(in crate::root) fn setup_swap_token(wrapped_native: Address) -> Option<Address> {
     matches!(
         mode(),
         Some(
-            Mode::Setup(_) | Mode::RetryReview | Mode::NativeBuy | Mode::Max(_) | Mode::NonEvm(..)
+            Mode::Setup(_)
+                | Mode::RetryReview
+                | Mode::NativeBuy
+                | Mode::Max(_)
+                | Mode::NonEvm(..)
+                | Mode::Detail(Detail::Depositing(_) | Detail::DirectBridging(_))
         )
     )
     .then_some(wrapped_native)

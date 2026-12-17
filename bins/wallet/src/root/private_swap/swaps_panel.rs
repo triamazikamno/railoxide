@@ -107,7 +107,7 @@ impl WalletRoot {
                 view.speed_up_refusals.clear();
                 view.records.clear();
                 view.public_records.clear();
-                view.public_tracking.clear();
+                view.public_tracking = PublicTrackingState::default();
                 view.public_destination_balances.clear();
                 view.public_tracking_failures.clear();
                 view.public_permit_used_up.clear();

@@ -338,7 +338,17 @@ fn flow_stage(stage: &str) -> Option<Flow> {
 }
 
 fn detail_stage(stage: &str) -> Option<Detail> {
+    let (stage, check) = match stage.split_once(':') {
+        Some((stage, "checking")) => (stage, Check::Checking),
+        Some((stage, "checked")) => (stage, Check::Checked),
+        Some((stage, "failed")) => (stage, Check::Failed),
+        Some(_) => return None,
+        None => (stage, Check::Idle),
+    };
     Some(match stage {
+        "depositing" => Detail::Depositing(check),
+        "direct-bridging" => Detail::DirectBridging(check),
+        _ if check != Check::Idle => return None,
         "setup-not-sent" => Detail::SetupNotSent,
         "setup-pending" => Detail::SetupPending,
         "account-ready" => Detail::AccountReady,

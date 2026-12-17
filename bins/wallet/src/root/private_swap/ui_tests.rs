@@ -69,6 +69,8 @@ mod orders;
 mod pickers;
 #[path = "ui_tests/private_bridge_accounts.rs"]
 mod private_bridge_accounts;
+#[path = "ui_tests/public_checks.rs"]
+mod public_checks;
 #[path = "ui_tests/public_orders.rs"]
 mod public_orders;
 #[path = "ui_tests/public_preparation.rs"]

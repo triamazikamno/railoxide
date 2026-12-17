@@ -1,6 +1,22 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+impl Detail {
+    fn check_feedback(self) -> Option<PublicSwapCheck> {
+        let (Self::Depositing(check) | Self::DirectBridging(check)) = self else {
+            return None;
+        };
+        match check {
+            Check::Idle => None,
+            Check::Checking => Some(PublicSwapCheck::Checking),
+            Check::Checked => Some(PublicSwapCheck::Checked(now_unix())),
+            Check::Failed => Some(PublicSwapCheck::Failed(
+                "Couldn't check this swap. Try again.".into(),
+            )),
+        }
+    }
+}
+
 impl PrivateSwapsView {
     /// In a `detail:` mode, show the detail of one synthesized swap that `source` pays with
     /// `sell`, in place of the form that was just opened.
@@ -36,6 +52,11 @@ impl PrivateSwapsView {
             self.public_permit_used_up
                 .insert((identity.operation, identity.swap_use));
         }
+        if let Some(feedback) = stage.check_feedback() {
+            self.public_tracking
+                .checks
+                .insert((chain, identity.operation, identity.swap_use), feedback);
+        }
         self.public_records = vec![(chain, record)];
         self.navigate(SwapDialogView::PublicDetail(identity), window, cx);
     }
@@ -66,8 +87,8 @@ impl PrivateSwapsView {
         self.public_records = vec![(destination, record)];
     }
 
-    /// A swap at `stage` to the first other network with private swaps: an order that buys
-    /// the origin's wrapped native token and delivers the destination's, so both are named.
+    /// A swap to the first other network with private swaps. It buys the origin's wrapped
+    /// native token or deposits it directly, and delivers the destination's.
     fn ui_fixture_record(
         &self,
         stage: Detail,
@@ -97,18 +118,24 @@ impl PrivateSwapsView {
             operation: ExecutorOperationId::random().ok()?,
             swap_use: SwapUseId::random().ok()?,
         };
+        let order = !matches!(stage, Detail::Depositing(_) | Detail::DirectBridging(_));
+        let bought = amount(origin, bridged, 300);
         let record = staged_record(
             stage,
             identity,
             &Staged {
                 origin,
                 source,
-                sell,
+                sell: if order { sell } else { bridged },
                 bridged,
                 delivered,
-                order: true,
-                sold: amount(origin, sell, 1_000_000),
-                bought: amount(origin, bridged, 300),
+                order,
+                sold: if order {
+                    amount(origin, sell, 1_000_000)
+                } else {
+                    bought
+                },
+                bought,
                 received: amount(destination, delivered, 299),
             },
         )?;
@@ -560,10 +587,27 @@ impl PrivateSwapsView {
         self.open_ui_fixture_new_swap(WETH, USDC, window, cx);
     }
 
+    pub(in crate::root::private_swap) fn open_ui_fixture_swap(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if matches!(
+            mode(),
+            Some(Mode::Detail(
+                Detail::Depositing(_) | Detail::DirectBridging(_)
+            ))
+        ) {
+            self.open_ui_fixture_detail(SWAP_DELIVERY.receiver, WETH, window, cx);
+            return true;
+        }
+        self.open_ui_fixture_private_swap(window, cx)
+    }
+
     /// In a `retry-review`, `quote-error`, `split:`, speed-up, `setup:`, `self-delivered`,
     /// `reported:` or `cancelled:` mode, show the synthesized private swap in place of the
     /// Public account form that was asked for. `true` when such a mode is on.
-    pub(in crate::root::private_swap) fn open_ui_fixture_swap(
+    fn open_ui_fixture_private_swap(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,

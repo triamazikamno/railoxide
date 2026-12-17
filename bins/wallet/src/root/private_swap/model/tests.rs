@@ -2248,6 +2248,23 @@ fn public_swap_detail_shows_each_state_as_the_mockup_draws_it() {
     let stage = public_swap_stage(&reused, claimed, None, 101, None, None).unwrap();
     assert_eq!(stage, PublicSwapStage::Preparing(SwapStage::Ready));
     assert_eq!(stage.label(), "Account ready");
+    for (stage, expected) in [
+        (stage, vec![Action::Continue, Action::CancelPreparation]),
+        (
+            PublicSwapStage::Preparing(SwapStage::SetupFailed),
+            vec![Action::RetrySetup, Action::CancelPreparation],
+        ),
+        (PublicSwapStage::Approving, vec![Action::CancelPreparation]),
+        (
+            PublicSwapStage::ApprovalFailed,
+            vec![Action::Continue, Action::CancelPreparation],
+        ),
+    ] {
+        assert_eq!(
+            public_swap_actions(claimed.public_swap().unwrap(), claimed, stage, 101),
+            expected
+        );
+    }
     assert_eq!(
         public_swap_steps(claimed, stage, &direct)[0].label,
         "Account on Arbitrum One ready"
@@ -2414,6 +2431,12 @@ fn public_swap_steps_distinguish_delivery_refund_proxy_and_direct_deposit() {
             public_swap_stage(&record, &record.swap_uses()[0], None, 101, None, None),
             Some(expected)
         );
+        let claimed = &record.swap_uses()[0];
+        assert_eq!(
+            public_swap_actions(claimed.public_swap().unwrap(), claimed, expected, 101)
+                .contains(&PublicSwapAction::CheckStatus),
+            expected == PublicSwapStage::Depositing
+        );
     }
     // A deposit ruled out by its used nonce returns the swap to preparation, where it can
     // continue or be cancelled.
@@ -2434,6 +2457,7 @@ fn public_swap_steps_distinguish_delivery_refund_proxy_and_direct_deposit() {
     let actions = public_swap_actions(claimed.public_swap().unwrap(), claimed, stage, 101);
     assert!(actions.contains(&PublicSwapAction::Continue));
     assert!(actions.contains(&PublicSwapAction::CancelPreparation));
+    assert!(!actions.contains(&PublicSwapAction::CheckStatus));
     // Cancellation ends the order immediately, but its validity and hook deadlines still
     // gate a new review. Each deadline is inclusive.
     for (valid_to, batch_deadline) in [(100_u32, 200_u32), (200, 100)] {
