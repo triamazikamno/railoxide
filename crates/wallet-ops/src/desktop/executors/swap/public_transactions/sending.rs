@@ -43,31 +43,6 @@ impl ExecutorOwner {
         })
     }
 
-    /// Admit the Public source and resolve its signer without signing or broadcasting.
-    /// Call before destination setup so both signing permissions are obtained before the
-    /// swap's first side effect. Retain the authorized source for its approvals, deposit or order.
-    pub async fn authorize_public_swap_source(
-        &self,
-        origin: &EffectiveChainConfig,
-        source: PublicSwapSource<'_>,
-        client: &OperationHttpClient,
-    ) -> Result<AuthorizedPublicSwapSource> {
-        self.ensure_active()?;
-        let signer = Box::pin(admitted_public_signer_authorized(
-            &self.vault,
-            &self.view,
-            source.authorization,
-            source.public_account_uuid,
-            source.trezor_app_passphrase,
-            source.trezor_pin_matrix_provider,
-            None,
-            origin.chain_id,
-            client,
-        ))
-        .await?;
-        Ok(AuthorizedPublicSwapSource { signer })
-    }
-
     /// The Public account's allowance of `token` to `spender` on the origin chain.
     pub(in crate::desktop::executors::swap) async fn public_swap_allowance(
         &self,

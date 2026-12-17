@@ -55,7 +55,8 @@ pub(super) mod wallet_management;
 mod executor_approval;
 
 use helpers::*;
-pub(super) use helpers::{fee_row, unshield_utxo_output};
+pub(super) use helpers::{fee_row, unshield_utxo_output, wallet_view_root};
+pub(super) use pool::start_ready_session;
 
 #[gpui_kit::test]
 fn global_shortcuts_use_secondary_modifier(cx: &mut gpui::TestAppContext) {

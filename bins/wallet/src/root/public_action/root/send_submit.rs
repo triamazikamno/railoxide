@@ -72,7 +72,17 @@ impl WalletRoot {
         };
         let public_account_label = public_account_display_label(public_account)
             .unwrap_or_else(|| short_address(&public_account.address));
+        let public_account_address = public_account.address;
         let public_account_source = public_account.source;
+        let selected_gas_fee =
+            match self.public_action_gas_fee_selection(self.public_form.action_mode, cx) {
+                Ok(selection) => selection,
+                Err(error) => {
+                    self.public_form.send_error = Some(Arc::from(error));
+                    cx.notify();
+                    return None;
+                }
+            };
         let wrap_mode = matches!(
             self.public_form.action_mode,
             PublicActionMode::Wrap | PublicActionMode::Unwrap
@@ -86,25 +96,7 @@ impl WalletRoot {
                     cx.notify();
                     return None;
                 }
-                let parsed = parse_advanced_public_send_intent(
-                    self.public_form.public_send_kind,
-                    self.public_form
-                        .advanced_send_to_input
-                        .read(cx)
-                        .value()
-                        .as_ref(),
-                    self.public_form
-                        .advanced_send_value_input
-                        .read(cx)
-                        .value()
-                        .as_ref(),
-                    self.public_form
-                        .advanced_send_data_input
-                        .read(cx)
-                        .value()
-                        .as_ref(),
-                    asset_decimals,
-                );
+                let parsed = self.advanced_public_send_intent(asset_decimals, cx);
                 let intent = match parsed {
                     Ok(intent) => intent,
                     Err(error) => {
@@ -236,11 +228,12 @@ impl WalletRoot {
                     cx.notify();
                     return None;
                 }
-                let gas_fee = match self.public_action_authorized_gas_fee_selection(
-                    mode,
+                let gas_fee = match authorized_public_action_gas_fee_selection(
+                    selected_gas_fee,
+                    self.public_action_quote(mode),
                     PublicShieldTransactionProfile::Railoxide,
                     PublicAssetId::Native,
-                    cx,
+                    chain_id,
                 ) {
                     Ok(selection) => selection,
                     Err(error) => {
@@ -298,6 +291,7 @@ impl WalletRoot {
             asset_decimals,
             public_account_uuid,
             public_account_label,
+            public_account_address,
             public_account_source,
             view_session,
             vault_store,
@@ -307,6 +301,7 @@ impl WalletRoot {
             advanced_estimate,
             reviewed_gas_limit: reviewed_limit,
             gas_fee,
+            selected_gas_fee,
             fee_display,
             operation,
         })

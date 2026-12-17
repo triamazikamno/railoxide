@@ -30,10 +30,12 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(execution) = intent.gateway_execution() {
-            execution.cancel_review();
+            execution.cancel_authorization();
             self.release_gateway_private_form(execution, cx);
         }
-        self.cancel_governance_authorization(intent, cx);
+        if let SpendAuthorizationIntent::Governance(draft) = intent {
+            self.close_governance_authorization(draft, cx);
+        }
         if let SpendAuthorizationIntent::StealthAccounts(view, command) = intent {
             let view = view.clone();
             let command = command.clone();
@@ -48,85 +50,71 @@ impl WalletRoot {
                 view.update(cx, |view, cx| view.cancel_authorization(&command, cx));
             });
         }
-        if let SpendAuthorizationIntent::PublicSwap(view, command)
-        | SpendAuthorizationIntent::PublicSwapSource { view, command, .. } = intent
-        {
-            if let SpendAuthorizationIntent::PublicSwapSource {
-                private_authorization,
-                ..
-            } = intent
-            {
-                private_authorization.borrow_mut().take();
-            }
-            let view = view.clone();
-            let command = command.clone();
-            cx.defer(move |cx| {
-                view.update(cx, |view, cx| {
-                    view.cancel_public_authorization(&command, cx);
-                });
-            });
+        if let SpendAuthorizationIntent::PublicSwap(view, command) = intent {
+            crate::root::private_swap::PrivateSwapsView::defer_public_authorization_cancel(
+                view, command, None, cx,
+            );
         }
     }
 
-    /// Explains on the form why a private review with a changed fee was not submitted.
-    pub(super) fn report_stale_private_fee_review(
+    // The form setters would also discard the current or refreshing estimate.
+    pub(super) fn set_private_review_error(
         &mut self,
         intent: &SpendAuthorizationIntent,
+        message: String,
         cx: &mut Context<'_, Self>,
-    ) -> Option<String> {
-        let message = intent.private_fee_change(self)?;
-        let intent = match intent {
-            SpendAuthorizationIntent::ExecutorGasPassword { intent, .. } => intent.as_ref(),
-            intent => intent,
-        };
-        // Set the error directly: the form setters would also discard the current or refreshing estimate.
+    ) {
+        if !intent.private_review_current(self) {
+            return;
+        }
         let error = match intent {
             SpendAuthorizationIntent::PrivateSend(key, ..) => {
                 self.send_forms.get_mut(key).map(|form| &mut form.error)
             }
-            SpendAuthorizationIntent::PrivateUnshield(key, ..) => {
+            SpendAuthorizationIntent::PrivateUnshield(key, ..)
+            | SpendAuthorizationIntent::PrepareExecutorUnshield(key, ..)
+            | SpendAuthorizationIntent::ExecutorUnshield(key, ..) => {
                 self.unshield_forms.get_mut(key).map(|form| &mut form.error)
             }
             _ => None,
         };
         if let Some(error) = error {
-            *error = Some(message.as_str().into());
+            *error = Some(message.into());
             cx.notify();
         }
-        Some(message)
     }
 
-    pub(in crate::root) fn finish_spend_authorization(
+    pub(super) fn invalidate_spend_authorization(
         &mut self,
-        intent: SpendAuthorizationIntent,
-        password: Zeroizing<String>,
-        lifetime: SpendAuthorizationLifetime,
-        window: &mut Window,
+        intent: &SpendAuthorizationIntent,
         cx: &mut Context<'_, Self>,
-    ) -> Result<(), Arc<str>> {
-        let authorization = self.desktop_spend_authorization(password.clone())?;
-        if !intent.approve_gateway_review(self) {
-            if matches!(
-                &intent,
-                SpendAuthorizationIntent::PublicSwap(..)
-                    | SpendAuthorizationIntent::PublicSwapSource { .. }
-            ) {
-                self.cancel_spend_authorization(&intent, cx);
-            }
-            self.report_stale_private_fee_review(&intent, cx);
-            window.close_dialog(cx);
-            return Ok(());
+    ) {
+        if let Some(message) = intent.private_fee_change(self) {
+            self.set_private_review_error(intent, message, cx);
         }
+        if let Some(execution) = intent.gateway_execution()
+            && execution.snapshot().private.is_some()
+        {
+            self.reject_gateway_private_authorization(execution, cx);
+            return;
+        }
+        self.cancel_spend_authorization(intent, cx);
+    }
+
+    pub(super) fn publish_spend_grant(
+        &mut self,
+        lifetime: SpendAuthorizationLifetime,
+        grant: Option<SpendAuthorizationCache>,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.spend_authorization_lifetime = lifetime;
-        self.spend_authorization_cache = SpendAuthorizationCache::new(
-            password,
-            lifetime,
-            self.current_spend_authorization_scope(),
-            AutoLockTimestamp::now(),
-        );
-        window.close_dialog(cx);
-        self.continue_authorized_spend(intent, authorization, window, cx);
-        Ok(())
+        self.spend_authorization_cache = grant.filter(|grant| {
+            grant.is_valid_at(
+                &self.current_spend_authorization_scope(),
+                AutoLockTimestamp::now(),
+            )
+        });
+        cx.notify();
     }
 
     pub(in crate::root) fn clear_spend_authorization(&mut self, cx: &mut Context<'_, Self>) {
@@ -185,6 +173,17 @@ impl WalletRoot {
         &self,
         password: Zeroizing<String>,
     ) -> Result<DesktopPrivateSpendAuthorization, Arc<str>> {
+        Ok(match self.spend_seed_session()? {
+            Some(session) => {
+                DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed { password, session }
+            }
+            None => DesktopPrivateSpendAuthorization::VaultPassword(password),
+        })
+    }
+
+    pub(super) fn spend_seed_session(
+        &self,
+    ) -> Result<Option<Arc<wallet_ops::vault::ProtectedSoftwareSeedSession>>, Arc<str>> {
         let wallet_uuid = self
             .selected_wallet_id
             .as_deref()
@@ -195,10 +194,10 @@ impl WalletRoot {
             .find(|metadata| metadata.wallet_uuid == wallet_uuid)
             .ok_or_else(|| Arc::from("Selected wallet metadata is unavailable"))?;
         let Some(context) = metadata.software_context.as_ref() else {
-            return Ok(DesktopPrivateSpendAuthorization::VaultPassword(password));
+            return Ok(None);
         };
         if context.kind != WalletSoftwareContextKind::Passphrase {
-            return Ok(DesktopPrivateSpendAuthorization::VaultPassword(password));
+            return Ok(None);
         }
         let session = self
             .protected_software_seed_session
@@ -213,9 +212,6 @@ impl WalletRoot {
                 "The selected passphrase wallet session is stale; open it again before spending",
             ));
         }
-        Ok(DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed {
-            password,
-            session: Arc::clone(session),
-        })
+        Ok(Some(Arc::clone(session)))
     }
 }

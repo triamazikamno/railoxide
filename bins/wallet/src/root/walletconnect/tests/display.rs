@@ -258,6 +258,7 @@ fn queue_deposits(
             true,
         )
         .unwrap();
+    root.public_accounts.push(account.clone());
     let mut chain = root.effective_chain_configs.get(1).unwrap().clone();
     let weth = chain.wrapped_native_token.take().unwrap();
     root.effective_chain_configs = std::iter::once(chain).collect();
@@ -473,34 +474,130 @@ fn inspect_calldata_with_enter(cx: &mut gpui::VisualTestContext, section: &'stat
     });
 }
 
+#[cfg(all(debug_assertions, feature = "hardware"))]
+fn inspect_hardware_executor_risks(cx: &mut gpui::VisualTestContext) {
+    let submit_label = cx.update(|window, cx| {
+        let mut section = window.within("authorization-community");
+        section.find("community-disclaimer");
+        let mut approval = section.within(("inferred-call", 0_usize));
+        approval.click("Spender", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+        );
+        // Bring the final call into view below the hardware instructions.
+        approval.scroll(
+            "Spender",
+            gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-300.))),
+            cx,
+        );
+        window
+            .find("wallet-hardware-spend-auth-submit")
+            .label()
+            .unwrap()
+            .to_owned()
+    });
+    inspect_calldata_with_enter(cx, "authorization-community");
+    cx.update(|window, _| {
+        // Starting authorization would disable the button or put it in retry mode.
+        let submit = window.find("wallet-hardware-spend-auth-submit");
+        assert_ne!(submit.disabled(), Some(true));
+        assert_eq!(submit.label(), Some(submit_label.as_str()));
+    });
+}
+
+#[cfg(any(debug_assertions, feature = "hardware"))]
+fn hardware_executor_wallet(root: &mut WalletRoot, index: usize) -> PathBuf {
+    crate::root::spend_authorization::tests::mixed::hardware_wallet(root);
+    root.public_accounts[index].source = PublicAccountSource::ExecutorDerived(
+        serde_json::from_value(json!({
+            "chain_id": 1,
+            "index": index,
+            "operation": wallet_ops::vault::ExecutorOperationId::random().unwrap(),
+        }))
+        .unwrap(),
+    );
+    root.options.db_path.clone()
+}
+
+#[cfg(feature = "hardware")]
+#[gpui::test]
+fn hardware_executor_request_can_retry_after_loading_its_chain(cx: &mut gpui::TestAppContext) {
+    with_request_window(cx, |root, cx, runtime| {
+        cx.simulate_resize(gpui::size(px(900.), px(1200.)));
+        let path = root.update_in(cx, |root, window, cx| {
+            let path = hardware_executor_wallet(root, 0);
+            test_spend_request(root);
+            let request = root
+                .walletconnect
+                .pending_requests
+                .get_mut("spend-test")
+                .unwrap();
+            request.item.method = WalletConnectSupportedMethod::PersonalSign;
+            request.parsed = WalletConnectParsedRequest::PersonalSign {
+                message: "0x68656c6c6f".into(),
+                account: request.item.account.unwrap(),
+            };
+            root.open_walletconnect_request_dialog("spend-test".into(), window, cx);
+            path
+        });
+        draw_review(cx);
+        cx.update(|window, cx| window.click("walletconnect-request-approve-spend-test", cx));
+        root.update(cx, |root, cx| {
+            let token = root.walletconnect.pending_requests["spend-test"].review_token;
+            root.reject_walletconnect_spend(
+                "spend-test",
+                token.wrapping_add(1),
+                "obsolete".into(),
+                cx,
+            );
+        });
+        draw_review(cx);
+        root.read_with(cx, |root, _| {
+            let request = &root.walletconnect.pending_requests["spend-test"];
+            let reason = request.admission_error.as_deref().unwrap();
+            assert!(reason.contains("chain 1"), "{reason}");
+        });
+        assert!(
+            cx.debug_bounds("walletconnect-request-dialog-error")
+                .is_some()
+        );
+        cx.update(|window, _| {
+            assert!(
+                window
+                    .try_find("wallet-hardware-spend-auth-submit")
+                    .is_none()
+            );
+        });
+        let (store, session) = crate::root::tests::start_ready_session(root, &path, runtime, cx);
+        cx.update(|window, cx| window.click("walletconnect-request-approve-spend-test", cx));
+        draw_review(cx);
+        cx.update(|window, cx| {
+            window.find("wallet-hardware-spend-auth-submit");
+            assert!(
+                root.read(cx).walletconnect.pending_requests["spend-test"]
+                    .admission_error
+                    .is_none()
+            );
+        });
+        root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+        runtime.block_on(async {
+            session.stop().await.unwrap();
+            store.shutdown().await;
+        });
+    });
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn hardware_executor_authorization_keeps_partial_batch_and_inferred_risks(
     cx: &mut gpui::TestAppContext,
 ) {
-    with_request_window(cx, |root, cx, _| {
+    with_request_window(cx, |root, cx, runtime| {
         cx.simulate_resize(gpui::size(px(900.), px(1700.)));
+        let path = root.update(cx, |root, _| hardware_executor_wallet(root, 1));
+        let (store, session) = crate::root::tests::start_ready_session(root, &path, runtime, cx);
         root.update_in(cx, |root, window, cx| {
-            root.wallet_options = vec![crate::root::WalletOption {
-                wallet_id: root.selected_wallet_id.clone().unwrap(),
-                source: WalletSource::LedgerDerived,
-            }];
-            root.wallet_metadata[0].hardware_descriptor =
-                Some(HardwareDerivationDescriptor::ledger_eip1024_v1(
-                    parse_bip32_path("m/44'/60'/0'/0/0").unwrap(),
-                    0,
-                    "ledger:evm:0x1111111111111111111111111111111111111111".into(),
-                    HardwareWalletSyncIntent::CreateNew,
-                ));
-            let account = &mut root.public_accounts[1];
-            account.source = PublicAccountSource::ExecutorDerived(
-                serde_json::from_value(json!({
-                    "chain_id": 1,
-                    "index": 1,
-                    "operation": wallet_ops::vault::ExecutorOperationId::random().unwrap(),
-                }))
-                .unwrap(),
-            );
             stage_partial_request(root, "review:7");
             root.open_walletconnect_request_dialog("review:7".into(), window, cx);
         });
@@ -509,29 +606,27 @@ fn hardware_executor_authorization_keeps_partial_batch_and_inferred_risks(
             root.approve_walletconnect_request("review:7", window, cx);
         });
         draw_review(cx);
-        let submit_label = cx.update(|window, cx| {
-            let mut section = window.within("authorization-community");
-            section.find("community-disclaimer");
-            let mut approval = section.within(("inferred-call", 0_usize));
-            approval.click("Spender", cx);
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().unwrap(),
-                "0x000000000022D473030F116dDEE9F6B43aC78BA3"
-            );
-            window
-                .find("wallet-hardware-spend-auth-submit")
-                .label()
-                .unwrap()
-                .to_owned()
-        });
-        inspect_calldata_with_enter(cx, "authorization-community");
+        #[cfg(not(feature = "hardware"))]
+        assert!(
+            cx.debug_bounds("walletconnect-request-dialog-error")
+                .is_some()
+        );
+        #[cfg(not(feature = "hardware"))]
         cx.update(|window, _| {
-            // Starting authorization would disable the button or put it in retry mode.
-            let submit = window.find("wallet-hardware-spend-auth-submit");
-            assert_ne!(submit.disabled(), Some(true));
-            assert_eq!(submit.label(), Some(submit_label.as_str()));
+            assert!(
+                window
+                    .try_find("wallet-hardware-spend-auth-submit")
+                    .is_none()
+            );
+            assert!(window.try_find("wallet-spend-auth-submit").is_none());
         });
+        #[cfg(feature = "hardware")]
+        inspect_hardware_executor_risks(cx);
         root.update_in(cx, WalletRoot::clear_walletconnect_request_dialog_state);
+        runtime.block_on(async {
+            session.stop().await.unwrap();
+            store.shutdown().await;
+        });
     });
 }
 

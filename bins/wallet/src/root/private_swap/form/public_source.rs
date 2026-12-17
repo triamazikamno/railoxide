@@ -349,7 +349,14 @@ impl PublicSwapAuthorization {
         &self.source
     }
     pub(in crate::root) fn public_authorization_summary(&self) -> SpendAuthorizationSummary {
-        self.summary.clone()
+        let summary = self.summary.clone();
+        if self.source.source == PublicAccountSource::HardwareDerived {
+            summary.with_warning(
+                "The wallet will verify the Public account address on your device before you sign.",
+            )
+        } else {
+            summary
+        }
     }
     pub(in crate::root) const fn hardware_executor_action(
         &self,
@@ -360,12 +367,40 @@ impl PublicSwapAuthorization {
     pub(in crate::root) fn hardware_executor_chain(&self) -> u64 {
         self.destination_session.chain_id
     }
+
+    pub(in crate::root) fn reviewed_source(
+        &self,
+        root: &WalletRoot,
+    ) -> Result<&PublicAccountMetadata, String> {
+        if matches!(self.source.source, PublicAccountSource::ExecutorDerived(_)) {
+            return Err("An executor-derived account cannot fund a Public swap.".into());
+        }
+        let wallet = root
+            .selected_wallet_id
+            .as_deref()
+            .ok_or("Select a wallet before authorizing a swap.")?;
+        // Deactivation stops new swaps. Existing orders can still need cancellation
+        // or a withdrawal from this account's CoW proxy.
+        let eligible = match self.action {
+            PublicSwapCommand::Swap { .. } => self.source.is_active_for_wallet(wallet),
+            PublicSwapCommand::Cancel { .. } | PublicSwapCommand::Withdraw { .. } => {
+                self.source.is_scoped_to_wallet(wallet)
+            }
+        };
+        if !eligible {
+            return Err("The Public swap source is unavailable for this wallet.".into());
+        }
+        if !self.source.is_available_on_chain(self.origin.chain_id)
+            || !root.public_accounts.contains(&self.source)
+        {
+            return Err("The Public swap source changed. Review it again.".into());
+        }
+        Ok(&self.source)
+    }
+
     pub(in crate::root) fn sessions_are_current(&self, root: &WalletRoot) -> bool {
         root.view_session.is_some()
-            && root
-                .public_accounts
-                .iter()
-                .any(|account| account == &self.source)
+            && self.reviewed_source(root).is_ok()
             && matches!(root.chain_states.get(&self.destination_session.chain_id),
                 Some(ChainUtxoState::Ready { session, .. } | ChainUtxoState::Syncing { session, .. })
                 if Arc::ptr_eq(session, &self.destination_session))

@@ -1,20 +1,16 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::DeliveryMode;
 use super::auto_lock::AutoLockTimestamp;
 use gpui::{AppContext, Context, Entity, ParentElement, SharedString, Styled, Window, div, px};
 use gpui_component::{
-    WindowExt,
     scroll::ScrollableElement as _,
     select::{SearchableVec, SelectItem, SelectState},
 };
 use ui::dialog::WalletDialogExt as _;
 use wallet_ops::DesktopPrivateSpendAuthorization;
-#[cfg(feature = "hardware")]
-use wallet_ops::hardware::HardwareDeviceKind;
 use wallet_ops::vault::{
     PublicAccountSource, SoftwareSeedSessionBinding, WalletSoftwareContextKind,
 };
@@ -25,20 +21,27 @@ use super::{WalletRoot, dialog_max_height, secondary_dialog_content_width};
 mod authorization_state;
 mod authorized_spend;
 mod dialog;
+#[cfg(all(debug_assertions, feature = "hardware"))]
+pub(super) mod fixture;
 mod hardware;
 mod intent;
+mod private_terms;
+mod public_terms;
+mod rejected_spend;
 mod request_flow;
 mod review_dialogs;
 mod summary;
 mod summary_view;
+mod swaps;
 
+use authorized_spend::AuthorizedSpend;
 use dialog::SpendAuthorizationDialogContent;
-pub(super) use hardware::HardwareSpendAuthorizationCompletion;
 #[cfg(feature = "hardware")]
 pub(super) use hardware::{HardwareSpendAuthorizationError, hardware_synthetic_entropy};
 #[cfg(test)]
 pub(super) use intent::private_fee_review_change;
 pub(super) use intent::{PrivateFeeReview, SpendAuthorizationIntent, automatic_private_fee_bounds};
+use request_flow::{ReviewStart, ReviewTerms, VaultRole};
 pub(super) use summary::{
     SpendAuthorizationCard, SpendAuthorizationHint, SpendAuthorizationLabel,
     SpendAuthorizationSteps, SpendAuthorizationSummary, SpendAuthorizationSummaryRow,
@@ -238,4 +241,4 @@ pub(super) fn remembered_spend_authorization_valid_for_test(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::root) mod tests;

@@ -116,6 +116,7 @@ pub(super) fn test_walletconnect_request(
         operation: None,
         key: key.to_owned(),
         review_token: 1,
+        admission_error: None,
         binding: DappRequestBinding::from_walletconnect_session(&test_walletconnect_session(
             "session-topic",
         )),

@@ -234,7 +234,7 @@ const SWAP_STEPS: [&str; 2] = ["Set up stealth account", "Place order"];
 const PRIVATE_BRIDGE_SWAP_STEPS: [&str; 2] = ["Set up stealth accounts", "Place order"];
 const SAME_TOKEN_BRIDGE: &str =
     "Same-token bridging isn't supported. Choose another token to receive, or sell something else.";
-const DESTINATION_AUTHORIZATION_MISSING: &str =
+pub(super) const DESTINATION_AUTHORIZATION_MISSING: &str =
     "The approval didn't cover the destination network. Review the swap again. Nothing was sent.";
 /// Under a speed-up's Minimum controls, and why its Review… is off, while the new order
 /// wouldn't ask for less than the open one.

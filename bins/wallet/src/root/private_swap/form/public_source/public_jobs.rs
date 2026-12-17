@@ -1,7 +1,35 @@
 use super::*;
 
 impl PrivateSwapsView {
-    pub(in crate::root) fn cancel_public_authorization(
+    // Admission runs inside an update of this view. Report a refusal only if the
+    // same command still owns the review when the view can be borrowed again.
+    pub(in crate::root) fn defer_public_authorization_cancel(
+        view: &Entity<Self>,
+        command: &Arc<PublicSwapAuthorization>,
+        reason: Option<String>,
+        cx: &mut App,
+    ) {
+        let view = view.clone();
+        let command = command.clone();
+        cx.defer(move |cx| {
+            view.update(cx, |view, cx| {
+                if let Some(reason) = reason
+                    && view.awaiting_public_authorization(&command)
+                {
+                    if let Some(form) = view.form.as_mut()
+                        && matches!(command.action, PublicSwapCommand::Swap { .. })
+                    {
+                        form.error = Some(reason);
+                    } else {
+                        view.error = Some(reason);
+                    }
+                }
+                view.cancel_public_authorization(&command, cx);
+            });
+        });
+    }
+
+    fn cancel_public_authorization(
         &mut self,
         command: &Arc<PublicSwapAuthorization>,
         cx: &mut Context<'_, Self>,
@@ -16,49 +44,59 @@ impl PrivateSwapsView {
         }
     }
 
+    pub(in crate::root) fn awaiting_public_authorization(
+        &self,
+        command: &Arc<PublicSwapAuthorization>,
+    ) -> bool {
+        self.public_authorization
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, command))
+            && self.public_review_matches(command)
+    }
+
+    fn public_review_matches(&self, command: &PublicSwapAuthorization) -> bool {
+        let PublicSwapCommand::Swap { review, .. } = &command.action else {
+            return true;
+        };
+        self.dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.view == SwapDialogView::Form)
+            && self.form.as_ref().is_some_and(|form| {
+                form.quote_revision == command.revision
+                    && form.network == Some(command.destination_session.chain_id)
+                    && form.public.as_ref().is_some_and(|public| {
+                        public.account == command.source
+                            && public
+                                .review
+                                .as_ref()
+                                .is_some_and(|current| Arc::ptr_eq(current, review))
+                    })
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::root) fn continue_authorized_public_swap(
         &mut self,
         command: &Arc<PublicSwapAuthorization>,
         private_authorization: DesktopPrivateSpendAuthorization,
-        public_authorization: Option<DesktopPrivateSpendAuthorization>,
+        public_authorization: DesktopPrivateSpendAuthorization,
         trezor_app_passphrase: Option<zeroize::Zeroizing<String>>,
         trezor_pin_matrix_provider: Option<wallet_ops::HardwareTrezorPinMatrixProvider>,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self
-            .public_authorization
-            .take()
-            .is_some_and(|current| Arc::ptr_eq(&current, command))
-            || !self.session_is_current(cx)
-            || !self
-                .root
-                .upgrade()
-                .is_some_and(|root| command.sessions_are_current(root.read(cx)))
-        {
-            return;
-        }
-        let Some(public_authorization) = public_authorization else {
-            self.error = Some("Authorize the Public account before preparing this swap.".into());
-            cx.notify();
+        let current = self.awaiting_public_authorization(command);
+        self.cancel_public_authorization(command, cx);
+        let Some(root) = self.root.upgrade() else {
             return;
         };
-        if matches!(command.action, PublicSwapCommand::Swap { .. })
-            && (!self
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.view == SwapDialogView::Form)
-                || !self.form.as_ref().is_some_and(|form| {
-                    form.quote_revision == command.revision
-                        && form
-                            .public
-                            .as_ref()
-                            .is_some_and(|public| public.account == command.source)
-                }))
-        {
+        let root = root.read(cx);
+        if !current || !self.session_is_current(cx) || !command.sessions_are_current(root) {
             return;
         }
+        let Some(view) = root.view_session.clone() else {
+            return;
+        };
         if matches!(command.action, PublicSwapCommand::Swap { .. })
             && let Some(public) = self.form.as_mut().and_then(|form| form.public.as_mut())
         {
@@ -75,7 +113,8 @@ impl PrivateSwapsView {
                 // the destination acquires any claim or issues a signature.
                 let signer = command
                     .owner
-                    .authorize_public_swap_source(
+                    .authorize_public_swap_source_for_session(
+                        &view,
                         &command.origin,
                         PublicSwapSource {
                             public_account_uuid: &command.source.public_account_uuid,

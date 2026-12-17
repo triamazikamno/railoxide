@@ -115,7 +115,7 @@ impl WalletRoot {
     }
 
     #[cfg(feature = "hardware")]
-    pub(in crate::root::vault) const fn hardware_profile_action_is_current(
+    pub(in crate::root) const fn hardware_profile_action_is_current(
         &self,
         generation: u64,
     ) -> bool {

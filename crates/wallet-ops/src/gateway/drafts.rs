@@ -300,6 +300,18 @@ impl GatewayDraftExecution {
             .review_approved
     }
 
+    /// Keep the browser on the current desktop credential step without changing approval.
+    pub fn review_attention(&self, step: &str, message: &str) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.status == GatewayDraftStatus::Attention && !state.started {
+            step.clone_into(&mut state.step);
+            message.clone_into(&mut state.message);
+        }
+    }
+
     /// Only the native operation owner supplies this display projection.
     pub fn update_private(
         &self,
@@ -453,8 +465,10 @@ impl GatewayDraftExecution {
         }
     }
 
-    /// A hardware prompt after an approved review, private or public, may be cancelled.
-    /// The native dialog owner calls this only for an explicit dismissal, before generation.
+    /// Revoke an unstarted review, including approval granted before a later device step.
+    /// Called on extension Cancel, desktop dismissal or dialog removal. Public reviews also
+    /// use this for invalidation, with the specific reason shown on desktop. Private
+    /// invalidation uses [`Self::reject_private_review`] to distinguish it from cancellation.
     pub fn cancel_authorization(&self) {
         let mut state = self
             .0

@@ -24,7 +24,7 @@ impl PrivateSwapsView {
         };
         self.public_authorization = Some(command.clone());
         let view = cx.entity();
-        let summary = command.summary.clone();
+        let summary = command.public_authorization_summary();
         let _ = self.root.update(cx, |root, cx| {
             root.request_spend_authorization(
                 SpendAuthorizationIntent::PublicSwap(view, command),

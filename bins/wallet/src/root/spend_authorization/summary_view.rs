@@ -734,6 +734,18 @@ pub(super) fn spend_authorization_title(title: &str, network: Option<u64>) -> gp
 pub(in crate::root) fn render_spend_authorization_steps(
     steps: &SpendAuthorizationSteps,
 ) -> gpui::Div {
+    render_step_strip(steps.current, &steps.labels).child(spend_authorization_hint(
+        "wallet-spend-auth-steps-hint",
+        &steps.hint,
+        None,
+    ))
+}
+
+/// Credential progress uses its own strip and never advances the transaction stages.
+pub(super) fn render_step_strip(
+    current_step: usize,
+    labels: &[SpendAuthorizationLabel],
+) -> gpui::Div {
     let mut strip = div()
         .w_full()
         .min_w_0()
@@ -748,13 +760,13 @@ pub(in crate::root) fn render_spend_authorization_steps(
         .border_1()
         .border_color(rgb(theme::BORDER_SUBTLE))
         .bg(rgb(theme::SURFACE_HOVER_SUBTLE));
-    for (index, label) in steps.labels.iter().enumerate() {
+    for (index, label) in labels.iter().enumerate() {
         let number = index + 1;
-        let (done, current) = (number < steps.current, number == steps.current);
+        let (done, current) = (number < current_step, number == current_step);
         if index > 0 {
             // The connector out of a completed step.
             strip = strip.child(div().flex_1().min_w(px(16.0)).h(px(1.0)).bg(rgb(
-                if index < steps.current {
+                if index < current_step {
                     theme::SUCCESS
                 } else {
                     theme::BORDER_STRONG
@@ -785,11 +797,7 @@ pub(in crate::root) fn render_spend_authorization_steps(
                 ),
         );
     }
-    strip.child(spend_authorization_hint(
-        "wallet-spend-auth-steps-hint",
-        &steps.hint,
-        None,
-    ))
+    strip
 }
 
 /// A step's numbered badge: a check in the success colour when `done`, filled when `current`,
@@ -1164,11 +1172,12 @@ pub(super) fn new_spend_authorization_lifetime_select<T: 'static>(
     })
 }
 
-/// "Remember authorization" and its select on one row. The select drops under the label when
+/// The credential label and its select on one row. The select drops under the label when
 /// the row is too narrow for both.
 pub(super) fn render_spend_authorization_lifetime_row(
     select: &Entity<SpendAuthorizationLifetimeSelect>,
     disabled: bool,
+    label: impl Into<SharedString>,
 ) -> gpui::Div {
     let control = div()
         .flex_none()
@@ -1192,6 +1201,6 @@ pub(super) fn render_spend_authorization_lifetime_row(
         .justify_between()
         .gap_x_3()
         .gap_y_1()
-        .child(app_muted_text("Remember authorization").whitespace_nowrap())
+        .child(app_muted_text(label).whitespace_normal())
         .child(control)
 }

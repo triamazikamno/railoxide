@@ -1,6 +1,8 @@
 use super::*;
 
 use wallet_ops::TransactionGenerationStage;
+use wallet_ops::vault::PublicAccountMetadata;
+use zeroize::Zeroizing;
 
 impl WalletRoot {
     pub(in crate::root) fn begin_blocked_shield_refund(
@@ -78,21 +80,28 @@ impl WalletRoot {
         let Some(origin_address) = rescue.origin_address.clone() else {
             return;
         };
-        let intent = self.blocked_shield_refund_authorization_intent(utxo_id);
-        let device_only = self.selected_wallet_source().is_hardware_derived()
-            && matches!(intent, SpendAuthorizationIntent::BlockedShieldRefund(_));
-        let summary =
-            blocked_shield_refund_authorization_summary(row, rescue, &origin_address, device_only);
-        self.request_spend_authorization(intent, summary, window, cx);
+        let hardware_origin = self
+            .blocked_shield_refund_origin(utxo_id)
+            .is_some_and(|origin| origin.source == PublicAccountSource::HardwareDerived);
+        let summary = blocked_shield_refund_authorization_summary(
+            row,
+            rescue,
+            &origin_address,
+            hardware_origin,
+        );
+        self.request_spend_authorization(
+            SpendAuthorizationIntent::BlockedShieldRefund(utxo_id),
+            summary,
+            window,
+            cx,
+        );
     }
 
-    /// The gas approval for a refund whose matched origin is a stealth account in Public.
-    /// A hardware wallet derives that account's signer on the device, so no vault password
-    /// can stand in for it.
-    pub(in crate::root) fn blocked_shield_refund_executor_gas_payment(
+    /// The resolved origin must still be the same active account on this chain.
+    pub(in crate::root) fn blocked_shield_refund_origin(
         &self,
         utxo_id: BlockedShieldRescueUtxoId,
-    ) -> Option<wallet_ops::HardwareExecutorAction> {
+    ) -> Option<&PublicAccountMetadata> {
         let rescue = self
             .blocked_shield_rescue_rows
             .get(&utxo_id)
@@ -100,74 +109,24 @@ impl WalletRoot {
             .filter(|rescue| rescue.eligible)?;
         let account =
             self.selected_self_broadcast_gas_payer_account(rescue.public_account_uuid.as_deref())?;
-        let wallet_ops::vault::PublicAccountSource::ExecutorDerived(source) = account.source else {
+        (account.is_scoped_to_wallet(self.view_session.as_ref()?.wallet_id())
+            && account.address == parse_address(rescue.origin_address.as_deref()?)?)
+        .then_some(account)
+    }
+
+    /// The gas approval for a refund whose matched origin is a stealth account in Public.
+    pub(in crate::root) fn blocked_shield_refund_executor_gas_payment(
+        &self,
+        utxo_id: BlockedShieldRescueUtxoId,
+    ) -> Option<wallet_ops::HardwareExecutorAction> {
+        let account = self.blocked_shield_refund_origin(utxo_id)?;
+        let PublicAccountSource::ExecutorDerived(source) = account.source else {
             return None;
         };
         Some(wallet_ops::HardwareExecutorAction::GasPayment {
             account: account.public_account_uuid.clone(),
             operation: source.operation(),
         })
-    }
-
-    pub(in crate::root) fn blocked_shield_refund_authorization_intent(
-        &self,
-        utxo_id: BlockedShieldRescueUtxoId,
-    ) -> SpendAuthorizationIntent {
-        if self.selected_wallet_source().is_hardware_derived()
-            && self
-                .blocked_shield_refund_executor_gas_payment(utxo_id)
-                .is_none()
-        {
-            SpendAuthorizationIntent::BlockedShieldRefundGasPassword(utxo_id)
-        } else {
-            SpendAuthorizationIntent::BlockedShieldRefund(utxo_id)
-        }
-    }
-
-    pub(in crate::root) fn request_blocked_shield_refund_hardware_authorization(
-        &mut self,
-        utxo_id: BlockedShieldRescueUtxoId,
-        vault_password: zeroize::Zeroizing<String>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(row) = self.active_blocked_shield_rescue_display_row(utxo_id) else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield hardware refund requested without display row"
-            );
-            return;
-        };
-        let Some(rescue) = self
-            .blocked_shield_rescue_rows
-            .get(&utxo_id)
-            .map(BlockedShieldRescueRowState::info)
-            .filter(|rescue| rescue.eligible)
-        else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield hardware refund requested for ineligible UTXO"
-            );
-            return;
-        };
-        let Some(origin_address) = rescue.origin_address.clone() else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield hardware refund requested without origin address"
-            );
-            return;
-        };
-        let summary =
-            blocked_shield_refund_authorization_summary(&row, rescue, &origin_address, false);
-        self.open_hardware_spend_authorization_dialog(
-            HardwareSpendAuthorizationCompletion::BlockedShieldRefund {
-                utxo_id,
-                vault_password,
-            },
-            summary,
-            window,
-            cx,
-        );
     }
 
     /// Look up the origin of a blocked Shield. The result is stored as the row's state, which
@@ -438,12 +397,39 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        Self::show_blocked_shield_refund_dialog(utxo_id, None, window, cx);
+    }
+
+    /// Authorization replaced the refund dialog before any submission started. Keep the
+    /// refusal local to the reopened dialog so a retry or dismissal clears it.
+    pub(in crate::root) fn reject_blocked_shield_refund(
+        &self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.blocked_shield_refund_return == Some(utxo_id) {
+            Self::show_blocked_shield_refund_dialog(utxo_id, Some(reason), window, cx);
+        }
+    }
+
+    fn show_blocked_shield_refund_dialog(
+        utxo_id: BlockedShieldRescueUtxoId,
+        refusal: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let refusal = refusal.map(BlockedShieldRefundProgress::Failed);
         let root = cx.entity();
         window.open_wallet_dialog(cx, move |dialog, window, cx| {
             // The dialog layer is drawn outside the root's lease, so the root can be read.
-            let steps = root
+            let mut steps = root
                 .read(cx)
                 .blocked_shield_refund_dialog_steps(utxo_id, cx);
+            if let Some(refusal) = &refusal {
+                steps = steps.with_progress(refusal);
+            }
             let content = div()
                 .w_full()
                 .flex()
@@ -546,140 +532,105 @@ impl WalletRoot {
         self.public_form.search_query = Arc::from("");
     }
 
+    pub(in crate::root) fn blocked_shield_refund_request(
+        &self,
+        utxo_id: BlockedShieldRescueUtxoId,
+        spend_authorization: DesktopPrivateSpendAuthorization,
+        vault_password: Option<Zeroizing<String>>,
+    ) -> Result<BlockedShieldRescueSelfBroadcastRequest, String> {
+        let origin = self
+            .blocked_shield_refund_origin(utxo_id)
+            .ok_or("The blocked Shield refund origin is no longer available.")?;
+        let password = refund_gas_password(
+            origin,
+            self.selected_wallet_source().is_hardware_derived(),
+            &spend_authorization,
+            vault_password,
+        )?;
+        let chain_id = self.last_evm_chain;
+        let effective_chain = self
+            .effective_chain_configs
+            .railgun(chain_id)
+            .map_err(|error| error.to_string())?
+            .clone();
+        let session = self
+            .selected_chain_session()
+            .ok_or("Open the refund network again.")?;
+        let view_session = self
+            .view_session
+            .clone()
+            .ok_or("Unlock the wallet again.")?;
+        let vault_store = self.vault_store.clone().ok_or("Open the vault again.")?;
+        let transaction_tracking =
+            self.public_transaction_tracking_context(chain_id, &origin.public_account_uuid)?;
+        Ok(BlockedShieldRescueSelfBroadcastRequest {
+            transaction_tracking: Some(transaction_tracking),
+            chain_id,
+            effective_chain,
+            view_session,
+            session,
+            vault_store,
+            protected_software_seed_session: spend_authorization.protected_seed_session(),
+            spend_authorization,
+            vault_password: password,
+            trezor_pin_matrix_provider: None,
+            utxo_id,
+            requested_public_account_uuid: Some(origin.public_account_uuid.clone()),
+            verify_proof: true,
+            gas_fee: SelfBroadcastGasFeeSelection::Auto,
+            progress_tx: None,
+            command_rx: None,
+            event_tx: None,
+        })
+    }
+
     pub(in crate::root) fn submit_blocked_shield_refund_authorized(
         &mut self,
         utxo_id: BlockedShieldRescueUtxoId,
         spend_authorization: DesktopPrivateSpendAuthorization,
-        vault_password: Option<zeroize::Zeroizing<String>>,
+        vault_password: Option<Zeroizing<String>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Ok(resolved_chain) = self
-            .effective_chain_configs
-            .railgun(self.last_evm_chain)
-            .cloned()
-        else {
-            return;
-        };
-        let protected_seed_session = spend_authorization.protected_seed_session();
-        let Some(session) = self.selected_chain_session() else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield refund requested without selected chain session"
-            );
-            return;
-        };
         if self.blocked_shield_refunds_in_flight.contains(&utxo_id) {
             tracing::warn!(target: LOG_TARGET, "duplicate blocked Shield refund request ignored");
             return;
         }
-        let Some(view_session) = self.view_session.clone() else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield refund requested without unlocked wallet"
-            );
-            return;
-        };
-        let Some(vault_store) = self.vault_store.clone() else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield refund requested without vault store"
-            );
-            return;
-        };
-        let Some(rescue) = self
-            .blocked_shield_rescue_rows
-            .get(&utxo_id)
-            .map(BlockedShieldRescueRowState::info)
-            .filter(|rescue| rescue.eligible)
-        else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield refund requested for ineligible UTXO"
-            );
-            return;
-        };
-        let Some(public_account_uuid) = rescue.public_account_uuid.clone() else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "blocked Shield refund requested without origin public account"
-            );
-            return;
-        };
-        let password = if let Some(password) = vault_password {
-            Some(password)
-        } else {
-            match &spend_authorization {
-                DesktopPrivateSpendAuthorization::VaultPassword(password)
-                | DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed { password, .. } => {
-                    Some(password.clone())
-                }
-                // Only the device approval scoped to the origin account signs its gas.
-                DesktopPrivateSpendAuthorization::HardwareExecutor(hardware)
-                    if hardware.is_gas_payment_for(&public_account_uuid) =>
-                {
-                    None
-                }
-                DesktopPrivateSpendAuthorization::PreauthorizedSigner(_)
-                | DesktopPrivateSpendAuthorization::HardwareExecutor(_)
-                | DesktopPrivateSpendAuthorization::HardwarePublic => {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        "blocked Shield refund self-broadcast requested without gas-payer password"
-                    );
-                    self.set_vault_error(
-                    "Blocked Shield refund self-broadcast requires the vault password for the public gas payer.",
-                    cx,
-                );
-                    return;
-                }
-            }
-        };
-        let transaction_tracking = match self
-            .public_transaction_tracking_context(self.last_evm_chain, &public_account_uuid)
-        {
-            Ok(context) => context,
+        let mut request = match self.blocked_shield_refund_request(
+            utxo_id,
+            spend_authorization,
+            vault_password,
+        ) {
+            Ok(request) => request,
             Err(error) => {
-                self.set_vault_error(error, cx);
+                self.reject_blocked_shield_refund(utxo_id, error, window, cx);
                 return;
             }
         };
-        self.capture_blocked_shield_refund_closing(utxo_id, &public_account_uuid, cx);
+        let public_account_uuid = request
+            .requested_public_account_uuid
+            .as_deref()
+            .expect("refund requests always specify the origin");
+        self.capture_blocked_shield_refund_closing(utxo_id, public_account_uuid, cx);
         self.blocked_shield_refunds_in_flight.insert(utxo_id);
         self.sync_utxo_table(cx);
         let http = self.http.clone();
         #[cfg(feature = "hardware")]
-        let trezor_pin_matrix_provider = view_session
+        if request
+            .view_session
             .hardware_profile_session()
-            .filter(|session| session.device_kind == HardwareDeviceKind::Trezor)
-            .map(|_| self.trezor_pin_matrix_provider_for_operation(window, cx));
-        #[cfg(not(feature = "hardware"))]
-        let trezor_pin_matrix_provider = None;
+            .is_some_and(|session| session.device_kind == HardwareDeviceKind::Trezor)
+        {
+            request.trezor_pin_matrix_provider =
+                Some(self.trezor_pin_matrix_provider_for_operation(window, cx));
+        }
         let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        request.event_tx = Some(event_tx);
         Self::watch_blocked_shield_refund_events(utxo_id, event_rx, window, cx);
         // The refund dialog shows the submission. Its return record keeps it over the
         // closed authorization until the user closes it.
         self.blocked_shield_refund_return = Some(utxo_id);
         Self::open_blocked_shield_refund_dialog(utxo_id, window, cx);
-        let request = BlockedShieldRescueSelfBroadcastRequest {
-            transaction_tracking: Some(transaction_tracking),
-            chain_id: self.last_evm_chain,
-            effective_chain: resolved_chain,
-            view_session,
-            session,
-            vault_store,
-            spend_authorization,
-            vault_password: password,
-            protected_software_seed_session: protected_seed_session,
-            trezor_pin_matrix_provider,
-            utxo_id,
-            requested_public_account_uuid: Some(public_account_uuid),
-            verify_proof: true,
-            gas_fee: SelfBroadcastGasFeeSelection::Auto,
-            progress_tx: None,
-            command_rx: None,
-            event_tx: Some(event_tx),
-        };
         let submit = self.spawn_public_transaction_submission(request.chain_id, async move {
             let client = http.operation_http_client().await?;
             wallet_ops::submit_blocked_shield_rescue_self_broadcast(request, &http, &client).await
@@ -822,5 +773,44 @@ impl WalletRoot {
         if self.blocked_shield_refund_return == Some(utxo_id) {
             self.resolve_blocked_shield_refund_authorization(utxo_id, cx);
         }
+    }
+}
+
+/// Private derivation authorizes the proof. A native hardware origin signs the outer
+/// transaction separately, while a stealth origin needs its own scoped device approval.
+fn refund_gas_password(
+    origin: &PublicAccountMetadata,
+    hardware_wallet: bool,
+    authorization: &DesktopPrivateSpendAuthorization,
+    payer_password: Option<Zeroizing<String>>,
+) -> Result<Option<Zeroizing<String>>, &'static str> {
+    use DesktopPrivateSpendAuthorization as Authorization;
+    match (hardware_wallet, origin.source, authorization) {
+        (
+            false,
+            PublicAccountSource::Derived
+            | PublicAccountSource::Imported
+            | PublicAccountSource::ExecutorDerived(_),
+            Authorization::VaultPassword(password)
+            | Authorization::ProtectedSoftwareSeed { password, .. },
+        ) => Ok(Some(password.clone())),
+        (true, PublicAccountSource::HardwareDerived, Authorization::PreauthorizedSigner(_)) => {
+            Ok(None)
+        }
+        (
+            true,
+            PublicAccountSource::ExecutorDerived(_),
+            Authorization::HardwareExecutor(hardware),
+        ) if hardware.is_gas_payment_for(&origin.public_account_uuid) => Ok(None),
+        (
+            true,
+            PublicAccountSource::Derived | PublicAccountSource::Imported,
+            Authorization::PreauthorizedSigner(_),
+        ) => payer_password
+            .map(Some)
+            .ok_or("Unlock the origin account to pay for refund gas."),
+        _ => Err(
+            "This approval does not authorize the blocked Shield refund and its origin account.",
+        ),
     }
 }

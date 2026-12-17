@@ -38,23 +38,28 @@ impl WalletRoot {
             && self.governance.staking.action_selection_ready(selection)
     }
 
-    fn governance_authorization_identity_matches(&self, draft: &GovernanceSpendDraft) -> bool {
-        let current_draft = match &draft.target {
-            GovernanceRefreshTarget::Proposal(_) | GovernanceRefreshTarget::Staking(_) => {
-                self.governance.action_flow.draft.as_ref()
-            }
-        };
-        if !current_draft.is_some_and(|current| {
-            current.estimate_completed_at == draft.estimate_completed_at
-                && current.resolved.raw == draft.resolved.raw
-                && current.resolved.fingerprint == draft.resolved.fingerprint
-                && current.actor_uuid == draft.actor_uuid
-                && current.actor == draft.actor
-                && current.actor_source == draft.actor_source
-                && current.context == draft.context
-                && current.target == draft.target
-                && current.recipe == draft.recipe
-        }) {
+    fn governance_draft_matches(&self, draft: &GovernanceSpendDraft) -> bool {
+        self.governance
+            .action_flow
+            .draft
+            .as_ref()
+            .is_some_and(|current| {
+                current.estimate_completed_at == draft.estimate_completed_at
+                    && current.resolved == draft.resolved
+                    && current.actor_uuid == draft.actor_uuid
+                    && current.actor == draft.actor
+                    && current.actor_source == draft.actor_source
+                    && current.context == draft.context
+                    && current.target == draft.target
+                    && current.recipe == draft.recipe
+            })
+    }
+
+    pub(in crate::root) fn governance_authorization_identity_matches(
+        &self,
+        draft: &GovernanceSpendDraft,
+    ) -> bool {
+        if !self.governance_draft_matches(draft) {
             return false;
         }
         let expected_context = match &draft.target {
@@ -67,6 +72,7 @@ impl WalletRoot {
             || !self.governance_participants().iter().any(|account| {
                 account.public_account_uuid.as_str() == draft.actor_uuid.as_ref()
                     && account.address == draft.actor
+                    && account.source == draft.actor_source
                     && account.status == wallet_ops::vault::PublicAccountStatus::Active
             })
         {
@@ -131,18 +137,19 @@ impl WalletRoot {
         }
     }
 
-    pub(in crate::root) fn cancel_governance_authorization(
+    pub(in crate::root) fn close_governance_authorization(
         &mut self,
-        intent: &SpendAuthorizationIntent,
+        draft: &GovernanceSpendDraft,
         cx: &mut Context<'_, Self>,
-    ) {
-        let SpendAuthorizationIntent::Governance(draft) = intent else {
-            return;
-        };
+    ) -> bool {
+        if !self.governance_draft_matches(draft) {
+            return false;
+        }
         match draft.target {
             GovernanceRefreshTarget::Proposal(_) => self.close_proposal_action(cx),
             GovernanceRefreshTarget::Staking(_) => self.close_staking_action(cx),
         }
+        true
     }
 
     fn reject_governance_authorization(&mut self, target: &GovernanceRefreshTarget, error: &str) {

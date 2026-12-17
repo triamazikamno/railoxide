@@ -132,6 +132,99 @@ fn executor_self_funded_approval_bounds_gas_and_protocol_fees() {
     ));
 }
 
+fn install_review_unshield(
+    root: &mut WalletRoot,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<'_, WalletRoot>,
+) -> UnshieldAssetKey {
+    let token = root
+        .effective_chain_configs
+        .get(1)
+        .unwrap()
+        .wrapped_native_token
+        .unwrap();
+    let key = UnshieldAssetKey::new(1, token);
+    let asset = UnshieldAsset {
+        chain_id: key.chain_id,
+        token: key.token,
+        label: "TEST".into(),
+        decimals: Some(0),
+        total: U256::from(1_000),
+        poi_verified_total: U256::from(1_000),
+        max_batched: U256::from(1_000),
+        icon_path: None,
+    };
+    root.initialize_unshield_form(asset, window, cx);
+    root.unshield_forms.get_mut(&key).unwrap().delivery_mode = DeliveryMode::ManualCalldata;
+    let kind = DeliveryFormKind::Unshield;
+    root.set_private_action_recipient(kind, key, &Address::repeat_byte(2).to_string(), window, cx);
+    root.set_programmatic_amount_input(kind, key, U256::from(100), window, cx);
+    key
+}
+
+#[cfg(feature = "hardware")]
+#[gpui::test]
+fn unwrap_with_a_hardware_payer_explains_the_refusal_on_the_form(cx: &mut gpui::TestAppContext) {
+    use crate::root::private_action::{
+        PublicBalanceFundingEstimate, SelfBroadcastFundingMode, SponsoredFundingEstimateState,
+    };
+    use crate::root::spend_authorization::tests::mixed::hardware_wallet;
+    use gpui_component::WindowExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = pool::test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    root.update(cx, |root, _| {
+        hardware_wallet(root);
+        root.public_accounts[1].source = wallet_ops::vault::PublicAccountSource::HardwareDerived;
+    });
+    let (sessions, session) = start_ready_session(&root, directory.path(), &runtime, cx);
+    root.update_in(cx, |root, window, cx| {
+        let key = install_review_unshield(root, window, cx);
+        let form = root.unshield_forms.get_mut(&key).unwrap();
+        form.unwrap = true;
+        form.delivery_mode = DeliveryMode::SelfBroadcast;
+        form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
+        form.self_broadcast_gas_payer_uuid = Some("account-1".into());
+        let quote = SelfBroadcastGasFeeQuote::from_rpc_gas_price(100);
+        form.self_broadcast_gas_fee.quote = Some(quote);
+        form.sponsored_estimate_pending = false;
+        form.sponsored_funding_estimate = Some(SponsoredFundingEstimateState::PublicBalanceReady(
+            Box::new(PublicBalanceFundingEstimate {
+                chain_id: 1,
+                cost: DesktopSelfBroadcastCostEstimate {
+                    gas_limit: 500_000,
+                    gas_cost: wallet_ops::eip1559_gas_cost_projection(500_000, quote, 120, 2),
+                    protocol_fees: Vec::new(),
+                },
+            }),
+        ));
+        root.generate_unshield_calldata_from_form(key, window, cx);
+        let form = &root.unshield_forms[&key];
+        assert!(!window.has_active_dialog(cx) && !form.generating);
+        assert!(
+            form.error
+                .as_deref()
+                .is_some_and(|error| error.contains("software or imported gas payer")),
+            "{:?}",
+            form.error
+        );
+        root.close_unshield_form(key, cx);
+    });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    runtime.block_on(async {
+        session.stop().await.unwrap();
+        sessions.shutdown().await;
+        // Drain the form's debounced privacy preview before dropping the Tokio clock.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn prepared_review_requires_deliberate_confirmation_after_a_fee_increase(
     cx: &mut gpui::TestAppContext,
@@ -157,8 +250,7 @@ fn prepared_review_requires_deliberate_confirmation_after_a_fee_increase(
         |amount| amount.to_string(),
     );
     root.update_in(cx, |root, window, cx| {
-        // The missing form lets an explicit submit close the review without signing.
-        let key = UnshieldAssetKey::new(1, Address::repeat_byte(1));
+        let key = install_review_unshield(root, window, cx);
         root.open_prepared_spend_review(
             SpendAuthorizationIntent::PrivateUnshield(key, None, None, None, None),
             SpendAuthorizationSummary::new("Updated unshield", "", vec![fee]),

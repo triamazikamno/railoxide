@@ -21,6 +21,51 @@ fn synthetic_wallet() -> (
     (path, store, wallet)
 }
 
+impl WalletRoot {
+    pub(in crate::root) fn register_test_gateway_execution(
+        &self,
+        execution: &GatewayDraftExecution,
+    ) -> String {
+        let wallet = self.view_session.as_ref().unwrap();
+        let mut book = self.gateway.drafts.borrow_mut();
+        let input = if execution.snapshot().private.is_some() {
+            let mut input = wallet_ops::gateway::GatewayPrivateDraftInput::default();
+            input.wallet = wallet.wallet_id().into();
+            input.chain_id = 1;
+            GatewayDraftPayload::Private(input)
+        } else {
+            GatewayDraftPayload::Public(GatewayDraftInput {
+                account: self
+                    .public_form
+                    .selected_account_uuid
+                    .as_deref()
+                    .unwrap()
+                    .into(),
+                chain_id: 1,
+                kind: GatewayDraftKind::Shield,
+                asset: "native".into(),
+                amount: "1".into(),
+                recipient: String::new(),
+                address_book_entry: None,
+                fee: GatewayDraftFee::Normal,
+                mimic_railway: false,
+                approval: GatewayDraftApproval::Exact,
+                max: false,
+            })
+        };
+        assert!(book.create(
+            "peer",
+            "review".into(),
+            input,
+            wallet.clone(),
+            self.active_wallet_generation
+        ));
+        let record = book.records.get_mut("peer").unwrap();
+        record.execution = Some(execution.clone());
+        record.view.draft_id.clone()
+    }
+}
+
 #[test]
 fn selected_private_contact_is_reloaded_and_never_silently_retargeted() {
     use wallet_ops::gateway::{GatewayPrivateDraftInput, GatewayPrivateDraftKind};
@@ -489,4 +534,74 @@ fn native_shield_drafts_bind_a_stealth_operation_only_when_prepared() {
         None
     );
     assert_eq!(bound, software);
+}
+
+#[cfg(feature = "hardware")]
+#[gpui::test]
+fn discarding_a_stale_trezor_session_preserves_only_the_review_being_retried(
+    cx: &mut gpui::TestAppContext,
+) {
+    use wallet_ops::hardware::HardwareDeviceKind;
+    use wallet_ops::vault::{HardwareProfileBinding, HardwareProfileSession, TrezorPassphraseMode};
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = crate::root::tests::wallet_view_root(directory.path(), &runtime, cx);
+    for approved in [false, true] {
+        root.update(cx, |root, cx| {
+            let mut session = HardwareProfileSession::unmatched(
+                HardwareDeviceKind::Trezor,
+                HardwareProfileBinding::evm_address_fingerprint(
+                    "trezor:evm:0x1111111111111111111111111111111111111111",
+                ),
+                Some(vec![1, 2, 3]),
+            );
+            session.set_trezor_passphrase_mode(TrezorPassphraseMode::EnterInApp);
+            let previous = Arc::new(
+                root.view_session
+                    .as_ref()
+                    .unwrap()
+                    .clone_with_hardware_profile_session(session),
+            );
+            root.view_session = Some(previous.clone());
+            let execution = GatewayDraftExecution::private("retry".into());
+            let id = root.register_test_gateway_execution(&execution);
+            if approved {
+                assert!(execution.approve_review());
+            }
+            {
+                let mut book = root.gateway.drafts.borrow_mut();
+                let input = book.records["peer"].view.input.clone();
+                assert!(book.create(
+                    "other",
+                    "other".into(),
+                    input,
+                    previous,
+                    root.active_wallet_generation
+                ));
+                book.records.get_mut("other").unwrap().execution =
+                    Some(GatewayDraftExecution::default());
+            }
+
+            root.discard_review_trezor_session_if_stale(
+                "Trezor requested an app-entered passphrase but none was provided",
+                Some(&execution),
+                cx,
+            );
+            root.publish_gateway_desktop_state();
+            assert!(root.current_session_needs_trezor_app_passphrase());
+            assert!(root.gateway_review_current(&execution));
+            assert_eq!(execution.has_review_approval(), approved);
+            let mut book = root.gateway.drafts.borrow_mut();
+            assert!(!book.records.contains_key("other"));
+            assert!(execution.approve_review(), "a deliberate retry can proceed");
+            execution.cancel_authorization();
+            assert!(book.dismiss("peer", &id));
+        });
+    }
+    cx.update(|window, _| window.remove_window());
 }

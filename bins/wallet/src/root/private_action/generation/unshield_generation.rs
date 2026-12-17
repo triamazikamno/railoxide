@@ -61,40 +61,18 @@ impl WalletRoot {
         ) else {
             return;
         };
-        let requires_gas_payer_password = self.selected_wallet_source().is_hardware_derived()
-            && self_broadcast_requires_software_gas_payer_password(
-                draft.delivery_mode,
-                draft.self_broadcast_gas_payer_source,
-            );
-        // On the executor route the payer is authorized with the executor approval instead.
-        let intent = if requires_gas_payer_password
-            && sponsored.is_none_or(|approval| approval.executor_operation.is_none())
-        {
-            SpendAuthorizationIntent::PrivateUnshieldSelfBroadcastGasPassword(
-                key,
-                sponsored,
-                self.unshield_forms
-                    .get(&key)
-                    .and_then(|form| form.gateway_execution.clone()),
-            )
-        } else {
-            SpendAuthorizationIntent::PrivateUnshield(
-                key,
-                sponsored,
-                self.unshield_forms
-                    .get(&key)
-                    .and_then(|form| form.gateway_execution.clone()),
-                draft
-                    .custom_fee_amount
-                    .map(|amount| (draft.fee_token, amount)),
-                fee_review.clone(),
-            )
-        };
-        let summary = if requires_gas_payer_password {
-            private_unshield_gas_payer_authorization_summary(&draft)
-        } else {
-            private_unshield_authorization_summary(&draft)
-        };
+        let intent = SpendAuthorizationIntent::PrivateUnshield(
+            key,
+            sponsored,
+            self.unshield_forms
+                .get(&key)
+                .and_then(|form| form.gateway_execution.clone()),
+            draft
+                .custom_fee_amount
+                .map(|amount| (draft.fee_token, amount)),
+            fee_review.clone(),
+        );
+        let summary = private_unshield_authorization_summary(&draft);
         let summary = if let Some(amount) = draft.custom_fee_amount {
             summary.with_custom_transaction_fee(
                 crate::root::private_action::fee_editor::custom_fee_label(

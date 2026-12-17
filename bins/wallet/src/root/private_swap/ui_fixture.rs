@@ -525,6 +525,12 @@
 //!   failed after burning 7.7142 TRX, included without moving the token after burning
 //!   0.345 TRX, or expired with no TRX spent. A swap form takes these modes as active, as it
 //!   does every mode.
+//! - `spend-review:payer`, `spend-review:executor` and `spend-review:source`, with the
+//!   `hardware` feature, open a mixed approval over the locked-vault screen after first-start
+//!   setup. The first two show a Send with a software gas payer, ordinary or sponsored via
+//!   an executor. The last shows a swap paid from an imported account. Enter `fixture` to
+//!   reach the Ledger step. Any other input shows the retry, and approving on the device
+//!   invalidates the review. No vault or device credentials are checked and nothing is sent.
 //! - `update-check:behind`, `update-check:current`, `update-check:ahead` and
 //!   `update-check:failed` open the update check dialog over the first frame of the
 //!   locked-vault screen, on a canned result placed against this build's version, with no
@@ -644,6 +650,8 @@ use crate::root::WalletRoot;
 use crate::root::private_broadcaster::{
     apply_private_broadcaster_progress_stage, finish_private_broadcaster_progress_steps_at_stage,
 };
+#[cfg(feature = "hardware")]
+use crate::root::spend_authorization::fixture::ReviewExample;
 use crate::root::ui_helpers::now_unix;
 use crate::root::utxo::{BlockedShieldRefundDialogState, UtxoDisplayRow, UtxoFinalityContext};
 use crate::root::wallet_activity::{ActivityData, ActivityRowId, ActivityStandIn};
@@ -746,6 +754,8 @@ enum Mode {
     NonEvm(NonEvm, NonEvmNetwork),
     Tron(Tron),
     Activity,
+    #[cfg(feature = "hardware")]
+    SpendReview(ReviewExample),
     UpdateCheck(UpdateCheck),
     Logs,
     FirstStartOldNotice,

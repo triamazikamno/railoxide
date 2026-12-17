@@ -240,3 +240,43 @@ impl PrivateSwapsView {
         );
     }
 }
+
+#[cfg(test)]
+impl PrivateSwapsView {
+    /// A recovery command exercises the spend gate without going through the form's
+    /// separate account filter, which already excludes executor-derived sources.
+    pub(in crate::root) fn stage_recovery_for_test(
+        &mut self,
+        source: PublicAccountMetadata,
+        origin: EffectiveChainConfig,
+        orderbook: CowOrderbookClient,
+        withdrawal: Option<PublicSwapWithdrawalReview>,
+    ) -> Arc<PublicSwapAuthorization> {
+        let operation = ExecutorOperationId::random().unwrap();
+        let destination_session = Arc::clone(self.private_session().unwrap());
+        let command = Arc::new(PublicSwapAuthorization {
+            source,
+            origin,
+            owner: destination_session.executor_owner().unwrap(),
+            destination_session,
+            operation,
+            swap_use: SwapUseId::first(operation),
+            client: orderbook.http().clone(),
+            action: match withdrawal {
+                Some(review) => PublicSwapCommand::Withdraw {
+                    review,
+                    fee: PublicActionGasFeeSelection::Auto,
+                },
+                None => PublicSwapCommand::Cancel {
+                    fee: PublicActionGasFeeSelection::Auto,
+                    gas_limit: 100_000,
+                    orderbook,
+                },
+            },
+            summary: SpendAuthorizationSummary::new("Recover Public swap", "", Vec::new()),
+            revision: 0,
+        });
+        self.public_authorization = Some(command.clone());
+        command
+    }
+}

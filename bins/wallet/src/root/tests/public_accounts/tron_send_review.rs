@@ -20,6 +20,39 @@ fn set_tron_balances(root: &mut WalletRoot, trx_sun: u64, usdt: Option<U256>) {
     root.tron_public.snapshot = Some(Arc::new(snapshot));
 }
 
+fn replace_pending_trx_form_with_usdt(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+    runtime: &tokio::runtime::Runtime,
+    chain: &TronSendChain,
+    uuid: Arc<str>,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    // The TRX form's preparation is still reading when the user opens USDT's instead and makes
+    // the same edits.
+    chain.hold_next_preparation.store(true, SeqCst);
+    root.update_in(cx, |root, window, cx| {
+        set_tron_balances(root, 10 * TRX_SUN, Some(U256::from(5 * TRX_SUN)));
+        root.tron_public
+            .send
+            .amount_input
+            .update(cx, |input, cx| input.set_value("1", window, cx));
+        set_tron_test_receiver(root, window, cx);
+    });
+    start_tron_send_preparation(cx);
+    drive_until(cx, runtime, |_| !chain.hold_next_preparation.load(SeqCst));
+    root.update_in(cx, |root, window, cx| {
+        root.close_tron_send_form(window, cx);
+        root.open_tron_send_dialog(uuid, PublicAssetId::Erc20(TRON_USDT), window, cx);
+        root.tron_public
+            .send
+            .amount_input
+            .update(cx, |input, cx| input.set_value("1", window, cx));
+        set_tron_test_receiver(root, window, cx);
+    });
+    start_tron_send_preparation(cx);
+}
+
 #[gpui::test]
 fn a_late_tron_send_review_never_lands_in_another_form(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering::SeqCst;
@@ -46,7 +79,6 @@ fn a_late_tron_send_review_never_lands_in_another_form(cx: &mut TestAppContext) 
         true,
     ));
     let mut intent = open_tron_send(&root, cx, &runtime, &chain);
-    let uuid = Arc::clone(&intent.account_uuid);
     let review = |cx: &mut gpui::VisualTestContext| {
         root.read_with(cx, |root, _| {
             root.tron_public
@@ -63,34 +95,13 @@ fn a_late_tron_send_review_never_lands_in_another_form(cx: &mut TestAppContext) 
         )
     };
 
-    // The TRX form's preparation is still reading when the user opens USDT's instead and makes
-    // the same edits.
-    chain.hold_next_preparation.store(true, SeqCst);
-    root.update_in(cx, |root, window, cx| {
-        set_tron_balances(root, 10 * TRX_SUN, Some(U256::from(5 * TRX_SUN)));
-        root.tron_public
-            .send
-            .amount_input
-            .update(cx, |input, cx| input.set_value("1", window, cx));
-        set_tron_test_receiver(root, window, cx);
-    });
-    start_tron_send_preparation(cx);
-    drive_until(cx, &runtime, |_| !chain.hold_next_preparation.load(SeqCst));
-    root.update_in(cx, |root, window, cx| {
-        root.close_tron_send_form(window, cx);
-        root.open_tron_send_dialog(
-            Arc::clone(&uuid),
-            PublicAssetId::Erc20(TRON_USDT),
-            window,
-            cx,
-        );
-        root.tron_public
-            .send
-            .amount_input
-            .update(cx, |input, cx| input.set_value("1", window, cx));
-        set_tron_test_receiver(root, window, cx);
-    });
-    start_tron_send_preparation(cx);
+    replace_pending_trx_form_with_usdt(
+        &root,
+        cx,
+        &runtime,
+        &chain,
+        Arc::clone(&intent.account_uuid),
+    );
     drive_until(cx, &runtime, |cx| review(cx).is_some());
     assert!(reviews_usdt(cx));
     chain.release_preparation.store(true, SeqCst);
@@ -110,6 +121,23 @@ fn a_late_tron_send_review_never_lands_in_another_form(cx: &mut TestAppContext) 
     );
     root.read_with(cx, |root, _| {
         assert_eq!(root.tron_public.send.form.as_ref().unwrap().error, None);
+    });
+
+    // The matching form must still reopen authorization with the higher fee.
+    let mut intent = open_tron_send(&root, cx, &runtime, &chain);
+    let refreshed = intent.review;
+    intent.review.fees.maximum -= 1;
+    root.update(cx, |root, _| {
+        root.tron_public.send.form.as_mut().unwrap().review = Some(intent.review);
+    });
+    approve_tron_send(&root, cx, intent);
+    drive_until(cx, &runtime, |cx| {
+        !root.read_with(cx, |root, _| root.public_form.sending)
+    });
+    assert_eq!(review(cx), Some(refreshed));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.find("wallet-spend-auth-submit");
     });
 
     cx.update(|window, _| window.remove_window());

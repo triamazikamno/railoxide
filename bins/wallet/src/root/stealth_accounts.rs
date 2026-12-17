@@ -735,19 +735,51 @@ impl StealthAccountsView {
         });
     }
 
+    pub(super) fn awaiting_authorization(&self, command: &Arc<StealthAuthorization>) -> bool {
+        self.pending_authorization
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, command))
+    }
+
     pub(super) fn cancel_authorization(
         &mut self,
         command: &Arc<StealthAuthorization>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self
-            .pending_authorization
-            .as_ref()
-            .is_some_and(|pending| Arc::ptr_eq(pending, command))
-        {
+        if self.awaiting_authorization(command) {
             self.pending_authorization = None;
             cx.notify();
         }
+    }
+
+    pub(super) fn reject_authorization(
+        &mut self,
+        command: &Arc<StealthAuthorization>,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.awaiting_authorization(command) {
+            return;
+        }
+        self.pending_authorization = None;
+        if let StealthAction::AddToPublic {
+            refund: Some(utxo_id),
+            ..
+        } = command.action
+        {
+            let _ = self.root.update(cx, |root, cx| {
+                root.finish_blocked_shield_refund_registration(
+                    utxo_id,
+                    Err(Some(reason)),
+                    window,
+                    cx,
+                );
+            });
+        } else {
+            self.error = Some(reason);
+        }
+        cx.notify();
     }
 
     pub(super) fn continue_authorized(
@@ -757,13 +789,10 @@ impl StealthAccountsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self
-            .pending_authorization
-            .take()
-            .is_some_and(|current| Arc::ptr_eq(&current, &command))
-        {
+        if !self.awaiting_authorization(&command) {
             return;
         }
+        self.pending_authorization = None;
         if !self.session_is_current(cx) {
             return;
         }

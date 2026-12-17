@@ -35,6 +35,7 @@ pub(super) struct DappSessionIdentity {
 pub(super) struct DappRequestUi {
     pub(super) key: String,
     pub(super) review_token: u64,
+    pub(super) admission_error: Option<String>,
     pub(super) binding: DappRequestBinding,
     pub(super) session_identity: DappSessionIdentity,
     pub(super) parsed: WalletConnectParsedRequest,

@@ -115,6 +115,24 @@ impl WalletRoot {
         cx.notify();
     }
 
+    pub(in crate::root) fn reject_walletconnect_spend(
+        &mut self,
+        request_key: &str,
+        review_token: u64,
+        reason: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(request) = self
+            .walletconnect
+            .pending_requests
+            .get_mut(request_key)
+            .filter(|request| walletconnect_request_matches_review_token(request, review_token))
+        {
+            request.admission_error = Some(reason);
+            cx.notify();
+        }
+    }
+
     pub(in crate::root::walletconnect) fn approve_walletconnect_request(
         &mut self,
         request_key: &str,
@@ -124,14 +142,11 @@ impl WalletRoot {
         if self.walletconnect.request_actions.contains(request_key) {
             return;
         }
-        let Some(request) = self
-            .walletconnect
-            .pending_requests
-            .get(request_key)
-            .cloned()
-        else {
+        let Some(request) = self.walletconnect.pending_requests.get_mut(request_key) else {
             return;
         };
+        request.admission_error = None;
+        let request = request.clone();
         // The description fixtures can preview authorization. Both dialogs refuse their keys.
         #[cfg(debug_assertions)]
         if crate::root::walletconnect::ui_fixture::stops_before_authorization(&request) {

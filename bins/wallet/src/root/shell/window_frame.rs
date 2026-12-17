@@ -46,9 +46,8 @@ impl Render for WalletRoot {
 
         let root = cx.entity();
         if !matches!(self.vault_state, VaultState::ViewUnlocked) {
-            // Debug UI fixture: an `update-check:` mode opens its dialog over the first frame.
             #[cfg(debug_assertions)]
-            self.open_ui_fixture_update_check(window, cx);
+            self.open_locked_ui_fixture(window, cx);
             return self.render_locked_vault_screen(root, window);
         }
         // Debug UI fixture: a `walletconnect-request` mode stages its canned dapp request.

@@ -926,6 +926,111 @@ fn install_gas_selection(
 mod tests {
     use super::*;
 
+    use crate::root::{DeliveryFormKind, DeliveryMode, UnshieldAssetKey};
+
+    impl WalletRoot {
+        /// Install a funded Send without estimating, signing or starting a network operation.
+        pub(in crate::root) fn install_test_send(
+            &mut self,
+            signer: &str,
+            window: &mut Window,
+            cx: &mut Context<'_, Self>,
+        ) -> UnshieldAssetKey {
+            let Some(ChainUtxoState::Ready { snapshot, .. }) = self.chain_states.get_mut(&1) else {
+                panic!("start the offline wallet session first");
+            };
+            let token = Address::repeat_byte(0x41);
+            let amount = 1_000_000;
+            let snapshot = Arc::make_mut(snapshot);
+            snapshot.utxos = vec![crate::root::tests::unshield_utxo_output(
+                token, amount, 0, 0,
+            )];
+            snapshot.totals = vec![wallet_ops::TokenTotal {
+                token: token.to_string(),
+                total: amount.to_string(),
+                poi_verified_total: amount.to_string(),
+            }];
+            let kind = DeliveryFormKind::Send;
+            let asset = self.private_action_asset_options(kind, 1).pop().unwrap();
+            let key = UnshieldAssetKey::from_asset(&asset);
+            let recipient = self
+                .view_session
+                .as_ref()
+                .unwrap()
+                .receive_address()
+                .unwrap();
+            self.initialize_send_form(asset, window, cx);
+            self.set_programmatic_amount_input(kind, key, U256::from(1000), window, cx);
+            let form = self.send_forms.get_mut(&key).unwrap();
+            // The recipient is already resolved. Don't start a second, debounced estimate.
+            form.recipient_value = Arc::from(recipient.as_str());
+            form.recipient_input
+                .update(cx, |input, cx| input.set_value(recipient, window, cx));
+            form.delivery_mode = DeliveryMode::SelfBroadcast;
+            form.selected_fee_token = token;
+            form.fee_mode = FeeHandlingMode::DeductFromAmount;
+            form.self_broadcast_gas_payer_uuid = Some(Arc::from(signer));
+            form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
+            form.sponsored_incentive = SponsoredIncentive::Standard;
+            let quote = SelfBroadcastGasFeeQuote::from_rpc_gas_price(100);
+            form.self_broadcast_gas_fee.quote = Some(quote);
+            form.sponsored_funding_estimate =
+                Some(SponsoredFundingEstimateState::PublicBalanceReady(Box::new(
+                    PublicBalanceFundingEstimate {
+                        chain_id: 1,
+                        cost: wallet_ops::DesktopSelfBroadcastCostEstimate {
+                            gas_limit: 500_000,
+                            gas_cost: wallet_ops::eip1559_gas_cost_projection(
+                                500_000, quote, 120, 2,
+                            ),
+                            protocol_fees: vec![],
+                        },
+                    },
+                )));
+            key
+        }
+
+        pub(in crate::root) fn install_gateway_test_send(
+            &mut self,
+            execution: &GatewayDraftExecution,
+            signer: &str,
+            window: &mut Window,
+            cx: &mut Context<'_, Self>,
+        ) -> UnshieldAssetKey {
+            let key = self.install_test_send(signer, window, cx);
+            let form = self.send_forms.get_mut(&key).unwrap();
+            form.gateway_execution = Some(execution.clone());
+            form.gateway_estimated_at = Some(Instant::now());
+            let mut input = GatewayPrivateDraftInput::default();
+            input.kind = GatewayPrivateDraftKind::PrivateSend;
+            input.wallet = self.view_session.as_ref().unwrap().wallet_id().to_owned();
+            input.chain_id = key.chain_id;
+            input.asset = key.token.to_string();
+            input.recipient = form.recipient_value.to_string();
+            input.amount = form.amount_input.read(cx).value().to_string();
+            input.fee_mode = GatewayPrivateFeeMode::Deduct;
+            input.delivery = GatewayPrivateDelivery::SelfBroadcast {
+                delivery: GatewayPrivateSelfBroadcastInput::SelfBroadcast {
+                    signer: Some(signer.into()),
+                    funding: GatewayPrivateFunding::PublicBalance {},
+                    fee: GatewayPrivateGasFee::Auto {},
+                },
+            };
+            let estimate = form.sponsored_funding_estimate.clone().unwrap();
+            let (mut prepared, _) = self
+                .prepare_gateway_self_broadcast(&input, input.recipient.clone())
+                .unwrap();
+            prepared.estimate = estimate;
+            self.register_test_gateway_execution(execution);
+            let mut book = self.gateway.drafts.borrow_mut();
+            let record = book.records.get_mut("peer").unwrap();
+            record.view.input = GatewayDraftPayload::Private(input);
+            record.prepared = Some(PreparedDraft::PrivateSelfBroadcast(Box::new(prepared)));
+            record.estimated_at = Some(Instant::now());
+            key
+        }
+    }
+
     #[tokio::test]
     async fn incomplete_self_broadcast_inputs_still_fetch_gas_quote() {
         let quote = SelfBroadcastGasFeeQuote::from_rpc_gas_price(1_000_000_000);

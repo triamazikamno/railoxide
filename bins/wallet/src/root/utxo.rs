@@ -48,8 +48,7 @@ use super::public_action::{
 use super::shell::WalletTab;
 use super::sidebar::Activity;
 use super::spend_authorization::{
-    HardwareSpendAuthorizationCompletion, SpendAuthorizationIntent, SpendAuthorizationSummary,
-    SpendAuthorizationSummaryRow,
+    SpendAuthorizationIntent, SpendAuthorizationSummary, SpendAuthorizationSummaryRow,
 };
 use super::tokens::{native_wrapped_output_labels, parse_address};
 use super::{

@@ -257,26 +257,6 @@ fn broadcaster_max_adjustment_skips_an_unusable_max(cx: &mut gpui::TestAppContex
 }
 
 #[test]
-fn self_broadcast_software_gas_payers_require_password() {
-    assert!(self_broadcast_requires_software_gas_payer_password(
-        DeliveryMode::SelfBroadcast,
-        Some(wallet_ops::vault::PublicAccountSource::Derived),
-    ));
-    assert!(self_broadcast_requires_software_gas_payer_password(
-        DeliveryMode::SelfBroadcast,
-        Some(wallet_ops::vault::PublicAccountSource::Imported),
-    ));
-    assert!(!self_broadcast_requires_software_gas_payer_password(
-        DeliveryMode::SelfBroadcast,
-        Some(wallet_ops::vault::PublicAccountSource::HardwareDerived),
-    ));
-    assert!(!self_broadcast_requires_software_gas_payer_password(
-        DeliveryMode::PublicBroadcaster,
-        Some(wallet_ops::vault::PublicAccountSource::Derived),
-    ));
-}
-
-#[test]
 fn report_chain_preserves_wrapped_public_broadcaster_error() {
     let asset = UnshieldAsset {
         chain_id: 1,

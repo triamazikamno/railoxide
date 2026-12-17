@@ -40,7 +40,7 @@ impl WalletRoot {
         &self,
         request: &WalletConnectRequestUi,
         reviewed: &WalletConnectReviewedFeeProjection,
-        cx: &Context<'_, Self>,
+        cx: &gpui::App,
     ) -> Result<(), String> {
         if reviewed.request_key.as_ref() != request.key
             || reviewed.review_token != request.review_token

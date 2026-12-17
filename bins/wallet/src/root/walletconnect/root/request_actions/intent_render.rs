@@ -14,6 +14,20 @@ pub(super) fn append_walletconnect_simulation_risk(
     }
 }
 
+pub(super) fn render_walletconnect_request_error(
+    request: &WalletConnectRequestUi,
+    shared_error: Option<&str>,
+) -> Option<gpui::Div> {
+    let error = request.admission_error.as_deref().or(shared_error)?;
+    let id = "walletconnect-request-dialog-error";
+    Some(
+        div()
+            .w_full()
+            .debug_selector(|| id.to_owned())
+            .child(Alert::error(id, error.to_owned()).small()),
+    )
+}
+
 pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
     request_key: &str,
     risk_index: usize,

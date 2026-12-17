@@ -1,5 +1,26 @@
 use super::*;
 
+fn bridge_order_approval(
+    form: &SwapForm,
+    operation: ExecutorOperationId,
+    review: &Arc<SwapReview>,
+) -> OrderApproval {
+    OrderApproval {
+        operation,
+        private_minimum: review.suggested_private_minimum(),
+        destination_minimum: Some(review.bridge().unwrap().destination_minimum),
+        continuing_minimum: None,
+        review: Arc::clone(review),
+        price_acknowledged: true,
+        orderbook: form.orderbook.clone().unwrap(),
+        bridge: None,
+        full_review: true,
+        swap_use: None,
+        pair_destination: None,
+        speed_up: None,
+    }
+}
+
 /// A private Bridge review delivers to the private balance on Polygon for either failure
 /// choice: the Receive card names the network and no receiver, Pay now sums both setup fees,
 /// the Bridge row adds the delivery allowance, a row states the failure choice, and the
@@ -220,18 +241,9 @@ fn private_bridge_review_shows_both_setups_and_the_failure_choice(cx: &mut TestA
                     // The confirm-only step binds a lower approved minimum than this requote.
                     let approved = bridge.destination_minimum / U256::from(2);
                     let approval = OrderApproval {
-                        operation,
-                        review: Arc::clone(&review),
-                        private_minimum: review.suggested_private_minimum(),
-                        price_acknowledged: true,
-                        orderbook: form.orderbook.clone().unwrap(),
-                        bridge: None,
                         destination_minimum: Some(approved),
-                        continuing_minimum: None,
                         full_review: false,
-                        swap_use: None,
-                        pair_destination: None,
-                        speed_up: None,
+                        ..bridge_order_approval(form, operation, &review)
                     };
                     assert_eq!(
                         approval
@@ -290,21 +302,23 @@ fn private_bridge_approval_expires_when_the_destination_session_ends(cx: &mut Te
             let session = start_polygon_session(root, &stubs, runtime, store, cx);
             let command = cx.update(|window, cx| {
                 swaps.update(cx, |swaps, cx| {
-                    let approval = OrderApproval {
-                        operation,
-                        private_minimum: review.suggested_private_minimum(),
-                        destination_minimum: Some(review.bridge().unwrap().destination_minimum),
-                        continuing_minimum: None,
-                        review: Arc::clone(&review),
-                        price_acknowledged: true,
-                        orderbook: swaps.form.as_ref().unwrap().orderbook.clone().unwrap(),
-                        bridge: None,
-                        full_review: true,
-                        swap_use: None,
-                        pair_destination: None,
-                        speed_up: None,
-                    };
+                    let mut approval =
+                        bridge_order_approval(swaps.form.as_ref().unwrap(), operation, &review);
                     let summary = swaps.swap_summary(&review, None, None, None, None, cx);
+                    // A loaded chain alone cannot authorize an unknown destination account.
+                    swaps.request_authorization(
+                        SwapAction::Order(Box::new(approval.clone())),
+                        summary.clone(),
+                        window,
+                        cx,
+                    );
+                    assert!(swaps.pending_authorization.is_none());
+                    approval.pair_destination = Some(DestinationAccount {
+                        chain_id: 137,
+                        operation: ExecutorOperationId::random().unwrap(),
+                        index: 1,
+                        address: approval.private_delivery().unwrap().receiver,
+                    });
                     swaps.request_authorization(
                         SwapAction::Order(Box::new(approval)),
                         summary,

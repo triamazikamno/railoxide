@@ -81,6 +81,7 @@ impl WalletRoot {
         };
         let public_account_label = public_account_display_label(public_account)
             .unwrap_or_else(|| short_address(&public_account.address));
+        let public_account_address = public_account.address;
         let public_account_source = public_account.source;
         let amount_input = self
             .public_form
@@ -101,11 +102,7 @@ impl WalletRoot {
                 return None;
             }
         };
-        let profile = if self.mimic_railway_shield_effective() {
-            PublicShieldTransactionProfile::Railway
-        } else {
-            PublicShieldTransactionProfile::Railoxide
-        };
+        let profile = self.public_shield_profile();
         let gas_fee_mode = match self.public_form.shield_gas_fee.mode {
             Eip1559GasFeeMode::Auto => PublicActionGasFeeMode::Auto,
             Eip1559GasFeeMode::Custom => PublicActionGasFeeMode::Custom,
@@ -207,6 +204,7 @@ impl WalletRoot {
             asset_decimals,
             public_account_uuid,
             public_account_label,
+            public_account_address,
             public_account_source,
             view_session,
             vault_store,

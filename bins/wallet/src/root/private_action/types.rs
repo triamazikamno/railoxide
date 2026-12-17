@@ -197,19 +197,6 @@ pub(in crate::root) fn unshield_form_submitted(form: &UnshieldFormState) -> bool
         )
 }
 
-pub(in crate::root) fn self_broadcast_requires_software_gas_payer_password(
-    delivery_mode: DeliveryMode,
-    gas_payer_source: Option<PublicAccountSource>,
-) -> bool {
-    delivery_mode == DeliveryMode::SelfBroadcast
-        && gas_payer_source.is_some_and(|source| {
-            matches!(
-                source,
-                PublicAccountSource::Derived | PublicAccountSource::Imported
-            )
-        })
-}
-
 #[derive(Clone, Eq, PartialEq)]
 pub(in crate::root) struct UnshieldAsset {
     pub(in crate::root) chain_id: u64,
@@ -325,49 +312,10 @@ pub(in crate::root) fn private_send_authorization_summary(
         if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
             "Authorize this private action and transaction signer up to the displayed sponsorship maximum. Exact values may be lower; signing fails if the limit is exceeded."
         } else {
-            "Enter your vault password to authorize this private send."
+            "Review this private send before authorizing it."
         },
         rows,
     );
-    apply_sponsored_authorization_review(summary, draft.self_broadcast_funding)
-}
-
-pub(in crate::root) fn private_send_gas_payer_authorization_summary(
-    draft: &SendSpendDraft,
-) -> SpendAuthorizationSummary {
-    let mut rows = vec![
-        SpendAuthorizationSummaryRow::new(
-            "Amount",
-            private_amount_label(draft.amount, &draft.asset, true),
-        )
-        .with_icon(draft.asset.icon_path.clone()),
-        SpendAuthorizationSummaryRow::new("Recipient", draft.recipient.clone())
-            .with_shortened_copyable(),
-        SpendAuthorizationSummaryRow::new(
-            if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
-                "Transaction signer"
-            } else {
-                "Gas payer"
-            },
-            draft
-                .self_broadcast_gas_payer_display
-                .clone()
-                .unwrap_or_else(|| "Selected Public account".to_owned()),
-        ),
-    ];
-    append_sponsorship_authorization_rows(
-        &mut rows,
-        draft.self_broadcast_funding,
-        draft.sponsored_incentive,
-        draft.sponsored_authorization_display.as_ref(),
-        draft.self_broadcast_gas_payer_display.as_deref(),
-    );
-    let detail = if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
-        "Authorize the software transaction signer up to the displayed sponsorship maximum. Hardware approval is still required for the private spend."
-    } else {
-        "Enter the vault password to unlock the selected software Public signer. Hardware approval is still required for the private spend."
-    };
-    let summary = SpendAuthorizationSummary::new("Self-broadcast signer", detail, rows);
     apply_sponsored_authorization_review(summary, draft.self_broadcast_funding)
 }
 
@@ -401,7 +349,7 @@ pub(in crate::root) fn private_unshield_authorization_summary(
     let detail = if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
         "Authorize this private action and transaction signer up to the displayed sponsorship maximum. Exact values may be lower; signing fails if the limit is exceeded."
     } else {
-        "Enter your vault password to authorize this unshield."
+        "Review this unshield before authorizing it."
     };
     let summary = SpendAuthorizationSummary::new("Private unshield", detail, rows);
     apply_sponsored_authorization_review(summary, draft.self_broadcast_funding)
@@ -415,6 +363,9 @@ pub(in crate::root) fn append_sponsorship_authorization_rows(
     signer: Option<&str>,
 ) {
     if funding != SelfBroadcastFundingMode::PrivateSponsorship {
+        if let Some(payer) = signer {
+            rows.push(SpendAuthorizationSummaryRow::new("Gas payer", payer));
+        }
         return;
     }
     rows.push(SpendAuthorizationSummaryRow::new(
@@ -461,49 +412,6 @@ pub(in crate::root) fn apply_sponsored_authorization_review(
     } else {
         summary
     }
-}
-
-pub(in crate::root) fn private_unshield_gas_payer_authorization_summary(
-    draft: &UnshieldSpendDraft,
-) -> SpendAuthorizationSummary {
-    let mut rows = vec![
-        SpendAuthorizationSummaryRow::new(
-            if draft.native_top_up.is_some() {
-                "Recipient receives"
-            } else {
-                "Amount"
-            },
-            private_unshield_recipient_amount_label(draft),
-        )
-        .with_icon(draft.asset.icon_path.clone()),
-        SpendAuthorizationSummaryRow::new("Recipient", draft.recipient.to_checksum(None))
-            .with_shortened_copyable(),
-    ];
-    rows.push(SpendAuthorizationSummaryRow::new(
-        if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
-            "Transaction signer"
-        } else {
-            "Gas payer"
-        },
-        draft
-            .self_broadcast_gas_payer_display
-            .clone()
-            .unwrap_or_else(|| "Selected Public account".to_owned()),
-    ));
-    append_sponsorship_authorization_rows(
-        &mut rows,
-        draft.self_broadcast_funding,
-        draft.sponsored_incentive,
-        draft.sponsored_authorization_display.as_ref(),
-        draft.self_broadcast_gas_payer_display.as_deref(),
-    );
-    let detail = if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
-        "Authorize the software transaction signer up to the displayed sponsorship maximum. Hardware approval is still required for the private spend."
-    } else {
-        "Enter the vault password to unlock the selected software Public signer. Hardware approval is still required for the private spend."
-    };
-    let summary = SpendAuthorizationSummary::new("Self-broadcast signer", detail, rows);
-    apply_sponsored_authorization_review(summary, draft.self_broadcast_funding)
 }
 
 pub(in crate::root) fn private_unshield_recipient_amount_label(

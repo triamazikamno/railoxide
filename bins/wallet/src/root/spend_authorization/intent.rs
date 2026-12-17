@@ -1,13 +1,11 @@
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use alloy::primitives::{Address, U256};
 use gpui::Entity;
 use wallet_ops::vault::PublicAccountSource;
 use wallet_ops::{
-    BlockedShieldRescueUtxoId, DesktopPrivateSpendAuthorization, PublicBroadcasterApprovalBounds,
-    PublicBroadcasterCostEstimate, default_public_broadcaster_fee_limit,
+    BlockedShieldRescueUtxoId, PublicBroadcasterApprovalBounds, PublicBroadcasterCostEstimate,
+    default_public_broadcaster_fee_limit,
 };
 
 use super::super::governance_action::GovernanceSpendDraft;
@@ -15,15 +13,9 @@ use super::super::private_action::{SponsoredApproval, UnshieldAssetKey};
 use super::super::public_action::{PublicSendDraft, PublicShieldDraft};
 use super::super::walletconnect::WalletConnectReviewedFeeProjection;
 use super::super::{DeliveryMode, WalletRoot};
-use super::summary::SpendAuthorizationSummary;
 
 #[derive(Clone)]
 pub(in crate::root) enum SpendAuthorizationIntent {
-    ExecutorGasPassword {
-        intent: Box<Self>,
-        summary: Box<SpendAuthorizationSummary>,
-        payer: String,
-    },
     StealthAccounts(
         Entity<super::super::stealth_accounts::StealthAccountsView>,
         Arc<super::super::stealth_accounts::StealthAuthorization>,
@@ -36,11 +28,6 @@ pub(in crate::root) enum SpendAuthorizationIntent {
         Entity<super::super::private_swap::PrivateSwapsView>,
         Arc<super::super::private_swap::PublicSwapAuthorization>,
     ),
-    PublicSwapSource {
-        view: Entity<super::super::private_swap::PrivateSwapsView>,
-        command: Arc<super::super::private_swap::PublicSwapAuthorization>,
-        private_authorization: Rc<RefCell<Option<DesktopPrivateSpendAuthorization>>>,
-    },
     PrepareExecutorUnshield(
         UnshieldAssetKey,
         Arc<super::super::private_action::ExecutorUnshieldApproval>,
@@ -58,11 +45,6 @@ pub(in crate::root) enum SpendAuthorizationIntent {
         Option<(alloy::primitives::Address, alloy::primitives::U256)>,
         Option<Arc<PrivateFeeReview>>,
     ),
-    PrivateSendSelfBroadcastGasPassword(
-        UnshieldAssetKey,
-        Option<SponsoredApproval>,
-        Option<wallet_ops::gateway::GatewayDraftExecution>,
-    ),
     PrivateUnshield(
         UnshieldAssetKey,
         Option<SponsoredApproval>,
@@ -70,13 +52,7 @@ pub(in crate::root) enum SpendAuthorizationIntent {
         Option<(alloy::primitives::Address, alloy::primitives::U256)>,
         Option<Arc<PrivateFeeReview>>,
     ),
-    PrivateUnshieldSelfBroadcastGasPassword(
-        UnshieldAssetKey,
-        Option<SponsoredApproval>,
-        Option<wallet_ops::gateway::GatewayDraftExecution>,
-    ),
     BlockedShieldRefund(BlockedShieldRescueUtxoId),
-    BlockedShieldRefundGasPassword(BlockedShieldRescueUtxoId),
     PublicSend(Box<PublicSendDraft>),
     PublicShield(Box<PublicShieldDraft>),
     TronSend(Box<super::super::public_account::TronSendIntent>),
@@ -162,7 +138,7 @@ impl SpendAuthorizationIntent {
                     .walletconnect_hardware_executor_action(request_key, *review_token)
                     .map(|(_, action)| action);
             }
-            _ => return None,
+            Self::TronSend(_) => return None,
         };
         let wallet_ops::vault::PublicAccountSource::ExecutorDerived(source) = source else {
             return None;
@@ -175,47 +151,36 @@ impl SpendAuthorizationIntent {
 
     pub(super) fn gateway_execution(&self) -> Option<&wallet_ops::gateway::GatewayDraftExecution> {
         match self {
-            Self::ExecutorGasPassword { intent, .. } => intent.gateway_execution(),
             Self::PrivateSend(_, _, execution, _, _)
             | Self::PrepareExecutorUnshield(_, _, execution)
             | Self::ExecutorUnshield(_, _, execution)
-            | Self::PrivateUnshield(_, _, execution, _, _)
-            | Self::PrivateSendSelfBroadcastGasPassword(_, _, execution)
-            | Self::PrivateUnshieldSelfBroadcastGasPassword(_, _, execution) => execution.as_ref(),
+            | Self::PrivateUnshield(_, _, execution, _, _) => execution.as_ref(),
             Self::PublicSend(draft) => draft.gateway_execution.as_ref(),
             Self::PublicShield(draft) => draft.gateway_execution.as_ref(),
             _ => None,
         }
     }
 
+    pub(super) fn device_attention(&self) {
+        self.private_attention(
+            "Approve on your hardware wallet",
+            "Use the desktop app to approve this spend on your device.",
+        );
+    }
     pub(super) fn private_attention(&self, step: &str, message: &str) {
-        if let Some(execution) = self.gateway_execution()
-            && let Some(progress) = execution.snapshot().private
-        {
-            execution.update_private(
-                wallet_ops::gateway::GatewayDraftStatus::Attention,
-                step.into(),
-                message.into(),
-                false,
-                progress,
-            );
+        if let Some(execution) = self.gateway_execution() {
+            execution.review_attention(step, message);
         }
     }
 
     pub(super) fn private_review_current(&self, root: &WalletRoot) -> bool {
-        if let Self::ExecutorGasPassword { intent, .. } = self {
-            return intent.private_review_current(root);
-        }
-        if self.private_fee_change(root).is_some() {
-            return false;
-        }
         if let Self::StealthAccounts(_, command) = self {
             return root.stealth_session_is_current(command.session());
         }
         if let Self::PrivateSwap(_, command) = self {
             return command.sessions_are_current(root);
         }
-        if let Self::PublicSwap(_, command) | Self::PublicSwapSource { command, .. } = self {
+        if let Self::PublicSwap(_, command) = self {
             return command.sessions_are_current(root);
         }
         if let Self::ExecutorUnshield(key, review, _) = self
@@ -228,15 +193,13 @@ impl SpendAuthorizationIntent {
             return false;
         }
         let current = match self {
-            Self::PrivateSend(key, _, _, _, _)
-            | Self::PrivateSendSelfBroadcastGasPassword(key, _, _) => root
+            Self::PrivateSend(key, _, _, _, _) => root
                 .send_forms
                 .get(key)
                 .map(|form| form.gateway_execution.as_ref()),
             Self::PrivateUnshield(key, _, _, _, _)
             | Self::PrepareExecutorUnshield(key, _, _)
-            | Self::ExecutorUnshield(key, _, _)
-            | Self::PrivateUnshieldSelfBroadcastGasPassword(key, _, _) => root
+            | Self::ExecutorUnshield(key, _, _) => root
                 .unshield_forms
                 .get(key)
                 .map(|form| form.gateway_execution.as_ref()),
@@ -252,7 +215,6 @@ impl SpendAuthorizationIntent {
     /// Why the private fee shown in the review no longer matches its form, if it does not.
     pub(super) fn private_fee_change(&self, root: &WalletRoot) -> Option<String> {
         let (key, reviewed_custom, reviewed_quote, current) = match self {
-            Self::ExecutorGasPassword { intent, .. } => return intent.private_fee_change(root),
             Self::PrivateSend(key, _, _, custom, quote) => (
                 key,
                 custom,
@@ -299,10 +261,11 @@ impl SpendAuthorizationIntent {
     }
 
     pub(in crate::root) fn approve_gateway_review(&self, root: &WalletRoot) -> bool {
-        self.private_review_current(root)
-            && self
-                .gateway_execution()
-                .is_none_or(wallet_ops::gateway::GatewayDraftExecution::approve_review)
+        self.private_fee_change(root).is_none()
+            && self.private_review_current(root)
+            && self.gateway_execution().is_none_or(|execution| {
+                root.gateway_review_current(execution) && execution.approve_review()
+            })
     }
 
     pub(super) const fn uses_private_wallet(&self) -> bool {

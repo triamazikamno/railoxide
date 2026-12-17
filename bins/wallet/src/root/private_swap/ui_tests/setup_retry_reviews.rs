@@ -290,26 +290,17 @@ fn retry_with_new_account_keeps_the_saved_terms_and_reserves_one_account(cx: &mu
 /// setup an ordinary retry sends, also when the review is cancelled.
 #[gpui::test]
 fn a_hardware_retry_with_new_account_reserves_it_before_its_review(cx: &mut TestAppContext) {
-    use wallet_ops::vault::WalletSource;
     let stubs = SwapStubs::start();
-    with_approved_swap_view_and_rpc(
+    swap_view_fixture(
         cx,
         Some(stubs.rpc()),
-        |root, swaps, executors, operation, runtime, cx| {
+        Some(test_approval()),
+        true,
+        |root, swaps, executors, operation, runtime, _, cx| {
             let swap_use = SwapUseId::first(operation);
             let (_, estimate) =
                 retired_swap_with_estimate(root, swaps, executors, operation, runtime, cx);
             let waku = idle_waku(root, cx);
-            root.update(cx, |root, _| {
-                let wallet_id = root
-                    .selected_wallet_id
-                    .clone()
-                    .expect("the fixture's wallet");
-                root.wallet_options = vec![crate::root::vault::WalletOption {
-                    wallet_id,
-                    source: WalletSource::LedgerDerived,
-                }];
-            });
             let (replacement, command) = swaps.update(cx, |swaps, cx| {
                 swaps.reload_records();
                 let replacement = swaps

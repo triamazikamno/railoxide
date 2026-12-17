@@ -1,6 +1,59 @@
 use super::*;
 
 impl WalletRoot {
+    pub(in crate::root) fn check_walletconnect_spend_review(
+        &self,
+        key: &str,
+        review_token: u64,
+        reviewed_fee: Option<&WalletConnectReviewedFeeProjection>,
+        cx: &App,
+    ) -> Result<(), String> {
+        let request = self
+            .walletconnect
+            .pending_requests
+            .get(key)
+            .filter(|request| {
+                walletconnect_request_matches_review_token(request, review_token)
+                    && request.approval_admitted(current_unix_seconds())
+                    && !self.walletconnect.request_actions.contains(key)
+            })
+            .ok_or("The dapp request changed or expired. Review it again.")?;
+        self.check_walletconnect_review_account(request)?;
+        validate_walletconnect_reviewed_fee_pairing(&request.parsed, reviewed_fee)?;
+        if let Some(fee) = reviewed_fee {
+            self.validate_walletconnect_reviewed_fee(request, fee, cx)?;
+        }
+        Ok(())
+    }
+
+    fn check_walletconnect_review_account(
+        &self,
+        request: &WalletConnectRequestUi,
+    ) -> Result<(), String> {
+        let chain = parse_caip2_chain_id(&request.item.chain_id)
+            .filter(|chain| self.effective_chain_configs.enabled(*chain).is_ok())
+            .ok_or("The request chain is unavailable.")?;
+        let binding = request
+            .binding
+            .account
+            .as_ref()
+            .ok_or("The request has no account.")?;
+        if !self.public_accounts.iter().any(|account| {
+            (&account.public_account_uuid, &account.scope)
+                == (&binding.public_account_uuid, &binding.public_account_scope)
+                && Some(account.address) == request.item.account
+                && Some(account.source) == request.account_source
+                && account.is_available_on_chain(chain)
+                && self
+                    .selected_wallet_id
+                    .as_ref()
+                    .is_some_and(|id| account.is_active_for_wallet(id))
+        }) {
+            return Err("The dapp account changed. Review the request again.".into());
+        }
+        Ok(())
+    }
+
     pub(in crate::root::walletconnect) fn revalidate_walletconnect_pending_request(
         &self,
         request: &mut WalletConnectRequestUi,

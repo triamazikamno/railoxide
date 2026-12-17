@@ -40,6 +40,13 @@ fn parse_family(family: &str, state: &str) -> Option<Mode> {
         "hardware-unlock-warning" => {
             hardware_unlock_warning_version(state).map(Mode::HardwareUnlockWarning)
         }
+        #[cfg(feature = "hardware")]
+        "spend-review" => Some(Mode::SpendReview(match state {
+            "payer" => ReviewExample::Payer,
+            "executor" => ReviewExample::Executor,
+            "source" => ReviewExample::Source,
+            _ => return None,
+        })),
         "update-check" => update_check_state(state).map(Mode::UpdateCheck),
         "walletconnect-request" | "walletconnect-listed" => {
             walletconnect_state(family, state).map(Mode::WalletConnect)

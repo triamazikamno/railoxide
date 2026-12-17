@@ -54,7 +54,7 @@ impl Render for WalletViewWindow {
 }
 
 /// Opens a themed, key-bound window drawing a fixture root's wallet view and returns that root.
-pub(super) fn wallet_view_root<'a>(
+pub(in crate::root) fn wallet_view_root<'a>(
     path: &std::path::Path,
     runtime: &tokio::runtime::Runtime,
     cx: &'a mut TestAppContext,

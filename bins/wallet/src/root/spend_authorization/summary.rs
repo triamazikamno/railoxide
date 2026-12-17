@@ -60,6 +60,27 @@ impl SpendAuthorizationSummary {
         }
     }
 
+    /// Keep the device disclosure visible from the first credential through handoff.
+    pub(super) fn with_hardware_review(mut self, device: &'static str, dapp_request: bool) -> Self {
+        if dapp_request {
+            self.detail = format!(
+                "Review the request here. Your {device} approves only key derivation. \
+                 RailOxide uses the temporary key to sign the request on this computer."
+            )
+            .into();
+            self.confirm_label = format!("Approve derivation on {device}").into();
+            self.warnings.push(
+                "Anyone who captures the derived seed can spend your private funds and control every executor account derived from it.".into()
+            );
+        } else {
+            self.confirm_label = format!("Approve on {device}").into();
+            self.warnings.push(format!(
+                "Your {device} shows only a Railgun derivation request. Check the transaction details here before you approve."
+            ).into());
+        }
+        self
+    }
+
     pub(in crate::root) fn with_confirm_label(mut self, label: impl Into<Arc<str>>) -> Self {
         self.confirm_label = label.into();
         self
@@ -132,6 +153,11 @@ impl SpendAuthorizationSummary {
 
     pub(in crate::root) fn with_warnings(mut self, warnings: Vec<Arc<str>>) -> Self {
         self.warnings = warnings;
+        self
+    }
+
+    pub(in crate::root) fn with_warning(mut self, warning: impl Into<Arc<str>>) -> Self {
+        self.warnings.push(warning.into());
         self
     }
 

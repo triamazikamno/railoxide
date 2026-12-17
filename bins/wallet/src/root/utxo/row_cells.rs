@@ -442,7 +442,7 @@ pub(super) fn blocked_shield_refund_authorization_summary(
     row: &UtxoDisplayRow,
     rescue: &BlockedShieldRescueInfo,
     origin_address: &str,
-    device_only: bool,
+    hardware_origin: bool,
 ) -> SpendAuthorizationSummary {
     let gas_payer = rescue
         .public_account_label
@@ -450,10 +450,10 @@ pub(super) fn blocked_shield_refund_authorization_summary(
         .map_or_else(|| origin_address.to_string(), std::clone::Clone::clone);
     SpendAuthorizationSummary::new(
         "Blocked Shield refund",
-        if device_only {
-            "Approve this refund on your hardware wallet."
+        if hardware_origin {
+            "After private approval, sign the refund transaction on your device with the origin account."
         } else {
-            "Enter your vault password to authorize this refund."
+            "The origin account receives the refund and pays for gas."
         },
         vec![
             SpendAuthorizationSummaryRow::new("Amount", format!("{} {}", row.amount, row.token))

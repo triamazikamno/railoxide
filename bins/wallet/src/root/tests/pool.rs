@@ -466,7 +466,7 @@ fn offline(
 
 /// Starts chain 1's session for the fixture wallet without reaching a network, and shows the
 /// chain as ready.
-pub(super) fn start_ready_session(
+pub(in crate::root) fn start_ready_session(
     root: &Entity<WalletRoot>,
     path: &std::path::Path,
     runtime: &tokio::runtime::Runtime,

@@ -650,14 +650,14 @@ impl PrivateSwapsView {
                     ))) => {
                         // The review's amounts and accounts are formatted here, with the
                         // wallet's token metadata.
-                        let summary = view.public_recovery_summary(
-                            &source,
-                            &origin,
-                            &action,
-                            max_gas_cost,
-                            cx,
-                        );
                         let command = Arc::new(PublicSwapAuthorization {
+                            summary: view.public_recovery_summary(
+                                &source,
+                                &origin,
+                                &action,
+                                max_gas_cost,
+                                cx,
+                            ),
                             source,
                             origin,
                             destination_session,
@@ -665,11 +665,11 @@ impl PrivateSwapsView {
                             operation: identity.operation,
                             swap_use: identity.swap_use,
                             action,
-                            summary: summary.clone(),
                             revision: 0,
                             client,
                         });
                         view.public_authorization = Some(command.clone());
+                        let summary = command.public_authorization_summary();
                         let entity = cx.entity();
                         let _ = view.root.update(cx, |root, cx| {
                             root.request_spend_authorization(

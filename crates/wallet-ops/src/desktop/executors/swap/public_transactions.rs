@@ -203,8 +203,58 @@ impl AuthorizedPublicSwapSource {
         self.signer.address()
     }
 
+    #[cfg(test)]
+    pub(crate) fn hardware_session_for_test(&self) -> crate::vault::HardwareProfileSession {
+        self.signer.refreshed_hardware_session().unwrap().unwrap()
+    }
+
     pub(super) const fn signer(&self) -> &VaultedPublicSigner {
         &self.signer
+    }
+}
+
+impl ExecutorOwner {
+    /// Admit the Public source and resolve its signer without signing or broadcasting.
+    /// Call before destination setup so both signing permissions are obtained before the
+    /// swap's first side effect. Retain the authorized source for its approvals, deposit or order.
+    pub async fn authorize_public_swap_source(
+        &self,
+        origin: &EffectiveChainConfig,
+        source: PublicSwapSource<'_>,
+        client: &OperationHttpClient,
+    ) -> Result<AuthorizedPublicSwapSource> {
+        self.authorize_public_swap_source_for_session(&self.view, origin, source, client)
+            .await
+    }
+
+    /// Private authorization can refresh the Trezor session after this owner opened.
+    /// Use that session for Public signing only if it still belongs to this owner.
+    pub async fn authorize_public_swap_source_for_session(
+        &self,
+        view: &crate::vault::DesktopViewSession,
+        origin: &EffectiveChainConfig,
+        source: PublicSwapSource<'_>,
+        client: &OperationHttpClient,
+    ) -> Result<AuthorizedPublicSwapSource> {
+        self.ensure_active()?;
+        if !self.view.is_same_wallet_session(view) {
+            return Err(eyre!(
+                "The swap wallet session changed. Review the swap again."
+            ));
+        }
+        let signer = Box::pin(admitted_public_signer_authorized(
+            &self.vault,
+            view,
+            source.authorization,
+            source.public_account_uuid,
+            source.trezor_app_passphrase,
+            source.trezor_pin_matrix_provider,
+            None,
+            origin.chain_id,
+            client,
+        ))
+        .await?;
+        Ok(AuthorizedPublicSwapSource { signer })
     }
 }
 

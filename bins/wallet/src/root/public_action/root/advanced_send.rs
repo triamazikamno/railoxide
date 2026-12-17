@@ -16,6 +16,32 @@ impl WalletRoot {
         self.public_form.advanced_send_data_error = None;
     }
 
+    pub(super) fn advanced_public_send_intent(
+        &self,
+        native_decimals: Option<u8>,
+        cx: &App,
+    ) -> Result<PublicTransactionIntent, AdvancedPublicSendValidationError> {
+        parse_advanced_public_send_intent(
+            self.public_form.public_send_kind,
+            self.public_form
+                .advanced_send_to_input
+                .read(cx)
+                .value()
+                .as_ref(),
+            self.public_form
+                .advanced_send_value_input
+                .read(cx)
+                .value()
+                .as_ref(),
+            self.public_form
+                .advanced_send_data_input
+                .read(cx)
+                .value()
+                .as_ref(),
+            native_decimals,
+        )
+    }
+
     pub(in crate::root) fn estimate_advanced_public_send(&mut self, cx: &mut Context<'_, Self>) {
         if self.public_form.sending
             || self.public_form.advanced_send_estimate_pending
@@ -36,25 +62,7 @@ impl WalletRoot {
             PublicAssetId::Native,
             Some(&self.effective_token_registry),
         );
-        let intent = match parse_advanced_public_send_intent(
-            self.public_form.public_send_kind,
-            self.public_form
-                .advanced_send_to_input
-                .read(cx)
-                .value()
-                .as_ref(),
-            self.public_form
-                .advanced_send_value_input
-                .read(cx)
-                .value()
-                .as_ref(),
-            self.public_form
-                .advanced_send_data_input
-                .read(cx)
-                .value()
-                .as_ref(),
-            native_decimals,
-        ) {
+        let intent = match self.advanced_public_send_intent(native_decimals, cx) {
             Ok(intent) => intent,
             Err(error) => {
                 self.set_advanced_public_send_validation_error(error);

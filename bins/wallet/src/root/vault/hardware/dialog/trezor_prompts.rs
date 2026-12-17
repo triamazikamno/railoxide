@@ -8,12 +8,35 @@ impl WalletRoot {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> TrezorPinMatrixProvider {
+        self.start_trezor_pin_prompts(window, cx).1
+    }
+
+    #[cfg(feature = "hardware")]
+    pub(in crate::root) fn start_trezor_pin_prompts(
+        &mut self,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> (u64, TrezorPinMatrixProvider) {
         self.hardware_profile_unlock
             .clear_trezor_pin_matrix_prompt();
         let generation = self.next_hardware_profile_action_generation();
         let (progress_tx, progress_rx) = mpsc::unbounded_channel();
         Self::spawn_hardware_profile_progress_listener(generation, progress_rx, window, cx);
-        trezor_pin_matrix_provider(progress_tx)
+        (generation, trezor_pin_matrix_provider(progress_tx))
+    }
+
+    /// Retire the listener as well as a visible prompt. A blocking device exchange may
+    /// enqueue another request after its review has been dismissed.
+    #[cfg(feature = "hardware")]
+    pub(in crate::root) fn end_trezor_pin_prompts(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.hardware_profile_action_is_current(generation) {
+            self.next_hardware_profile_action_generation();
+            self.clear_trezor_pin_matrix_prompt(cx);
+        }
     }
 
     #[cfg(feature = "hardware")]
@@ -82,6 +105,16 @@ impl WalletRoot {
         message: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        self.discard_review_trezor_session_if_stale(message, None, cx);
+    }
+
+    #[cfg(feature = "hardware")]
+    pub(in crate::root) fn discard_review_trezor_session_if_stale(
+        &mut self,
+        message: &str,
+        execution: Option<&wallet_ops::gateway::GatewayDraftExecution>,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !trezor_session_stale_error_message(message) {
             return;
         }
@@ -97,9 +130,17 @@ impl WalletRoot {
             return;
         }
         hardware_session.discard_trezor_session();
-        self.view_session = Some(Arc::new(
-            view_session.clone_with_hardware_profile_session(hardware_session),
-        ));
+        let refreshed =
+            Arc::new(view_session.clone_with_hardware_profile_session(hardware_session));
+        if let Some(execution) = execution {
+            self.gateway.drafts.borrow_mut().refresh_review_session(
+                view_session,
+                &refreshed,
+                self.active_wallet_generation,
+                execution,
+            );
+        }
+        self.view_session = Some(refreshed);
         // A discarded Trezor session ends a hardware address preview like a cleared one.
         self.public_form
             .derive_preview

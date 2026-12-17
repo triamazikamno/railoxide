@@ -107,20 +107,25 @@ impl WalletRoot {
         true
     }
 
-    /// In an `update-check:` mode, open the update check dialog on its canned result the
-    /// first time the locked-vault screen renders.
-    pub(in crate::root) fn open_ui_fixture_update_check(
+    /// Open the selected preview the first time the locked-vault screen renders.
+    pub(in crate::root) fn open_locked_ui_fixture(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         static OPENED: AtomicBool = AtomicBool::new(false);
-        if !matches!(mode(), Some(Mode::UpdateCheck(_))) || OPENED.swap(true, Ordering::Relaxed) {
+        if OPENED.swap(true, Ordering::Relaxed) {
             return;
         }
-        self.open_update_check_dialog(window, cx);
-        // The fixture's check shows the canned result and sends nothing.
-        self.start_update_check(cx);
+        #[cfg(feature = "hardware")]
+        if let Some(Mode::SpendReview(example)) = mode() {
+            self.open_fixture_review(example, REFUND_UTXO, window, cx);
+        }
+        if matches!(mode(), Some(Mode::UpdateCheck(_))) {
+            self.open_update_check_dialog(window, cx);
+            // The fixture's check shows the canned result and sends nothing.
+            self.start_update_check(cx);
+        }
     }
 
     /// In a `broadcaster-progress:` mode, open the progress dialog of a synthesized Send via

@@ -1298,6 +1298,7 @@ fn token_reads_served(payment: &PublicPayment) -> Vec<usize> {
         .collect()
 }
 
+mod authorization;
 mod delivery;
 mod deposits;
 mod orders;

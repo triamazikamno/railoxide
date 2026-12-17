@@ -230,8 +230,7 @@ use private_action::{
     private_send_recipient_options, private_unshield_recipient_options,
     random_self_broadcast_gas_payer_uuid, recipient_option_matches_search,
     selected_recipient_address, self_broadcast_gas_payer_matches_search,
-    self_broadcast_native_balance_label, self_broadcast_native_balance_state,
-    self_broadcast_requires_software_gas_payer_password, send_element_id,
+    self_broadcast_native_balance_label, self_broadcast_native_balance_state, send_element_id,
     send_public_broadcaster_estimate_input_error, unshield_element_id,
     unshield_public_broadcaster_estimate_input_error,
 };

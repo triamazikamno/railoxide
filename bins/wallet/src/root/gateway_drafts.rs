@@ -7,7 +7,7 @@ use std::{
 
 use alloy::primitives::{Address, U256};
 use gpui::{Context, Window};
-use gpui_component::WindowExt as _;
+use gpui_component::{WindowExt as _, dialog::DialogId};
 use wallet_ops::{
     EvmFeeModel, HttpContext, NativeShieldPayer, NativeShieldPreparation, NativeShieldRoute,
     OperationHttpClientSlot, PublicActionGasFeeMode, PublicActionGasFeeQuote,
@@ -64,6 +64,7 @@ struct DraftRecord {
     estimated_at: Option<Instant>,
     estimation: Option<tokio::task::AbortHandle>,
     execution: Option<GatewayDraftExecution>,
+    review_dialog: Option<DialogId>,
     picker: Option<private::PrivateDraftPicker>,
     /// The draft's own operation client, opened by its first account-bearing request.
     operation: Option<OperationHttpClientSlot>,
@@ -429,6 +430,23 @@ async fn prepare_native_shield_draft(
     Ok(prepared)
 }
 
+/// Keep the selected mode distinct from the resolved gas prices used for submission.
+/// The Slow and Fast presets set explicit prices just like manual fees.
+const fn draft_fee_selection(
+    fee: &GatewayDraftFee,
+    resolved: PublicActionGasFeeSelection,
+) -> (PublicActionGasFeeMode, PublicActionGasFeeSelection) {
+    match fee {
+        GatewayDraftFee::Normal => (
+            PublicActionGasFeeMode::Auto,
+            PublicActionGasFeeSelection::Auto,
+        ),
+        GatewayDraftFee::Slow | GatewayDraftFee::Fast | GatewayDraftFee::Custom { .. } => {
+            (PublicActionGasFeeMode::Custom, resolved)
+        }
+    }
+}
+
 fn prepare_draft(
     context: EstimationContext,
     bundle: PublicActionGasFeeQuoteBundle,
@@ -456,11 +474,7 @@ fn prepare_draft(
         icon,
     } = context;
     let gas_fee = draft_gas_fee(&input.fee, bundle.standard, profile, asset, input.chain_id)?;
-    let gas_fee_mode = if matches!(input.fee, GatewayDraftFee::Normal) {
-        PublicActionGasFeeMode::Auto
-    } else {
-        PublicActionGasFeeMode::Custom
-    };
+    let (gas_fee_mode, selected_gas_fee) = draft_fee_selection(&input.fee, gas_fee);
     let ceiling = if input.kind == GatewayDraftKind::Shield
         && profile == PublicShieldTransactionProfile::Railway
         && matches!(asset, PublicAssetId::Erc20(_))
@@ -586,6 +600,7 @@ fn prepare_draft(
                 asset_decimals: Some(decimals),
                 public_account_uuid: account.public_account_uuid.into(),
                 public_account_label: account_label,
+                public_account_address: account.address,
                 public_account_source: account.source,
                 view_session: wallet,
                 vault_store: store,
@@ -599,6 +614,7 @@ fn prepare_draft(
                 advanced_estimate: None,
                 reviewed_gas_limit: reviewed_gas_limits.map(|(_, _, gas_limit)| gas_limit),
                 gas_fee,
+                selected_gas_fee,
                 fee_display,
                 gateway_execution: None,
                 operation,
@@ -612,6 +628,7 @@ fn prepare_draft(
             asset_decimals: Some(decimals),
             public_account_uuid: account.public_account_uuid.into(),
             public_account_label: account_label,
+            public_account_address: account.address,
             public_account_source: account.source,
             view_session: wallet,
             vault_store: store,

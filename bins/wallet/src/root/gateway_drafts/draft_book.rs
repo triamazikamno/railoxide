@@ -1,6 +1,27 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+impl DraftRecord {
+    fn owns_execution(&self, execution: &GatewayDraftExecution) -> bool {
+        self.execution
+            .as_ref()
+            .is_some_and(|owner| owner.same_execution(execution))
+    }
+
+    fn owns_review(
+        &self,
+        wallet: &Arc<DesktopViewSession>,
+        generation: u64,
+        execution: &GatewayDraftExecution,
+    ) -> bool {
+        self.wallet_generation == generation
+            && Arc::ptr_eq(&self.wallet, wallet)
+            && self.owns_execution(execution)
+            && execution.generation().is_none()
+            && execution.snapshot().status == GatewayDraftStatus::Attention
+    }
+}
+
 impl GatewayDraftBook {
     pub(in crate::root) fn retire_chain(&mut self, chain_id: u64) {
         self.records.retain(|_, record| {
@@ -66,6 +87,7 @@ impl GatewayDraftBook {
                 estimated_at: None,
                 estimation: None,
                 execution: None,
+                review_dialog: None,
                 picker: None,
                 operation: None,
             },
@@ -154,6 +176,26 @@ impl GatewayDraftBook {
                 // to its replacement view. Unapproved drafts keep their original authority binding.
                 record.wallet = refreshed.clone();
             }
+        }
+    }
+
+    /// Discarding an expired Trezor session during review keeps that execution retryable,
+    /// even before its first approval. It grants no authority to unrelated drafts.
+    #[cfg(feature = "hardware")]
+    pub(in crate::root) fn refresh_review_session(
+        &mut self,
+        previous: &Arc<DesktopViewSession>,
+        refreshed: &Arc<DesktopViewSession>,
+        generation: u64,
+        execution: &GatewayDraftExecution,
+    ) {
+        if previous.is_same_wallet_session(refreshed)
+            && let Some(record) = self
+                .records
+                .values_mut()
+                .find(|record| record.owns_review(previous, generation, execution))
+        {
+            record.wallet = refreshed.clone();
         }
     }
 
@@ -278,5 +320,38 @@ impl GatewayDraftBook {
             .collect();
         views.sort_by(|a, b| a.draft_id.cmp(&b.draft_id));
         views
+    }
+}
+
+impl WalletRoot {
+    pub(in crate::root) fn bind_gateway_review(
+        &self,
+        execution: &GatewayDraftExecution,
+        id: DialogId,
+    ) {
+        if let Some(record) = self
+            .gateway
+            .drafts
+            .borrow_mut()
+            .records
+            .values_mut()
+            .find(|record| record.owns_execution(execution))
+        {
+            record.review_dialog = Some(id);
+        }
+    }
+
+    pub(in crate::root) fn gateway_review_current(
+        &self,
+        execution: &GatewayDraftExecution,
+    ) -> bool {
+        self.view_session.as_ref().is_some_and(|wallet| {
+            self.gateway
+                .drafts
+                .borrow()
+                .records
+                .values()
+                .any(|record| record.owns_review(wallet, self.active_wallet_generation, execution))
+        })
     }
 }

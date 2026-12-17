@@ -1,5 +1,4 @@
-use std::cell::Cell;
-use std::rc::Rc;
+#[cfg(feature = "hardware")]
 use std::sync::Arc;
 
 use gpui::{
@@ -20,6 +19,8 @@ use ui::controls::{app_muted_text, app_strong_text};
 use ui::dialog::{WalletDialogExt as _, focused_action_footer};
 #[cfg(feature = "hardware")]
 use ui::theme;
+use wallet_ops::DesktopPrivateSpendAuthorization;
+#[cfg(feature = "hardware")]
 use wallet_ops::hardware::HardwareDerivationDescriptor;
 #[cfg(feature = "hardware")]
 use wallet_ops::hardware::{
@@ -32,15 +33,16 @@ use wallet_ops::hardware::{
 use wallet_ops::vault::{
     DesktopVaultStore, DesktopViewSession, HardwareProfileSession, VaultError,
 };
-use wallet_ops::{BlockedShieldRescueUtxoId, DesktopPrivateSpendAuthorization};
+#[cfg(feature = "hardware")]
+use wallet_ops::{HardwareExecutorAction, HardwareExecutorAuthorizationRequest};
+#[cfg(feature = "hardware")]
 use zeroize::Zeroizing;
 
 use crate::root::ui_helpers::dialog_footer;
 
-use super::super::private_action::{SponsoredApproval, UnshieldAssetKey};
+#[cfg(feature = "hardware")]
 use super::super::vault::hardware_device_label;
 use super::super::{WalletRoot, dialog_max_height, secondary_dialog_content_width};
-use super::dialog::{HardwareGasPaymentReview, HardwareSpendAuthorizationDialogContent};
 use super::intent::SpendAuthorizationIntent;
 use super::summary::SpendAuthorizationSummary;
 use super::summary_view::{
@@ -50,78 +52,57 @@ use super::summary_view::{
 };
 use super::{
     SPEND_AUTHORIZATION_DETAILS_TOGGLE, SPEND_AUTHORIZATION_DIALOG_WIDTH,
-    SPEND_AUTHORIZATION_ROW_GROUP_TOGGLE, spend_authorization_dialog_body,
+    SPEND_AUTHORIZATION_ROW_GROUP_TOGGLE,
 };
 
-#[derive(Clone)]
-#[cfg_attr(not(feature = "hardware"), allow(dead_code))]
-pub(in crate::root) enum HardwareSpendAuthorizationCompletion {
-    Continue(SpendAuthorizationIntent),
-    ExecutorWithGasPayer {
-        intent: SpendAuthorizationIntent,
-        payer: String,
-        password: Zeroizing<String>,
-        seed_session: Option<Arc<wallet_ops::vault::ProtectedSoftwareSeedSession>>,
-    },
-    PrivateSendSelfBroadcast {
-        key: UnshieldAssetKey,
-        vault_password: Zeroizing<String>,
-        authorization_limit: Option<SponsoredApproval>,
-        execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
-    },
-    PrivateUnshieldSelfBroadcast {
-        key: UnshieldAssetKey,
-        vault_password: Zeroizing<String>,
-        authorization_limit: Option<SponsoredApproval>,
-        execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
-    },
-    BlockedShieldRefund {
-        utxo_id: BlockedShieldRescueUtxoId,
-        vault_password: Zeroizing<String>,
-    },
+/// The device and network-specific actions bound to this review. A refreshed session on
+/// the same profile does not change the required approvals.
+#[cfg(feature = "hardware")]
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct HardwareSpendRequirements {
+    descriptor: HardwareDerivationDescriptor,
+    executor: Option<(u64, HardwareExecutorAction)>,
+    destination: Option<(u64, HardwareExecutorAction)>,
 }
 
-impl HardwareSpendAuthorizationCompletion {
-    pub(super) const fn is_walletconnect_request(&self) -> bool {
-        matches!(
-            self,
-            Self::Continue(SpendAuthorizationIntent::WalletConnectRequest { .. })
-        )
+#[cfg(feature = "hardware")]
+impl HardwareSpendRequirements {
+    pub(super) fn uses_trezor(&self) -> bool {
+        self.descriptor.device_kind == HardwareDeviceKind::Trezor
     }
 
-    pub(super) fn private_intent(&self) -> Option<SpendAuthorizationIntent> {
-        match self {
-            Self::Continue(intent) | Self::ExecutorWithGasPayer { intent, .. } => {
-                Some(intent.clone())
-            }
-            Self::PrivateSendSelfBroadcast {
-                key,
-                authorization_limit,
-                execution,
-                ..
-            } => Some(SpendAuthorizationIntent::PrivateSend(
-                *key,
-                *authorization_limit,
-                execution.clone(),
-                None,
-                None,
-            )),
-            Self::PrivateUnshieldSelfBroadcast {
-                key,
-                authorization_limit,
-                execution,
-                ..
-            } => Some(SpendAuthorizationIntent::PrivateUnshield(
-                *key,
-                *authorization_limit,
-                execution.clone(),
-                None,
-                None,
-            )),
-            Self::BlockedShieldRefund { .. } => None,
-        }
+    pub(super) const fn device_label(&self) -> &'static str {
+        hardware_device_label(self.descriptor.device_kind)
+    }
+
+    fn executor_requests(
+        &self,
+        root: &WalletRoot,
+        view: &Arc<DesktopViewSession>,
+    ) -> Result<Option<ExecutorRequests>, String> {
+        let request = |(chain_id, action): &(u64, HardwareExecutorAction)| {
+            root.executor_owner_for_public_chain(*chain_id)
+                .ok_or_else(|| {
+                    format!("Open the wallet on chain {chain_id} before authorizing this action.")
+                })?
+                .hardware_authorization_request(Arc::clone(view), action.clone())
+                .map_err(|error| error.to_string())
+        };
+        let Some(executor) = &self.executor else {
+            return Ok(None);
+        };
+        Ok(Some((
+            request(executor)?,
+            self.destination.as_ref().map(request).transpose()?,
+        )))
     }
 }
+
+#[cfg(feature = "hardware")]
+type ExecutorRequests = (
+    HardwareExecutorAuthorizationRequest,
+    Option<HardwareExecutorAuthorizationRequest>,
+);
 
 /// The passphrase input, when shown, takes the initial focus instead of the action.
 fn hardware_public_action_footer(passphrase_input_shown: bool) -> DialogFooter {
@@ -195,16 +176,24 @@ impl WalletRoot {
                 )
             })
         });
-        let handed_off = Rc::new(Cell::new(false));
         let attention = Self::spend_authorization_attention_lease(window, cx);
-        window.open_wallet_dialog(cx, move |dialog, window, cx| {
+        let execution = intent.gateway_execution().cloned();
+        // Network switches can remove the builder without running on_close.
+        let pending = cx.new(|_| Some(intent));
+        cx.observe_release_in(&pending, window, |root, pending, window, cx| {
+            root.clear_trezor_app_passphrase_input(window, cx);
+            if let Some(intent) = pending {
+                root.cancel_spend_authorization(intent, cx);
+            }
+        })
+        .detach();
+        let id = window.open_wallet_dialog(cx, move |dialog, window, cx| {
             let dialog_width =
                 (window.viewport_size().width * 0.92).min(SPEND_AUTHORIZATION_DIALOG_WIDTH);
             let content_width = secondary_dialog_content_width(dialog_width);
             let _ = &attention;
-            let close_root = root.clone();
             let submit_root = root.clone();
-            let close_intent = intent.clone();
+            let pending = pending.downgrade();
             let show_trezor_app_passphrase = root
                 .read(cx)
                 .current_session_needs_trezor_app_passphrase();
@@ -215,73 +204,24 @@ impl WalletRoot {
                 .max_h(dialog_max_height(window))
                 .title(app_strong_text("Authorize hardware public action"))
                 .footer(hardware_public_action_footer(show_trezor_app_passphrase))
-                .on_close({
-                    let handed_off = handed_off.clone();
-                    move |_event, window, cx| {
-                        close_root.update(cx, |root, cx| {
-                            root.clear_trezor_app_passphrase_input(window, cx);
-                            if !handed_off.get() {
-                                root.cancel_spend_authorization(&close_intent, cx);
-                            }
-                        });
-                    }
-                })
-                .on_ok({
-                    let intent = intent.clone();
-                    let handed_off = handed_off.clone();
-                    move |_event, window, cx| {
-                        let intent = intent.clone();
-                        if !intent.approve_gateway_review(submit_root.read(cx)) { return true; }
-                        handed_off.set(true);
-                        submit_root.update(cx, |root, cx| {
-                            if let SpendAuthorizationIntent::PublicSwapSource {
-                                view,
-                                command,
-                                private_authorization,
-                            } = intent
-                            {
-                                let Some(private_authorization) = private_authorization.borrow_mut().take() else {
-                                    return;
-                                };
-                                // Closing this dialog clears the passphrase input before the deferred handoff.
-                                #[cfg(feature = "hardware")]
-                                let (trezor_app_passphrase, trezor_pin_matrix_provider) = {
-                                    let session = root.view_session.as_ref()
-                                        .and_then(|view| view.hardware_profile_session()).cloned();
-                                    let passphrase = session.as_ref().and_then(|session| {
-                                        root.read_trezor_app_passphrase_for_hardware_session(session, window, cx)
-                                    });
-                                    let pin = session.as_ref()
-                                        .filter(|session| session.device_kind == HardwareDeviceKind::Trezor)
-                                        .map(|_| root.trezor_pin_matrix_provider_for_operation(window, cx));
-                                    (passphrase, pin)
-                                };
-                                #[cfg(not(feature = "hardware"))]
-                                let (trezor_app_passphrase, trezor_pin_matrix_provider) = (None, None);
-                                window.defer(cx, move |window, cx| {
-                                    view.update(cx, |view, cx| {
-                                        view.continue_authorized_public_swap(
-                                            &command,
-                                            private_authorization,
-                                            Some(DesktopPrivateSpendAuthorization::HardwarePublic),
-                                            trezor_app_passphrase,
-                                            trezor_pin_matrix_provider,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                });
-                            } else {
-                                root.continue_authorized_spend(
-                                    intent,
-                                    DesktopPrivateSpendAuthorization::HardwarePublic,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        });
-                        true
-                    }
+                .on_ok(move |_event, window, cx| {
+                    let Ok(Some(intent)) = pending.update(cx, |intent, _| intent.take()) else {
+                        return true;
+                    };
+                    submit_root.update(cx, |root, cx| {
+                        if intent.gateway_execution().is_none_or(|execution| root.gateway_review_current(execution))
+                            && intent.approve_gateway_review(root) {
+                            root.continue_authorized_spend(
+                                intent,
+                                DesktopPrivateSpendAuthorization::HardwarePublic,
+                                window,
+                                cx,
+                            );
+                        } else {
+                            root.cancel_spend_authorization(&intent, cx);
+                        }
+                    });
+                    true
                 })
                 .child(div()
                     .w(content_width)
@@ -341,6 +281,11 @@ impl WalletRoot {
                             .whitespace_normal(),
                     ))
         });
+        if let Some(execution) = execution {
+            cx.defer_in(window, move |root, _, _| {
+                root.bind_gateway_review(&execution, id);
+            });
+        }
         #[cfg(feature = "hardware")]
         Self::focus_trezor_app_passphrase_on_open(window, cx);
     }
@@ -348,7 +293,7 @@ impl WalletRoot {
     /// Focuses a review's Trezor app passphrase input when it opens. While the input shows, the
     /// footer's action doesn't take focus.
     #[cfg(feature = "hardware")]
-    fn focus_trezor_app_passphrase_on_open(window: &Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn focus_trezor_app_passphrase_on_open(window: &Window, cx: &mut Context<'_, Self>) {
         cx.defer_in(window, |root, window, cx| {
             if root.current_session_needs_trezor_app_passphrase() {
                 root.hardware_profile
@@ -360,129 +305,7 @@ impl WalletRoot {
         });
     }
 
-    pub(super) fn hardware_gas_payment_review(
-        &mut self,
-        completion: &HardwareSpendAuthorizationCompletion,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<HardwareGasPaymentReview> {
-        let intent = completion.private_intent()?;
-        if !matches!(
-            intent.hardware_executor_action(self),
-            Some(wallet_ops::HardwareExecutorAction::GasPayment { .. })
-        ) {
-            return None;
-        }
-        match intent {
-            SpendAuthorizationIntent::PrivateSend(key, ..) => {
-                let draft = self.send_spend_draft(key, cx)?;
-                Some(HardwareGasPaymentReview {
-                    form: self.send_forms.get(&key)?.recipient_input.entity_id(),
-                    recipient: draft.recipient,
-                    amount: draft.amount,
-                    payer: draft.self_broadcast_public_account_uuid,
-                    funding: draft.self_broadcast_funding,
-                    gas_fee: draft.self_broadcast_gas_fee,
-                    incentive: draft.sponsored_incentive,
-                    fee_mode: draft.fee_mode,
-                    unwrap: false,
-                    top_up: None,
-                })
-            }
-            SpendAuthorizationIntent::PrivateUnshield(key, ..) => {
-                let draft = self.unshield_spend_draft(key, cx)?;
-                Some(HardwareGasPaymentReview {
-                    form: self.unshield_forms.get(&key)?.recipient_input.entity_id(),
-                    recipient: draft.recipient.to_string(),
-                    amount: draft.amount,
-                    payer: draft.self_broadcast_public_account_uuid,
-                    funding: draft.self_broadcast_funding,
-                    gas_fee: draft.self_broadcast_gas_fee,
-                    incentive: draft.sponsored_incentive,
-                    fee_mode: draft.fee_mode,
-                    unwrap: draft.unwrap,
-                    top_up: draft.native_top_up,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    pub(in crate::root) fn open_hardware_spend_authorization_dialog(
-        &mut self,
-        completion: HardwareSpendAuthorizationCompletion,
-        summary: SpendAuthorizationSummary,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(descriptor) = self.selected_hardware_descriptor() else {
-            self.set_vault_error(
-                "Selected wallet is missing its hardware derivation descriptor",
-                cx,
-            );
-            return;
-        };
-        let root = cx.entity();
-        let device_label = hardware_device_label(descriptor.device_kind);
-        let dapp_request = completion.is_walletconnect_request();
-        let gas_review = self.hardware_gas_payment_review(&completion, cx);
-        let dialog_title = summary.title.to_string();
-        let title_network = summary.title_network;
-        let content = cx.new(|_cx| {
-            HardwareSpendAuthorizationDialogContent::new(
-                root.clone(),
-                completion,
-                gas_review,
-                summary,
-                device_label,
-            )
-        });
-        let attention = Self::spend_authorization_attention_lease(window, cx);
-        window.open_wallet_dialog(cx, move |dialog, window, cx| {
-            let dialog_width =
-                (window.viewport_size().width * 0.92).min(SPEND_AUTHORIZATION_DIALOG_WIDTH);
-            let content_width = secondary_dialog_content_width(dialog_width);
-            let _ = &attention;
-            let footer = content.read(cx).render_footer(&content, cx);
-            let close_content = content.clone();
-            let close_root = root.clone();
-            dialog
-                .w(dialog_width)
-                .max_h(dialog_max_height(window))
-                .title(spend_authorization_title(&dialog_title, title_network))
-                .on_ok({
-                    let content = content.clone();
-                    move |event, window, cx| {
-                        if dapp_request {
-                            return crate::root::ui_helpers::confirm_focused_control(
-                                event, window, cx,
-                            );
-                        }
-                        content.update(cx, |content, cx| content.start(window, cx));
-                        false
-                    }
-                })
-                .on_close(move |_event, window, cx| {
-                    close_content.update(cx, HardwareSpendAuthorizationDialogContent::cancel);
-                    close_root.update(cx, |root, cx| {
-                        root.clear_trezor_app_passphrase_input(window, cx);
-                        root.clear_trezor_pin_matrix_prompt(cx);
-                    });
-                })
-                .child(spend_authorization_dialog_body(
-                    content.clone(),
-                    content_width,
-                    window,
-                ))
-                // The footer stays in view while the content scrolls.
-                .footer(footer.w(content_width))
-        });
-        // A dApp review's own controls come first, as in its footer.
-        #[cfg(feature = "hardware")]
-        if !dapp_request {
-            Self::focus_trezor_app_passphrase_on_open(window, cx);
-        }
-    }
-
+    #[cfg(feature = "hardware")]
     pub(in crate::root) fn selected_hardware_descriptor(
         &self,
     ) -> Option<HardwareDerivationDescriptor> {
@@ -494,24 +317,90 @@ impl WalletRoot {
     }
 
     #[cfg(feature = "hardware")]
+    pub(super) fn hardware_spend_requirements(
+        &self,
+        intent: &SpendAuthorizationIntent,
+    ) -> Result<HardwareSpendRequirements, String> {
+        let descriptor = self
+            .selected_hardware_descriptor()
+            .ok_or("Selected wallet is missing its hardware derivation descriptor")?;
+        if self.vault_store.is_none() {
+            return Err("Wallet vault storage is unavailable".into());
+        }
+        let view = self
+            .view_session
+            .as_ref()
+            .ok_or("Unlock the wallet vault before authorizing a spend")?;
+        view.hardware_profile_session()
+            .ok_or("Unlock the matching hardware profile before authorizing a spend")?
+            .verify_descriptor(&descriptor)
+            .map_err(|error| error.to_string())?;
+        let executor = self.reviewed_executor_action(intent)?;
+        let destination = match intent {
+            SpendAuthorizationIntent::PrivateSwap(_, command) => {
+                command.hardware_destination_action()
+            }
+            _ => None,
+        };
+        let requirements = HardwareSpendRequirements {
+            descriptor,
+            executor,
+            destination,
+        };
+        // Ask both owners to check the session and action before collecting any credentials.
+        let _ = requirements.executor_requests(self, view)?;
+        Ok(requirements)
+    }
+
+    #[cfg(feature = "hardware")]
+    fn reviewed_executor_action(
+        &self,
+        intent: &SpendAuthorizationIntent,
+    ) -> Result<Option<(u64, HardwareExecutorAction)>, String> {
+        use SpendAuthorizationIntent as Intent;
+
+        let chain_id = match intent {
+            Intent::WalletConnectRequest {
+                request_key,
+                review_token,
+                ..
+            } => {
+                return self
+                    .walletconnect_hardware_executor_action(request_key, *review_token)
+                    .map(Some)
+                    .ok_or_else(|| {
+                        "The request changed or its chain is unavailable. Review it again.".into()
+                    });
+            }
+            // A setup sent again on the destination network uses that network's owner.
+            Intent::PrivateSwap(_, command) => command.hardware_executor_chain(),
+            Intent::PublicSwap(_, command) => command.hardware_executor_chain(),
+            Intent::StealthAccounts(_, command) => command.session().chain_id,
+            Intent::PublicSend(draft) => draft.chain_id,
+            Intent::PublicShield(draft) => draft.chain_id,
+            Intent::Governance(draft) => draft.context.chain_id,
+            Intent::PrivateSend(key, ..)
+            | Intent::PrivateUnshield(key, ..)
+            | Intent::ExecutorUnshield(key, ..)
+            | Intent::PrepareExecutorUnshield(key, ..) => key.chain_id,
+            Intent::BlockedShieldRefund(_) => self.last_evm_chain,
+            Intent::TronSend(_) => return Ok(None),
+        };
+        Ok(intent
+            .hardware_executor_action(self)
+            .map(|action| (chain_id, action)))
+    }
+
+    #[cfg(feature = "hardware")]
     pub(super) fn start_hardware_spend_authorization_task(
-        &mut self,
-        completion: &HardwareSpendAuthorizationCompletion,
+        &self,
+        requirements: &HardwareSpendRequirements,
+        executor_payer: Option<(&str, &DesktopPrivateSpendAuthorization)>,
+        trezor_pin_matrix_provider: Option<TrezorPinMatrixProvider>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<tokio::task::JoinHandle<HardwareSpendAuthorizationTaskOutput>, Arc<str>> {
-        if let Some(intent @ SpendAuthorizationIntent::PublicSwap(..)) = completion.private_intent()
-            && !intent.private_review_current(self)
-        {
-            return Err(Arc::from(
-                "The swap source or destination changed. Close this dialog and review the swap again.",
-            ));
-        }
-        let Some(descriptor) = self.selected_hardware_descriptor() else {
-            return Err(Arc::from(
-                "Selected wallet is missing its hardware derivation descriptor",
-            ));
-        };
+        let descriptor = requirements.descriptor.clone();
         let Some(store) = self.vault_store.clone() else {
             return Err(Arc::from("Wallet vault storage is unavailable"));
         };
@@ -525,112 +414,45 @@ impl WalletRoot {
                 "Unlock the matching hardware profile before authorizing a spend",
             ));
         };
-        let executor_action = match completion.private_intent() {
-            Some(SpendAuthorizationIntent::WalletConnectRequest {
-                request_key,
-                review_token,
-                ..
-            }) => {
-                let action = self
-                    .walletconnect_hardware_executor_action(&request_key, review_token)
-                    .ok_or_else(|| {
-                        Arc::<str>::from(
-                            "The request changed or its chain is unavailable. Review it again.",
-                        )
-                    })?;
-                Some(action)
-            }
-            Some(intent) => {
-                // A swap's setup sent again on its destination network is approved by that
-                // network's owner.
-                let chain_id = match &intent {
-                    SpendAuthorizationIntent::PrivateSwap(_, command) => {
-                        command.hardware_executor_chain()
-                    }
-                    SpendAuthorizationIntent::PublicSwap(_, command) => {
-                        command.hardware_executor_chain()
-                    }
-                    _ => self.last_evm_chain,
-                };
-                intent
-                    .hardware_executor_action(self)
-                    .map(|action| (chain_id, action))
-            }
-            None => None,
-        };
-        let executor_request = executor_action
-            .map(|(chain_id, action)| {
-                self.executor_owner_for_public_chain(chain_id)
-                    .ok_or_else(|| {
-                        Arc::<str>::from(
-                            "Open the wallet and chain before authorizing this account",
-                        )
-                    })?
-                    .hardware_authorization_request(Arc::clone(&view_session), action)
-                    .map_err(|error| Arc::<str>::from(error.to_string()))
-            })
-            .transpose()?;
-        // A private Bridge swap also signs for its stealth account on the destination network,
-        // approved in the same device session.
-        let destination_request = match completion.private_intent() {
-            Some(SpendAuthorizationIntent::PrivateSwap(_, command)) => command
-                .hardware_destination_action()
-                .map(|(chain_id, action)| {
-                    self.executor_owner_for_public_chain(chain_id)
-                        .ok_or_else(|| {
-                            Arc::<str>::from(
-                                "Wait for the swap's destination network to load before authorizing this swap",
-                            )
-                        })?
-                        .hardware_authorization_request(Arc::clone(&view_session), action)
-                        .map_err(|error| Arc::<str>::from(error.to_string()))
-                })
-                .transpose()?,
-            _ => None,
-        };
-        let gas_payer = if let HardwareSpendAuthorizationCompletion::ExecutorWithGasPayer {
-            payer,
-            password,
-            seed_session,
-            ..
-        } = completion
-        {
-            Some((payer.clone(), password.clone(), seed_session.clone()))
+        let mut requests = requirements.executor_requests(self, &view_session)?;
+        let gas_payer = if let Some((payer, credential)) = executor_payer {
+            let (DesktopPrivateSpendAuthorization::VaultPassword(password)
+            | DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed { password, .. }) =
+                credential
+            else {
+                return Err(
+                    "Authorize the selected software gas payer with its vault password".into(),
+                );
+            };
+            Some((
+                payer.to_owned(),
+                password.clone(),
+                credential.protected_seed_session(),
+            ))
         } else {
             None
         };
         let trezor_app_passphrase =
             self.read_trezor_app_passphrase_for_hardware_session(&hardware_session, window, cx);
-        let trezor_pin_matrix_provider =
-            if hardware_session.device_kind == HardwareDeviceKind::Trezor {
-                Some(self.trezor_pin_matrix_provider_for_operation(window, cx))
-            } else {
-                None
-            };
         Ok(self.runtime.spawn(async move {
-            let executor_request = if let Some((payer, password, seed_session)) = gas_payer {
-                let request = executor_request.ok_or_else(|| {
+            if let Some((payer, password, seed_session)) = gas_payer {
+                let (request, destination) = requests.ok_or_else(|| {
                     HardwareSpendAuthorizationError::Executor(
                         "Executor approval is unavailable".into(),
                     )
                 })?;
-                Some(
-                    tokio::task::spawn_blocking(move || {
-                        request.with_gas_payer(payer, password, seed_session)
-                    })
-                    .await
-                    .map_err(|_| {
-                        HardwareSpendAuthorizationError::Executor(
-                            "Gas-payer authorization task failed. Try again.".into(),
-                        )
-                    })?
-                    .map_err(|error| {
-                        HardwareSpendAuthorizationError::Executor(error.to_string())
-                    })?,
-                )
-            } else {
-                executor_request
-            };
+                let request = tokio::task::spawn_blocking(move || {
+                    request.with_gas_payer(payer, password, seed_session)
+                })
+                .await
+                .map_err(|_| {
+                    HardwareSpendAuthorizationError::Executor(
+                        "Gas-payer authorization task failed. Try again.".into(),
+                    )
+                })?
+                .map_err(|error| HardwareSpendAuthorizationError::Executor(error.to_string()))?;
+                requests = Some((request, destination));
+            }
             derive_hardware_spend_authorization(
                 store,
                 view_session,
@@ -638,7 +460,7 @@ impl WalletRoot {
                 descriptor,
                 trezor_app_passphrase,
                 trezor_pin_matrix_provider,
-                executor_request.map(|request| (request, destination_request)),
+                requests,
             )
             .await
         }))
@@ -668,68 +490,6 @@ impl WalletRoot {
             .end_hardware_preview_unless(refreshed.hardware_profile_session());
         self.view_session = Some(refreshed);
         cx.notify();
-    }
-
-    pub(super) fn request_private_send_hardware_authorization_with_gas_password(
-        &mut self,
-        key: UnshieldAssetKey,
-        vault_password: Zeroizing<String>,
-        authorization_limit: Option<&SponsoredApproval>,
-        execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(mut draft) = self.send_spend_draft(key, cx) else {
-            if let Some(execution) = execution {
-                self.reject_gateway_private_authorization(&execution, cx);
-            }
-            return;
-        };
-        draft.sponsored_authorization_limit = authorization_limit.map(|approval| approval.limit);
-        let summary = super::super::private_action::private_send_authorization_summary(&draft)
-            .with_privacy_hints(self.send_privacy_presentation(key));
-        self.open_hardware_spend_authorization_dialog(
-            HardwareSpendAuthorizationCompletion::PrivateSendSelfBroadcast {
-                key,
-                vault_password,
-                authorization_limit: authorization_limit.copied(),
-                execution,
-            },
-            summary,
-            window,
-            cx,
-        );
-    }
-
-    pub(super) fn request_private_unshield_hardware_authorization_with_gas_password(
-        &mut self,
-        key: UnshieldAssetKey,
-        vault_password: Zeroizing<String>,
-        authorization_limit: Option<&SponsoredApproval>,
-        execution: Option<wallet_ops::gateway::GatewayDraftExecution>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(mut draft) = self.unshield_spend_draft(key, cx) else {
-            if let Some(execution) = execution {
-                self.reject_gateway_private_authorization(&execution, cx);
-            }
-            return;
-        };
-        draft.sponsored_authorization_limit = authorization_limit.map(|approval| approval.limit);
-        let summary = super::super::private_action::private_unshield_authorization_summary(&draft)
-            .with_privacy_hints(self.unshield_privacy_presentation(key));
-        self.open_hardware_spend_authorization_dialog(
-            HardwareSpendAuthorizationCompletion::PrivateUnshieldSelfBroadcast {
-                key,
-                vault_password,
-                authorization_limit: authorization_limit.copied(),
-                execution,
-            },
-            summary,
-            window,
-            cx,
-        );
     }
 }
 
@@ -797,10 +557,7 @@ async fn derive_hardware_spend_authorization(
     descriptor: HardwareDerivationDescriptor,
     trezor_app_passphrase: Option<Zeroizing<String>>,
     trezor_pin_matrix_provider: Option<TrezorPinMatrixProvider>,
-    executor_requests: Option<(
-        wallet_ops::HardwareExecutorAuthorizationRequest,
-        Option<wallet_ops::HardwareExecutorAuthorizationRequest>,
-    )>,
+    executor_requests: Option<ExecutorRequests>,
 ) -> HardwareSpendAuthorizationTaskOutput {
     if let Some((request, destination)) = &executor_requests {
         for request in std::iter::once(request).chain(destination) {

@@ -17,42 +17,39 @@ impl WalletRoot {
         lease
     }
 
-    pub(super) fn open_spend_authorization_dialog(
-        &self,
-        intent: SpendAuthorizationIntent,
-        summary: SpendAuthorizationSummary,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.open_spend_authorization_dialog_with_review(intent, summary, None, window, cx);
-    }
-
     pub(in crate::root) fn open_prepared_spend_review(
-        &self,
+        &mut self,
         intent: SpendAuthorizationIntent,
         summary: SpendAuthorizationSummary,
         authorization: DesktopPrivateSpendAuthorization,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(terms) = self.admit_spend(&intent, window, cx) else {
+            return;
+        };
         intent.private_attention(
             "Review in the desktop app",
             "Review the updated transaction terms before signing.",
         );
-        self.open_spend_authorization_dialog_with_review(
+        self.open_review_dialog(
             intent,
             summary,
-            Some((self.current_spend_authorization_scope(), authorization)),
+            ReviewStart::Review {
+                terms,
+                cached: None,
+                prepared: Some(Box::new(authorization)),
+            },
             window,
             cx,
         );
     }
 
-    pub(super) fn open_spend_authorization_dialog_with_review(
+    pub(super) fn open_review_dialog(
         &self,
         intent: SpendAuthorizationIntent,
         summary: SpendAuthorizationSummary,
-        review_authorization: Option<(SpendAuthorizationScope, DesktopPrivateSpendAuthorization)>,
+        start: ReviewStart,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<SpendAuthorizationDialogContent> {
@@ -64,52 +61,76 @@ impl WalletRoot {
         let lease = Rc::new(Cell::new(true));
         let identity = Rc::downgrade(&lease);
         let attention = Self::spend_authorization_attention_lease(window, cx);
+        let execution = intent.gateway_execution().cloned();
         let content = cx.new(|cx| {
             let mut content = SpendAuthorizationDialogContent::new(
                 root,
                 intent,
                 summary,
+                start,
                 initial_lifetime,
                 identity,
                 window,
                 cx,
             );
-            content.review_authorization = review_authorization;
+
             content.device_auth = device_auth;
             content
         });
         let focus_content = content.clone();
         let dialog_content = content.clone();
-        window.open_wallet_dialog(cx, move |dialog, window, cx| {
+        let builder_alive = Self::watch_review_removal(&content, window, cx);
+        let id = window.open_wallet_dialog(cx, move |dialog, window, cx| {
             let dialog_width = spend_authorization_dialog_width(window);
             let content_width = secondary_dialog_content_width(dialog_width);
             let close_content = dialog_content.clone();
             let identity = Rc::downgrade(&lease);
-            let _ = &attention;
+            let _ = (&attention, &builder_alive);
             dialog
                 .w(dialog_width)
                 .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height(window))
                 .title(spend_authorization_title(&dialog_title, title_network))
-                .on_close(move |_event, _window, cx| {
+                .on_close(move |_event, window, cx| {
                     if let Some(open) = identity.upgrade() {
                         open.set(false);
                     }
-                    close_content.update(cx, SpendAuthorizationDialogContent::cancel);
+                    close_content.update(cx, |dialog, cx| dialog.removed(window, cx));
                 })
                 .child(dialog_content.clone())
                 // The footer stays in view while the content scrolls.
                 .footer(
                     dialog_content
                         .read(cx)
-                        .render_footer(&dialog_content)
+                        .render_footer(&dialog_content, cx)
                         .w(content_width)
                         .max_w_full(),
                 )
         });
-        cx.defer_in(window, move |_root, window, cx| {
+        content.update(cx, |dialog, _| dialog.dialog_id = Some(id));
+        if let Some(execution) = execution {
+            self.bind_gateway_review(&execution, id);
+        }
+        window.defer(cx, move |window, cx| {
             focus_content.update(cx, |content, cx| content.focus_password(window, cx));
         });
         content
+    }
+
+    fn watch_review_removal(
+        content: &Entity<SpendAuthorizationDialogContent>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<()> {
+        // Only the builder owns this marker. Network switches can skip on_close, and
+        // rendered controls can retain the dialog entity until the next frame.
+        let builder_alive = cx.new(|_| ());
+        let released = content.clone();
+        window
+            .observe_release(&builder_alive, cx, move |(), window, cx| {
+                released.update(cx, |dialog, cx| dialog.removed(window, cx));
+            })
+            .detach();
+        builder_alive
     }
 }

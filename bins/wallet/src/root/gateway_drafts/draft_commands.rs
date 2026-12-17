@@ -54,6 +54,7 @@ impl WalletRoot {
                     return;
                 };
                 if let Some(execution) = record.execution.clone() {
+                    let review_dialog = record.review_dialog;
                     drop(book);
                     if execution.snapshot().private.is_some() && execution.generation().is_some() {
                         return; // Private operations use execution-scoped controls.
@@ -68,17 +69,12 @@ impl WalletRoot {
                             }
                         }
                     } else {
-                        let reviewing =
-                            execution.snapshot().status == GatewayDraftStatus::Attention;
-                        execution.cancel_review();
-                        let owns_visible_review = execution.snapshot().private.is_none()
-                            || self.gateway_private_form(&execution).is_some();
-                        if reviewing
-                            && execution.snapshot().status == GatewayDraftStatus::Failed
-                            && owns_visible_review
-                        {
-                            // Closing this review also releases the desktop dialog for an explicit retry.
-                            window.close_dialog(cx);
+                        if execution.snapshot().status != GatewayDraftStatus::Attention {
+                            return;
+                        }
+                        execution.cancel_authorization();
+                        if let Some(id) = review_dialog {
+                            window.close_dialog_by_id(id, cx);
                         }
                         self.release_gateway_private_form(&execution, cx);
                     }

@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::{
     WindowExt,
     button::Button,
-    dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance, DialogFooter},
+    dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance, DialogFooter, DialogId},
 };
 
 const ENTER_ACTIVATES_KEY_CONTEXT: &str = "WalletEnterActivates";
@@ -265,7 +265,7 @@ fn track_dialog(window: &Window, cx: &mut App) -> impl Fn(&App) -> bool + use<> 
 /// backdrop below every open dialog.
 pub trait WalletDialogExt {
     /// [`WindowExt::open_dialog`] with [`DialogEntrance::None`].
-    fn open_wallet_dialog<F>(&mut self, cx: &mut App, build: F)
+    fn open_wallet_dialog<F>(&mut self, cx: &mut App, build: F) -> DialogId
     where
         F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static;
 
@@ -277,7 +277,7 @@ pub trait WalletDialogExt {
 
 impl WalletDialogExt for Window {
     #[allow(clippy::disallowed_methods, reason = "this is the sanctioned wrapper")]
-    fn open_wallet_dialog<F>(&mut self, cx: &mut App, build: F)
+    fn open_wallet_dialog<F>(&mut self, cx: &mut App, build: F) -> DialogId
     where
         F: Fn(Dialog, &mut Self, &mut App) -> Dialog + 'static,
     {
@@ -290,7 +290,7 @@ impl WalletDialogExt for Window {
             } else {
                 dialog
             }
-        });
+        })
     }
 
     #[allow(clippy::disallowed_methods, reason = "this is the sanctioned wrapper")]

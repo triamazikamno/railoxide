@@ -181,6 +181,7 @@ pub(super) fn with_approved_swap_view_and_rpc(
         cx,
         rpc,
         Some(test_approval()),
+        false,
         |root, swaps, executors, operation, runtime, _, cx| {
             test(root, swaps, executors, operation, runtime, cx);
         },
@@ -200,7 +201,24 @@ pub(super) fn with_swap_view_and_store(
         &mut gpui::VisualTestContext,
     ),
 ) {
-    swap_view_fixture(cx, rpc, None, test);
+    swap_view_fixture(cx, rpc, None, false, test);
+}
+
+fn swap_fixture_root(
+    path: &std::path::Path,
+    runtime: &tokio::runtime::Runtime,
+    hardware: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<WalletRoot> {
+    let root = crate::root::tests::public_accounts::fixture_root(path, runtime, window, cx);
+    // The executor owner and desktop review must share the same logical profile.
+    if hardware {
+        root.update(cx, |root, _| {
+            crate::root::spend_authorization::tests::mixed::hardware_wallet(root);
+        });
+    }
+    root
 }
 
 /// The swap view over an account reserved for a private swap. With `approval`, the
@@ -210,6 +228,7 @@ pub(super) fn swap_view_fixture(
     cx: &mut TestAppContext,
     rpc: Option<reqwest::Url>,
     approval: Option<SwapApproval>,
+    hardware: bool,
     test: impl FnOnce(
         &Entity<WalletRoot>,
         &Entity<PrivateSwapsView>,
@@ -243,15 +262,11 @@ pub(super) fn swap_view_fixture(
     });
     let mut fixture = None;
     let (host, cx) = cx.add_window_view(|window, cx| {
-        let root = crate::root::tests::public_accounts::fixture_root(&path, &runtime, window, cx);
-        let view = root.read(cx).view_session.clone().unwrap();
-        let vault = root.read(cx).vault_store.clone().unwrap();
-        let mut chain = root
-            .read(cx)
-            .effective_chain_configs
-            .get(1)
-            .unwrap()
-            .clone();
+        let root = swap_fixture_root(&path, &runtime, hardware, window, cx);
+        let wallet = root.read(cx);
+        let view = wallet.view_session.clone().unwrap();
+        let vault = wallet.vault_store.clone().unwrap();
+        let mut chain = wallet.effective_chain_configs.get(1).unwrap().clone();
         chain.rpc_route = wallet_ops::RpcChainRoute::new(
             1,
             vec![rpc.unwrap_or_else(|| "http://127.0.0.1:1".parse::<reqwest::Url>().unwrap())],

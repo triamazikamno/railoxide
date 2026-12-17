@@ -267,12 +267,10 @@ impl WalletRoot {
         {
             content = content.child(render_walletconnect_approval_stepper(progress));
         }
-        if let Some(error) = self.walletconnect.error.as_ref() {
-            content = content.child(
-                Alert::error("walletconnect-request-dialog-error", error.to_string()).small(),
-            );
-        }
-        content
+        content.children(intent_render::render_walletconnect_request_error(
+            request,
+            self.walletconnect.error.as_deref(),
+        ))
     }
 
     pub(in crate::root::walletconnect) fn render_walletconnect_request_footer(

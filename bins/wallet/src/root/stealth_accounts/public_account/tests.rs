@@ -6,6 +6,7 @@ use gpui::{
     TestAppContext, VisualTestContext, WeakEntity, Window, div,
 };
 use gpui_component::{Root, WindowExt};
+use gpui_kit::test::TestWindowExt as _;
 use ui::dialog::WalletDialogExt as _;
 use wallet_ops::{
     BlockedShieldRefundGasReadiness, BlockedShieldRescueBlocker, BlockedShieldRescueInfo,
@@ -1468,14 +1469,14 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
     let command = panel.read_with(cx, |panel, _| panel.pending_authorization.clone().unwrap());
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
-            root.finish_spend_authorization(
+            root.continue_authorized_spend(
                 SpendAuthorizationIntent::StealthAccounts(panel.clone(), command),
-                Zeroizing::new(PASSWORD.into()),
-                SpendAuthorizationLifetime::Once,
+                wallet_ops::DesktopPrivateSpendAuthorization::VaultPassword(Zeroizing::new(
+                    PASSWORD.into(),
+                )),
                 window,
                 cx,
-            )
-            .unwrap();
+            );
             root.selected_network = crate::root::SelectedNetwork::Evm(137);
             root.last_evm_chain = 137;
         });
@@ -1787,11 +1788,7 @@ fn refund_opens_the_guided_dialog_before_authorization(cx: &mut TestAppContext) 
 
     press_refund(root, cx);
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-continue")
-            .is_some(),
-        "Refund must open the refund dialog"
-    );
+    assert!(refund_shown(cx), "Refund must open the refund dialog");
     assert!(!authorization_requested(root, cx));
     assert_eq!(gas_checks_started(root, cx), started + 1);
 
@@ -1804,11 +1801,7 @@ fn refund_opens_the_guided_dialog_before_authorization(cx: &mut TestAppContext) 
             .is_err()
     );
     click_refund_control("wallet-blocked-shield-refund-continue", cx);
-    assert!(
-        cx.debug_bounds("wallet-blocked-shield-refund-continue")
-            .is_some(),
-        "the refund dialog must stay"
-    );
+    assert!(refund_shown(cx), "the refund dialog must stay");
     assert!(!authorization_requested(root, cx));
     let press_enter = |cx: &mut VisualTestContext| {
         cx.simulate_keystrokes("enter");
@@ -1828,6 +1821,16 @@ fn refund_opens_the_guided_dialog_before_authorization(cx: &mut TestAppContext) 
     press_enter(cx);
     assert!(refund_shown(cx), "Enter must keep the ready dialog");
     assert!(!authorization_requested(root, cx));
+
+    // The origin can disappear after lookup. Refusal must show a reason on the refund
+    // step and leave Refund… available for another attempt once the origin returns.
+    root.update(cx, |root, _| root.public_accounts.clear());
+    click_refund_control("wallet-blocked-shield-refund-continue", cx);
+    assert!(!authorization_requested(root, cx));
+    cx.update(|window, _| {
+        window.find("wallet-blocked-shield-refund-error-copy");
+    });
+    root.update(cx, |root, _| root.public_accounts.push(origin));
     click_refund_control("wallet-blocked-shield-refund-continue", cx);
     assert!(authorization_requested(root, cx));
     assert!(!refund_shown(cx));
@@ -2161,13 +2164,12 @@ fn refund_adds_a_stealth_origin_to_public_from_the_dialog(cx: &mut TestAppContex
     );
 
     // A Stealth accounts job, such as Restore, turns Add to Public away, so the step waits.
-    let in_public_status = |cx: &VisualTestContext| {
+    let in_public_step = |cx: &VisualTestContext| {
         root.read_with(cx, |root, cx| {
             root.blocked_shield_refund_dialog_steps(REFUND_UTXO, cx)
         })
         .in_public
         .expect("a stealth origin has an In Public step")
-        .status
     };
     let busy = runtime.spawn(std::future::pending::<()>());
     panel.update(cx, |panel, cx| {
@@ -2175,7 +2177,10 @@ fn refund_adds_a_stealth_origin_to_public_from_the_dialog(cx: &mut TestAppContex
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(in_public_status(cx), "Waits for Stealth accounts to finish");
+    assert_eq!(
+        in_public_step(cx).status,
+        "Waits for Stealth accounts to finish"
+    );
     click_refund_control("wallet-blocked-shield-refund-add-to-public", cx);
     assert!(
         panel.read_with(cx, |panel, _| panel.pending_authorization.is_none()),
@@ -2187,25 +2192,22 @@ fn refund_adds_a_stealth_origin_to_public_from_the_dialog(cx: &mut TestAppContex
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(in_public_status(cx), "Not in Public yet");
+    assert_eq!(in_public_step(cx).status, "Not in Public yet");
+
+    // Admission errors belong to the refund dialog while Stealth accounts is closed.
+    let metadata = root.update(cx, |root, _| std::mem::take(&mut root.wallet_metadata));
+    click_refund_control("wallet-blocked-shield-refund-add-to-public", cx);
+    let refused = in_public_step(cx);
+    assert_eq!(refused.mark, PublicActionStepStatus::Error);
+    assert!(refused.hint.is_some());
+    assert!(panel.read_with(cx, |panel, _| panel.pending_authorization.is_none()));
+    root.update(cx, |root, _| root.wallet_metadata = metadata);
 
     click_refund_control("wallet-blocked-shield-refund-add-to-public", cx);
-    let command = panel
-        .read_with(cx, |panel, _| panel.pending_authorization.clone())
-        .expect("Add to Public… requests its authorization");
     let generation = root.read_with(cx, |root, _| root.blocked_shield_rescue_lookup_generation);
-    cx.update(|window, cx| {
-        root.update(cx, |root, cx| {
-            root.finish_spend_authorization(
-                SpendAuthorizationIntent::StealthAccounts(panel.clone(), command),
-                Zeroizing::new(PASSWORD.into()),
-                SpendAuthorizationLifetime::Once,
-                window,
-                cx,
-            )
-            .unwrap();
-        });
-    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_input(PASSWORD);
+    cx.simulate_keystrokes("enter");
     let registered = || {
         records
             .records()

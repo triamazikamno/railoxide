@@ -26,6 +26,7 @@ impl WalletConnectRequestUi {
             operation: None,
             key: walletconnect_request_key(&item.topic, item.id),
             review_token: helpers::walletconnect_request_id_seed(),
+            admission_error: None,
             binding: DappRequestBinding::from_walletconnect_session(session),
             session_identity: DappSessionIdentity::walletconnect(session.session_uuid.clone()),
             parsed,

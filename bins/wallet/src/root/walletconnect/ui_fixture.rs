@@ -278,6 +278,7 @@ pub(super) fn request_from_params(
     Some(WalletConnectRequestUi {
         key: KEY.to_owned(),
         review_token: 1,
+        admission_error: None,
         binding: DappRequestBinding {
             account: Some(DappRequestAccount {
                 public_account_uuid: account.public_account_uuid.clone(),

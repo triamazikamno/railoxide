@@ -105,6 +105,7 @@ pub(in crate::root::walletconnect) fn gateway_pending_request(
     Some(WalletConnectRequestUi {
         key,
         review_token: walletconnect_request_id_seed(),
+        admission_error: None,
         binding: DappRequestBinding {
             account: approval
                 .authorization

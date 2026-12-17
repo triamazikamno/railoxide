@@ -102,6 +102,8 @@ mod ui_fixture;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::root) use tests::test_spend_request;
 
 #[cfg(test)]
 pub(in crate::root) use account_select::{

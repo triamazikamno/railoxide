@@ -491,46 +491,43 @@ pub(super) fn pay_from_menu_opens(cx: &mut gpui::VisualTestContext) -> bool {
     cx.debug_bounds("swap-source-private").is_some()
 }
 
-/// Open the Ledger review of `command` as the swap's pending authorization and click its
-/// Cancel. The dialog's cleanup must run, or the swap stays busy.
+/// Both refusing an unavailable device and cancelling its review must release the swap.
 pub(super) fn assert_cancelled_hardware_review_releases_swap(
     root: &Entity<WalletRoot>,
     swaps: &Entity<PrivateSwapsView>,
     command: SwapAuthorization,
     cx: &mut gpui::VisualTestContext,
 ) {
-    use crate::root::spend_authorization::HardwareSpendAuthorizationCompletion;
-    use wallet_ops::hardware::{
-        HardwareDerivationDescriptor, HardwareWalletSyncIntent, parse_bip32_path,
-    };
+    let operation = command.action.operation();
     let command = Arc::new(command);
     swaps.update(cx, |swaps, _| {
         swaps.pending_authorization = Some(Arc::clone(&command));
     });
     let intent = SpendAuthorizationIntent::PrivateSwap(swaps.clone(), command);
     root.update_in(cx, |root, window, cx| {
-        root.wallet_metadata[0].hardware_descriptor =
-            Some(HardwareDerivationDescriptor::ledger_eip1024_v1(
-                parse_bip32_path("m/44'/60'/0'/0/0").unwrap(),
-                0,
-                "ledger:evm:0x1111111111111111111111111111111111111111".into(),
-                HardwareWalletSyncIntent::CreateNew,
-            ));
-        root.open_hardware_spend_authorization_dialog(
-            HardwareSpendAuthorizationCompletion::Continue(intent),
+        root.request_spend_authorization(
+            intent,
             SpendAuthorizationSummary::new("Review", "", Vec::new()),
             window,
             cx,
         );
     });
     cx.run_until_parked();
+    #[cfg(feature = "hardware")]
     cx.update(|window, cx| {
         use gpui_kit::test::TestWindowExt;
+        assert!(swaps.read(cx).pending_authorization.is_some());
         window.click("wallet-hardware-spend-auth-cancel", cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
         assert!(!window.has_active_dialog(cx));
-        assert!(swaps.read(cx).pending_authorization.is_none());
+        let swaps = swaps.read(cx);
+        assert!(swaps.pending_authorization.is_none());
+        let error = swaps
+            .tracking
+            .get(&operation)
+            .and_then(|swap| swap.error.as_ref());
+        assert_eq!(error.is_some(), !cfg!(feature = "hardware"));
     });
 }

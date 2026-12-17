@@ -256,14 +256,91 @@ fn stale_native_shield_preparation_cannot_establish_readiness() {
     assert!(preparation.prepared(Some(&key(2))).is_none());
 }
 
-#[test]
-fn native_shield_payer_follows_the_account_source() {
-    let executor = serde_json::from_value(serde_json::json!({
+fn stealth_source() -> wallet_ops::vault::ExecutorPublicAccountSource {
+    serde_json::from_value(serde_json::json!({
         "chain_id": 1,
         "index": 5,
         "operation": wallet_ops::vault::ExecutorOperationId::random().unwrap(),
     }))
-    .unwrap();
+    .unwrap()
+}
+
+#[gpui::test]
+fn inactive_stealth_account_explains_send_and_shield_refusals_on_the_form(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui_component::WindowExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = pool::test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = operation_test_root(
+        cx,
+        directory.path(),
+        &runtime,
+        reqwest::Url::parse("http://127.0.0.1:1").unwrap(),
+        ALL_ROLES,
+    );
+    root.update_in(cx, |root, window, cx| {
+        let account = &mut root.public_accounts[1];
+        account.source = PublicAccountSource::ExecutorDerived(stealth_source());
+        account.status = PublicAccountStatus::Inactive;
+        let snapshot = Arc::make_mut(root.public_balance_snapshot.as_mut().unwrap());
+        snapshot.accounts[1].account = account.clone();
+        let form = &mut root.public_form;
+        form.selected_account_uuid = Some(account.public_account_uuid.as_str().into());
+        form.selected_asset = Some(PublicAssetId::Native);
+        form.action_mode = PublicActionMode::Send;
+        form.send_amount_input
+            .update(cx, |input, cx| input.set_value("0.1", window, cx));
+        form.send_recipient_input.update(cx, |input, cx| {
+            input.set_value("0x1111111111111111111111111111111111111111", window, cx);
+        });
+        form.send_gas_fee.quote = Some(PublicActionGasFeeQuote::from_rpc_gas_price(100));
+
+        root.submit_public_send_from_form(window, cx);
+        assert!(!window.has_active_dialog(cx) && !root.public_form.sending);
+        assert!(
+            root.public_form
+                .send_error
+                .as_deref()
+                .is_some_and(|error| error.contains("inactive")),
+            "{:?}",
+            root.public_form.send_error
+        );
+
+        root.effective_token_registry =
+            build_effective_token_registry(&WalletSettings::default()).unwrap();
+        let token = root
+            .effective_chain_configs
+            .get(1)
+            .unwrap()
+            .wrapped_native_token
+            .unwrap();
+        let asset = PublicAssetId::Erc20(token);
+        let form = &mut root.public_form;
+        form.action_mode = PublicActionMode::Shield;
+        form.selected_asset = Some(asset);
+        form.shield_amount_input
+            .update(cx, |input, cx| input.set_value("0.1", window, cx));
+        form.shield_gas_fee.quote = Some(PublicActionGasFeeQuote::from_rpc_gas_price(100));
+        form.shield_gas_fee_route = Some((asset, PublicShieldTransactionProfile::Railoxide));
+        root.submit_public_shield_from_form(window, cx);
+        assert!(!window.has_active_dialog(cx) && !root.public_form.shielding);
+        assert!(
+            root.public_form
+                .shield_error
+                .as_deref()
+                .is_some_and(|error| error.contains("inactive")),
+            "{:?}",
+            root.public_form.shield_error
+        );
+    });
+}
+
+#[test]
+fn native_shield_payer_follows_the_account_source() {
+    let executor = stealth_source();
     for (source, wallet_is_hardware, payer) in [
         (
             PublicAccountSource::HardwareDerived,
@@ -360,6 +437,23 @@ fn enter_contract_call(
         .update(cx, |input, cx| input.set_value("0x01", window, cx));
 }
 
+fn reviewed_contract_call(
+    root: &mut WalletRoot,
+    cx: &mut gpui::Context<'_, WalletRoot>,
+) -> crate::root::public_action::PublicSendDraft {
+    root.public_form.advanced_send_estimate = Some(wallet_ops::PublicAdvancedTransactionEstimate {
+        payload_fingerprint: alloy::primitives::B256::ZERO,
+        raw_gas_limit: 50_000,
+        gas_limit: 60_000,
+        max_fee_per_gas: 2,
+        max_priority_fee_per_gas: 1,
+        expected_fee_per_gas: 2,
+        expected_gas_cost: U256::from(100_000),
+        max_gas_cost: U256::from(120_000),
+    });
+    root.public_send_draft(cx).expect("advanced send draft")
+}
+
 /// Authorizes and submits the dialog's advanced send against an admitted estimate, then waits
 /// for the submission to end. The fixture accounts have no signer, so nothing is broadcast.
 fn send_contract_call(
@@ -368,18 +462,7 @@ fn send_contract_call(
     runtime: &tokio::runtime::Runtime,
 ) {
     root.update_in(cx, |root, window, cx| {
-        root.public_form.advanced_send_estimate =
-            Some(wallet_ops::PublicAdvancedTransactionEstimate {
-                payload_fingerprint: alloy::primitives::B256::ZERO,
-                raw_gas_limit: 50_000,
-                gas_limit: 60_000,
-                max_fee_per_gas: 2,
-                max_priority_fee_per_gas: 1,
-                expected_fee_per_gas: 2,
-                expected_gas_cost: U256::from(100_000),
-                max_gas_cost: U256::from(120_000),
-            });
-        let draft = root.public_send_draft(cx).expect("advanced send draft");
+        let draft = reviewed_contract_call(root, cx);
         root.submit_public_send_authorized(
             draft,
             wallet_ops::DesktopPrivateSpendAuthorization::VaultPassword(zeroize::Zeroizing::new(
@@ -432,6 +515,19 @@ fn public_dialog_estimate_and_send_share_a_client_per_acting_account(
 
     // Switching the open dialog to account 1 replaces the client before that account's send.
     root.update_in(cx, |root, window, cx| {
+        let draft = reviewed_contract_call(root, cx);
+        root.check_public_send_review(&draft, cx).unwrap();
+        // Catch an edit even before its change listener discards the old estimate.
+        root.public_form
+            .advanced_send_data_input
+            .update(cx, |input, cx| {
+                input.set_value("0x02", window, cx);
+            });
+        assert!(root.check_public_send_review(&draft, cx).is_err());
+        assert_eq!(
+            root.public_form.advanced_send_estimate,
+            draft.advanced_estimate
+        );
         root.set_public_selected_balance(Arc::from("account-1"), PublicAssetId::Native, window, cx);
         enter_contract_call(root, window, cx);
     });

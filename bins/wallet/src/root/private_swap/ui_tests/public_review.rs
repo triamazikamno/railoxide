@@ -902,3 +902,99 @@ fn public_order_setup_review_and_signatures(
         );
     });
 }
+
+fn review_public_recovery(
+    withdrawal: Option<wallet_ops::PublicSwapWithdrawalReview>,
+    root: &Entity<WalletRoot>,
+    swaps: &Entity<PrivateSwapsView>,
+    runtime: &tokio::runtime::Runtime,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let orderbook = orderbook_at("http://127.0.0.1:1".parse().unwrap(), runtime);
+    let command = swaps.update(cx, |swaps, cx| {
+        let root = root.read(cx);
+        swaps.stage_recovery_for_test(
+            root.public_accounts[1].clone(),
+            root.effective_chain_configs.get(1).unwrap().clone(),
+            orderbook,
+            withdrawal,
+        )
+    });
+    root.update_in(cx, |root, window, cx| {
+        let summary = command.public_authorization_summary();
+        root.request_spend_authorization(
+            SpendAuthorizationIntent::PublicSwap(swaps.clone(), command),
+            summary,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn one_password_authorizes_both_roles_for_inactive_source_swap_recovery(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    // Vault validation completes on the blocking Tokio worker.
+    cx.executor().allow_parking();
+    let withdrawal = wallet_ops::PublicSwapWithdrawalReview {
+        proxy: Address::repeat_byte(3),
+        token: STUB_USDC,
+        amount: U256::from(1_000_000),
+        proxy_deployed: true,
+        gas_limit: 100_000,
+        max_gas_cost: U256::from(500_000),
+    };
+    for recovery in [None, Some(withdrawal)] {
+        with_swap_view(cx, |root, swaps, _, _, runtime, cx| {
+            root.update(cx, |root, _| {
+                root.public_accounts[1].status = wallet_ops::vault::PublicAccountStatus::Inactive;
+            });
+            review_public_recovery(recovery, root, swaps, runtime, cx);
+            cx.update(|window, cx| {
+                assert!(window.has_active_dialog(cx));
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_input("public list test password");
+            cx.update(|window, cx| window.press("enter", cx));
+            // Stop at handoff, before the offline runtime starts resolving the Public signer.
+            drive_until(cx, runtime, |cx| {
+                swaps.read_with(cx, |swaps, _| swaps.public_authorization.is_none())
+            });
+            cx.update(|window, cx| {
+                assert!(!window.has_active_dialog(cx));
+                assert!(swaps.read(cx).public_job.is_some());
+            });
+        });
+    }
+}
+
+#[gpui::test]
+fn executor_source_refused_before_public_swap_authorization(cx: &mut TestAppContext) {
+    with_swap_view(cx, |root, swaps, _, operation, runtime, cx| {
+        root.update(cx, |root, _| {
+            root.public_accounts[1].source =
+                wallet_ops::vault::PublicAccountSource::ExecutorDerived(
+                    serde_json::from_value(serde_json::json!({
+                        "chain_id": 1,
+                        "index": 5,
+                        "operation": operation,
+                    }))
+                    .unwrap(),
+                );
+        });
+        review_public_recovery(None, root, swaps, runtime, cx);
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            let swaps = swaps.read(cx);
+            assert!(swaps.public_authorization.is_none() && swaps.public_job.is_none());
+            assert!(
+                swaps
+                    .error
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("executor-derived"))
+            );
+        });
+    });
+}

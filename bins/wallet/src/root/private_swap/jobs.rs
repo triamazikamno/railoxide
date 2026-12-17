@@ -287,6 +287,16 @@ impl PrivateSwapsView {
                 .map(|delivery| delivery.destination_chain),
             SwapAction::Cancel(_) => None,
         };
+        if matches!(action, SwapAction::Order(_))
+            && destination.map(|(chain, _)| chain) != destination_chain
+        {
+            self.fail(
+                action.operation(),
+                form::DESTINATION_AUTHORIZATION_MISSING.into(),
+            );
+            cx.notify();
+            return;
+        }
         let destination_session = match destination_chain {
             Some(chain) => match self.ready_destination(chain, cx) {
                 Ok((session, _)) => Some(session),
@@ -313,14 +323,12 @@ impl PrivateSwapsView {
         // Reviews require explicit approval; the confirm-only step for an approved order
         // accepts a remembered spend authorization.
         let _ = self.root.update(cx, |root, cx| {
-            if command.sessions_are_current(root) {
-                root.request_spend_authorization(
-                    SpendAuthorizationIntent::PrivateSwap(view, command),
-                    summary,
-                    window,
-                    cx,
-                );
-            }
+            root.request_spend_authorization(
+                SpendAuthorizationIntent::PrivateSwap(view, command),
+                summary,
+                window,
+                cx,
+            );
         });
         cx.notify();
     }
@@ -331,7 +339,7 @@ impl PrivateSwapsView {
         match action {
             SwapAction::Setup(approval) => approval.destination_account(),
             SwapAction::Order(approval) => {
-                let delivery = approval.private_delivery()?;
+                approval.private_delivery()?;
                 // An existing destination the order claims with its account before it signs.
                 if let Some(destination) = approval.pair_destination {
                     return Some((destination.chain_id, destination.operation));
@@ -339,7 +347,7 @@ impl PrivateSwapsView {
                 // The destination the order's own swap use names, not a later use's.
                 let record = self.record(approval.operation)?;
                 let swap_use = approval.swap_use.or_else(|| record.active_swap_use())?;
-                let (_, operation) = model::swap_use_destination(record, swap_use)?;
+                let (delivery, operation) = model::swap_use_destination(record, swap_use)?;
                 Some((delivery.destination_chain, operation))
             }
             // A setup sent again on the destination network is authorized there itself.
@@ -347,17 +355,32 @@ impl PrivateSwapsView {
         }
     }
 
+    pub(in crate::root) fn awaiting_authorization(&self, command: &Arc<SwapAuthorization>) -> bool {
+        self.pending_authorization
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, command))
+    }
+
     pub(in crate::root) fn cancel_authorization(
         &mut self,
         command: &Arc<SwapAuthorization>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self
-            .pending_authorization
-            .as_ref()
-            .is_some_and(|pending| Arc::ptr_eq(pending, command))
-        {
+        if self.awaiting_authorization(command) {
             self.pending_authorization = None;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::root) fn reject_authorization(
+        &mut self,
+        command: &Arc<SwapAuthorization>,
+        reason: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.awaiting_authorization(command) {
+            self.pending_authorization = None;
+            self.fail(command.action.operation(), reason);
             cx.notify();
         }
     }
@@ -374,11 +397,11 @@ impl PrivateSwapsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self
-            .pending_authorization
-            .take()
-            .is_some_and(|current| Arc::ptr_eq(&current, command))
-            || !self.session_is_current(cx)
+        if !self.awaiting_authorization(command) {
+            return;
+        }
+        self.pending_authorization = None;
+        if !self.session_is_current(cx)
             || !self
                 .root
                 .upgrade()

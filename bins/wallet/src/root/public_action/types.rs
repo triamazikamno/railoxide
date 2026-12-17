@@ -12,6 +12,7 @@ pub(in crate::root) struct PublicSendDraft {
     pub(in crate::root) asset_decimals: Option<u8>,
     pub(in crate::root) public_account_uuid: Arc<str>,
     pub(in crate::root) public_account_label: String,
+    pub(in crate::root) public_account_address: Address,
     pub(in crate::root) public_account_source: PublicAccountSource,
     pub(in crate::root) view_session: Arc<DesktopViewSession>,
     pub(in crate::root) vault_store: Arc<DesktopVaultStore>,
@@ -23,6 +24,8 @@ pub(in crate::root) struct PublicSendDraft {
     /// within. An advanced transaction's estimate bounds it instead.
     pub(in crate::root) reviewed_gas_limit: Option<u64>,
     pub(in crate::root) gas_fee: PublicActionGasFeeSelection,
+    /// The editor selection before resolving Auto or a legacy transaction's zero tip.
+    pub(in crate::root) selected_gas_fee: PublicActionGasFeeSelection,
     pub(in crate::root) fee_display: PublicActionFeeDisplay,
     /// The owner's operation client, which the submission uses.
     pub(in crate::root) operation: OperationHttpClientSlot,
@@ -192,6 +195,7 @@ pub(in crate::root) struct PublicShieldDraft {
     pub(in crate::root) asset_decimals: Option<u8>,
     pub(in crate::root) public_account_uuid: Arc<str>,
     pub(in crate::root) public_account_label: String,
+    pub(in crate::root) public_account_address: Address,
     pub(in crate::root) public_account_source: PublicAccountSource,
     pub(in crate::root) view_session: Arc<DesktopViewSession>,
     pub(in crate::root) vault_store: Arc<DesktopVaultStore>,
@@ -697,7 +701,7 @@ pub(in crate::root) fn public_send_authorization_detail(
         PublicAccountSource::Derived
         | PublicAccountSource::Imported
         | PublicAccountSource::ExecutorDerived(_) => {
-            format!("Enter your vault password to authorize this {action}.")
+            format!("Review this {action} before authorizing it.")
         }
     }
 }
@@ -712,7 +716,7 @@ pub(in crate::root) const fn public_shield_authorization_detail(
         PublicAccountSource::Derived
         | PublicAccountSource::Imported
         | PublicAccountSource::ExecutorDerived(_) => {
-            "Enter your vault password to authorize this public shield."
+            "Review this public shield before authorizing it."
         }
     }
 }

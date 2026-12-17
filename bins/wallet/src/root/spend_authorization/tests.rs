@@ -1,3 +1,8 @@
+use gpui_component::WindowExt;
+#[cfg(feature = "hardware")]
+use wallet_ops::hardware::HardwareDeviceKind;
+mod gateway;
+pub(in crate::root) mod mixed;
 use super::*;
 use std::time::Instant;
 use ui::controls::{app_button, app_masked_input};
@@ -64,22 +69,19 @@ fn spend_device_auth_is_inside_the_password_field_and_activates_from_the_keyboar
     ] {
         let dialog = cx.update(|window, cx| {
             root.update(cx, |root, cx| {
-                root.open_spend_authorization_dialog_with_review(
-                    SpendAuthorizationIntent::WalletConnectRequest {
-                        request_key: "removed-request".into(),
-                        review_token: 0,
-                        reviewed_fee: None,
-                    },
+                let intent = crate::root::walletconnect::test_spend_request(root);
+                root.request_spend_authorization_with_dialog(
+                    intent,
                     SpendAuthorizationSummary::new("Review", "", Vec::new()),
-                    None,
                     window,
                     cx,
                 )
+                .expect("current test request")
             })
         });
         assert_eq!(
             root.read_with(cx, |root, _| root.platform_attention_count),
-            1,
+            2,
             "an open review counts toward platform attention"
         );
         cx.update(|window, cx| {
@@ -179,7 +181,7 @@ fn spend_device_auth_is_inside_the_password_field_and_activates_from_the_keyboar
             root.update(cx, |root, _| {
                 root.sync_platform_attention_for_window(window);
                 assert_eq!(
-                    root.platform_attention_count, 0,
+                    root.platform_attention_count, 1,
                     "a closed review releases its platform attention"
                 );
             });
@@ -217,19 +219,14 @@ fn spend_device_auth_requires_open_review_and_watch_never_caches_approval(
         cx.update(|window, cx| {
             root.update(cx, |root, cx| {
                 root.spend_authorization_lifetime = SpendAuthorizationLifetime::FiveMinutes;
-                root.open_spend_authorization_dialog_with_review(
-                    // The removed request prevents transaction submission while
-                    // authorization caching still exercises the real completion.
-                    SpendAuthorizationIntent::WalletConnectRequest {
-                        request_key: "removed-request".into(),
-                        review_token: 0,
-                        reviewed_fee: None,
-                    },
+                let intent = crate::root::walletconnect::test_spend_request(root);
+                root.request_spend_authorization_with_dialog(
+                    intent,
                     SpendAuthorizationSummary::new("Review", "", Vec::new()),
-                    None,
                     window,
                     cx,
                 )
+                .expect("current test request")
             })
         })
     };
@@ -238,6 +235,7 @@ fn spend_device_auth_requires_open_review_and_watch_never_caches_approval(
                     window: &mut Window,
                     cx: &mut gpui::App| {
         dialog.update(cx, |dialog, cx| {
+            dialog.device_auth_pending = true;
             dialog.finish_device_auth(
                 method,
                 DeviceAuthPassword::Password(Zeroizing::new("public list test password".into())),
@@ -332,17 +330,21 @@ fn password_check_refreshes_device_auth_without_authorizing_stale_requests(
     for interruption in ["cancel", "wallet", "drop"] {
         let lease = Rc::new(Cell::new(true));
         let dialog = cx.update(|window, cx| {
+            let (intent, terms) = root.update(cx, |root, cx| {
+                let intent = crate::root::walletconnect::test_spend_request(root);
+                let terms = root.admit_spend(&intent, window, cx).unwrap();
+                (intent, terms)
+            });
             cx.new(|cx| {
                 SpendAuthorizationDialogContent::new(
                     root.clone(),
-                    // A removed request cannot submit a transaction. The remembered
-                    // authorization would still be populated if the stale check ran.
-                    SpendAuthorizationIntent::WalletConnectRequest {
-                        request_key: "removed-request".into(),
-                        review_token: 0,
-                        reviewed_fee: None,
-                    },
+                    intent,
                     SpendAuthorizationSummary::new("Review", "", Vec::new()),
+                    ReviewStart::Review {
+                        terms,
+                        cached: None,
+                        prepared: None,
+                    },
                     SpendAuthorizationLifetime::FiveMinutes,
                     Rc::downgrade(&lease),
                     window,
@@ -371,14 +373,12 @@ fn password_check_refreshes_device_auth_without_authorizing_stale_requests(
         let old_dialog = dialog.downgrade();
         let dialog = (interruption != "drop").then_some(dialog);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while dialog.as_ref().map_or_else(
-            || {
-                root.read_with(cx, |root, _| {
-                    root.device_auth.touch_id_status != current_touch_id_status
-                })
-            },
-            |dialog| dialog.read_with(cx, |dialog, _| dialog.pending),
-        ) {
+        while root.read_with(cx, |root, _| {
+            root.device_auth.touch_id_status != current_touch_id_status
+        }) || dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.read_with(cx, |dialog, _| dialog.pending))
+        {
             assert!(Instant::now() < deadline, "password check did not finish");
             runtime.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
             cx.run_until_parked();
@@ -509,6 +509,7 @@ impl gpui::Render for LifetimePickerProbe {
                             .child(render_spend_authorization_lifetime_row(
                                 &self.lifetime_select,
                                 false,
+                                "Remember authorization",
                             )),
                     )
                     .child(
@@ -602,23 +603,15 @@ fn choosing_a_lifetime_in_the_select_updates_the_dialog(cx: &mut gpui::TestAppCo
         gpui_component::Root::new(wallet, window, cx)
     });
     let root = root.unwrap();
-    let lease = Rc::new(Cell::new(true));
-    let dialog = cx.update(|window, cx| {
-        cx.new(|cx| {
-            SpendAuthorizationDialogContent::new(
-                root.clone(),
-                SpendAuthorizationIntent::WalletConnectRequest {
-                    request_key: "lifetime-request".into(),
-                    review_token: 0,
-                    reviewed_fee: None,
-                },
-                SpendAuthorizationSummary::new("Review", "", Vec::new()),
-                SpendAuthorizationLifetime::Once,
-                Rc::downgrade(&lease),
-                window,
-                cx,
-            )
-        })
+    let dialog = root.update_in(cx, |root, window, cx| {
+        let intent = crate::root::walletconnect::test_spend_request(root);
+        root.request_spend_authorization_with_dialog(
+            intent,
+            SpendAuthorizationSummary::new("Review", "", Vec::new()),
+            window,
+            cx,
+        )
+        .unwrap()
     });
     let select = dialog.read_with(cx, |dialog, _| dialog.lifetime_select.clone());
     select.update(cx, |_, cx| {
