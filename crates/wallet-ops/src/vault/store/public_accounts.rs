@@ -6,8 +6,8 @@ use super::{
     ConfirmedHardwarePublicAccount, DerivedPublicAccountPreview, DesktopVaultStore,
     DesktopViewSession, EncryptedRecord, KEY_LEN, PUBLIC_ACCOUNT_METADATA_PREFIX,
     PreviewedPublicAccountSkip, PreviewedPublicAccountsAdded, ProtectedSoftwareSeedSession,
-    PublicAccountMetadata, PublicAccountScope, PublicAccountSecret, PublicAccountSource,
-    PublicAccountStatus, SpendGrant, VaultError, ViewUnlock, Zeroizing,
+    PublicAccountFamily, PublicAccountMetadata, PublicAccountScope, PublicAccountSecret,
+    PublicAccountSource, PublicAccountStatus, SpendGrant, VaultError, ViewUnlock, Zeroizing,
     derive_public_evm_private_key_from_seed, derived_public_account_indexes,
     ensure_public_account_address_available, generate_opaque_id, next_derived_public_account_index,
     next_public_account_display_order, normalize_public_account_label,
@@ -509,11 +509,11 @@ impl DesktopVaultStore {
             }
             PublicAccountSource::Imported => {
                 let spend = grant.take_spend_unlock()?;
-                let record = self.encrypted_record(&public_account_secret_record_key(
+                let secret = self.imported_account_secret(
+                    &spend,
+                    PublicAccountFamily::Evm,
                     &account.public_account_uuid,
-                ))?;
-                let secret =
-                    spend.decrypt_public_account_secret(&account.public_account_uuid, &record)?;
+                )?;
                 Ok(Zeroizing::new(secret.private_key))
             }
             // Executor keys may only be obtained by the live native owner while

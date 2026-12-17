@@ -40,6 +40,13 @@ pub fn secret_clipboard_with_toast(
         })
 }
 
+/// Copy a secret resolved at activation time, with the same expiry as the clipboard button.
+pub fn copy_secret_with_toast(value: &str, window: &mut Window, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(value.to_owned()));
+    remember_copied_secret(cx);
+    push_copied_toast(window, cx);
+}
+
 fn remember_copied_secret(cx: &mut App) {
     let secret = cx.default_global::<CopiedSecret>();
     secret.generation = secret.generation.wrapping_add(1);

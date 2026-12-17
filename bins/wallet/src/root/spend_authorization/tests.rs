@@ -17,6 +17,32 @@ use super::summary_view::{
     new_spend_authorization_lifetime_select, render_spend_authorization_lifetime_row,
 };
 
+/// Install an unexpired spend grant and return a check that it hasn't been renewed or consumed.
+pub(in crate::root) fn remember_spend(
+    root: &mut WalletRoot,
+    password: &str,
+) -> impl Fn(&WalletRoot) -> bool + use<> {
+    let granted_at = AutoLockTimestamp::now();
+    root.spend_authorization_cache = SpendAuthorizationCache::new(
+        Zeroizing::new(password.to_owned()),
+        SpendAuthorizationLifetime::FiveMinutes,
+        root.current_spend_authorization_scope(),
+        granted_at,
+    );
+    move |root| {
+        root.spend_authorization_cache
+            .as_ref()
+            .is_some_and(|grant| {
+                grant.granted_at == granted_at
+                    && grant.lifetime == SpendAuthorizationLifetime::FiveMinutes.duration()
+                    && grant.is_valid_at(
+                        &root.current_spend_authorization_scope(),
+                        AutoLockTimestamp::now(),
+                    )
+            })
+    }
+}
+
 struct DialogWindow;
 
 impl gpui::Render for DialogWindow {

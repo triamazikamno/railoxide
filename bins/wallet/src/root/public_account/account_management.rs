@@ -1,5 +1,8 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::root::key_export::ImportedAccountTarget;
+use gpui_kit::base::TestTextExt as _;
+use ui::controls::app_text;
 
 impl WalletRoot {
     pub(in crate::root) fn update_selected_public_account_label(
@@ -132,63 +135,83 @@ impl WalletRoot {
     }
 
     pub(in crate::root) fn delete_public_account(
-        &mut self,
+        &self,
         public_account_uuid: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(account) = self
-            .listed_account_for_uuid(Some(public_account_uuid))
-            .cloned()
-        else {
+        let Some(target) = self.imported_account_target(public_account_uuid) else {
             return;
         };
-        if account.is_global() {
-            let root = cx.entity();
-            let account_uuid = account.public_account_uuid.clone();
-            let label = public_account_display_label(&account)
-                .unwrap_or_else(|| self.listed_short_address(&account));
-            let dialog_width = (window.viewport_size().width * 0.92).min(px(520.0));
-            let dialog_max_height = dialog_max_height(window);
-            window.open_wallet_alert_dialog(cx, move |dialog, _window, _cx| {
-                let confirm_root = root.clone();
-                let account_uuid = account_uuid.clone();
-                confirmation_dialog(
-                    dialog,
-                    ConfirmationDialogProps::danger(
-                        "Delete global account?",
-                        "Deleting this global account removes it from every Private wallet.",
-                        None,
-                        "Delete account",
-                    ),
-                    dialog_width,
-                    dialog_max_height,
-                )
-                .child(app_strong_text(label.clone()).whitespace_normal())
-                .on_ok(move |_event, window, cx| {
-                    confirm_root.update(cx, |root, cx| {
-                        root.delete_public_account_confirmed(&account_uuid, window, cx);
-                    });
-                    true
-                })
-            });
-        } else {
-            self.delete_public_account_confirmed(public_account_uuid, window, cx);
-        }
+        let root = cx.entity();
+        let address = SharedString::from(self.listed_address(&target.account));
+        let global = target.account.is_global();
+        let dialog_width = (window.viewport_size().width * 0.92).min(px(520.0));
+        let dialog_max_height = dialog_max_height(window);
+        let stale = Cell::new(false);
+        window.open_wallet_alert_dialog(cx, move |dialog, _window, cx| {
+            if stale.get() || root.read(cx).validate_imported_account(&target).is_err() {
+                stale.set(true);
+                return dialog
+                    .title(app_strong_text("Account deletion cancelled"))
+                    .ok_text("Close")
+                    .child(app_text("This deletion is no longer available. Close this dialog and try again.").whitespace_normal());
+            }
+            let confirm_root = root.clone();
+            let confirm_target = target.clone();
+            let export_root = root.clone();
+            let export_target = target.clone();
+            confirmation_dialog(
+                dialog,
+                ConfirmationDialogProps::danger(
+                    if global { "Delete global account?" } else { "Delete imported account?" },
+                    "Restoring a Private wallet will not restore this account.",
+                    None,
+                    "Delete account",
+                ),
+                dialog_width,
+                dialog_max_height,
+            )
+            .when(global, |dialog| {
+                let warning = "Deleting this global account removes it from every Private wallet.";
+                dialog.child(app_text(warning).mt_2().whitespace_normal().test_text(warning))
+            })
+            .when_some(public_account_display_label(&target.account), |dialog, label| {
+                dialog.child(app_strong_text(label).mt_2().whitespace_normal())
+            })
+            .child(app_text(address.clone()).mt_1().whitespace_normal().test_text(address.clone()))
+            .child(
+                app_button("delete-account-export", "Export private key…")
+                    .mt_2()
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        export_root.update(cx, |root, cx| {
+                            if root.validate_imported_account(&export_target).is_ok() {
+                                root.open_public_key_export_dialog(export_target.clone(), window, cx);
+                            }
+                        });
+                    }),
+            )
+            .on_ok(move |_event, window, cx| {
+                confirm_root.update(cx, |root, cx| {
+                    root.delete_public_account_confirmed(&confirm_target, window, cx);
+                });
+                true
+            })
+        });
     }
 
     fn delete_public_account_confirmed(
         &mut self,
-        public_account_uuid: &str,
+        target: &ImportedAccountTarget,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(account) = self
-            .listed_account_for_uuid(Some(public_account_uuid))
-            .cloned()
-        else {
+        if self.validate_imported_account(target).is_err() {
             return;
-        };
+        }
+        let account = &target.account;
+        let public_account_uuid = account.public_account_uuid.as_str();
         let Some(store) = self.vault_store.clone() else {
             return;
         };

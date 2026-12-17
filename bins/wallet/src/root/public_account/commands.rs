@@ -24,6 +24,7 @@ pub(super) enum AccountCommand {
     Rename,
     Activate,
     Deactivate,
+    Export,
     Delete,
 }
 
@@ -41,6 +42,7 @@ impl AccountCommand {
             Self::Rename => "Rename".into(),
             Self::Activate => "Activate".into(),
             Self::Deactivate => "Deactivate".into(),
+            Self::Export => "Export private key…".into(),
             Self::Delete => "Delete".into(),
         }
     }
@@ -57,6 +59,7 @@ impl AccountCommand {
             Self::Rename => "rename",
             Self::Activate => "activate",
             Self::Deactivate => "deactivate",
+            Self::Export => "export",
             Self::Delete => "delete",
         }
     }
@@ -97,13 +100,13 @@ impl WalletRoot {
             commands.push(AccountCommand::Stealth);
         }
         commands.push(AccountCommand::Rename);
-        commands.push(if account.source == PublicAccountSource::Imported {
-            AccountCommand::Delete
+        if account.source == PublicAccountSource::Imported {
+            commands.extend([AccountCommand::Export, AccountCommand::Delete]);
         } else if account.status == PublicAccountStatus::Inactive {
-            AccountCommand::Activate
+            commands.push(AccountCommand::Activate);
         } else {
-            AccountCommand::Deactivate
-        });
+            commands.push(AccountCommand::Deactivate);
+        }
         commands
     }
 
@@ -150,6 +153,11 @@ impl WalletRoot {
             }
             AccountCommand::Activate => self.activate_public_account(uuid, window, cx),
             AccountCommand::Deactivate => self.deactivate_public_account(uuid, window, cx),
+            AccountCommand::Export => {
+                if let Some(target) = self.imported_account_target(uuid) {
+                    self.open_public_key_export_dialog(target, window, cx);
+                }
+            }
             AccountCommand::Delete => self.delete_public_account(uuid, window, cx),
             AccountCommand::Stealth => {
                 if let PublicAccountSource::ExecutorDerived(source) = account.source {
@@ -202,14 +210,14 @@ impl WalletRoot {
         menu
     }
 
-    /// Account-level commands for the selected row's action bar. Copy, QR,
-    /// refresh and stealth navigation stay in the address line and the row menu.
+    /// Keep key export in the menu, away from frequent actions and address shortcuts.
     const fn action_bar_command(command: AccountCommand) -> bool {
         !matches!(
             command,
             AccountCommand::Copy
                 | AccountCommand::Qr
                 | AccountCommand::Refresh
+                | AccountCommand::Export
                 | AccountCommand::Stealth
         )
     }
@@ -273,10 +281,8 @@ impl WalletRoot {
                     .small()
                     .text_color(icon_color)
                     .into_any_element(),
-                AccountCommand::Copy
-                | AccountCommand::Qr
-                | AccountCommand::Refresh
-                | AccountCommand::Stealth => gpui::Empty.into_any_element(),
+                // Menu-only commands have already been filtered out.
+                _ => continue,
             };
             let mut button = app_button_base(id)
                 .accessibility_label(label.clone())

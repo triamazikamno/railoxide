@@ -1,3 +1,10 @@
+mod imported;
+#[cfg(test)]
+mod public_tests;
+
+pub(super) use imported::ImportedAccountTarget;
+use imported::PublicExport;
+
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -9,6 +16,7 @@ use gpui::{
     Render, SharedString, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use gpui_component::{Sizable, WindowExt, alert::Alert, button::ButtonVariants, input::InputEvent};
+use gpui_kit::base::TestTextExt as _;
 use ui::clipboard::secret_clipboard_with_toast;
 use ui::controls::{app_button, app_muted_text, app_strong_text};
 use ui::dialog::WalletDialogExt as _;
@@ -41,6 +49,7 @@ pub(super) struct KeyExportState {
     base_profile_uuid: Option<Arc<str>>,
     /// Owned by the open export dialog, so closing it by any path wipes the secrets.
     secrets: Weak<RefCell<KeyExportSecrets>>,
+    imported: Weak<PublicExport>,
 }
 
 #[derive(Default)]
@@ -90,13 +99,20 @@ impl KeyExportState {
 
     #[cfg(test)]
     fn is_revealed(&self, kind: KeyExportSecretKind) -> bool {
-        self.secrets.upgrade().is_some_and(|secrets| {
-            let secrets = secrets.borrow();
-            match kind {
-                KeyExportSecretKind::Mnemonic => secrets.mnemonic.is_some(),
-                KeyExportSecretKind::ShareableViewingKey => secrets.shareable_viewing_key.is_some(),
-            }
-        })
+        match kind {
+            KeyExportSecretKind::Imported(_) => self
+                .imported
+                .upgrade()
+                .is_some_and(|export| export.key.borrow().is_some()),
+            KeyExportSecretKind::Mnemonic => self
+                .secrets
+                .upgrade()
+                .is_some_and(|secrets| secrets.borrow().mnemonic.is_some()),
+            KeyExportSecretKind::ShareableViewingKey => self
+                .secrets
+                .upgrade()
+                .is_some_and(|secrets| secrets.borrow().shareable_viewing_key.is_some()),
+        }
     }
 }
 
@@ -104,7 +120,17 @@ impl KeyExportState {
 pub(in crate::root) enum KeyExportSecretKind {
     Mnemonic,
     ShareableViewingKey,
+    Imported(ImportedKeyAction),
 }
+
+#[derive(Clone, Copy)]
+pub(in crate::root) enum ImportedKeyAction {
+    Reveal,
+    Copy,
+}
+
+// Only the password dialog builder keeps the lease alive.
+type PromptLease = Weak<Cell<Option<gpui_component::dialog::DialogId>>>;
 
 struct KeyExportPasswordDialogContent {
     root: Entity<WalletRoot>,
@@ -113,7 +139,7 @@ struct KeyExportPasswordDialogContent {
     error: Option<Arc<str>>,
     device_auth: Option<DeviceAuthPrompt>,
     device_auth_pending: bool,
-    lease: Weak<Cell<bool>>,
+    lease: PromptLease,
 }
 
 impl KeyExportPasswordDialogContent {
@@ -121,7 +147,7 @@ impl KeyExportPasswordDialogContent {
         root: Entity<WalletRoot>,
         kind: KeyExportSecretKind,
         device_auth: Option<DeviceAuthPrompt>,
-        lease: Weak<Cell<bool>>,
+        lease: PromptLease,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -151,7 +177,9 @@ impl KeyExportPasswordDialogContent {
     }
 
     fn is_open(&self) -> bool {
-        self.lease.upgrade().is_some_and(|open| open.get())
+        self.lease
+            .upgrade()
+            .is_some_and(|open| open.get().is_some())
     }
 
     fn focus_password(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -195,7 +223,12 @@ impl KeyExportPasswordDialogContent {
         cx.notify();
         prompt.run(
             method,
-            DEVICE_AUTH_REASON_KEY_EXPORT,
+            match self.kind {
+                KeyExportSecretKind::Imported(ImportedKeyAction::Copy) => {
+                    "copy the private key to the clipboard"
+                }
+                _ => DEVICE_AUTH_REASON_KEY_EXPORT,
+            },
             window,
             cx,
             move |dialog, outcome, window, cx| {
@@ -243,13 +276,15 @@ impl KeyExportPasswordDialogContent {
         }
         let kind = self.kind;
         let result = self.root.update(cx, |root, cx| {
-            root.reveal_key_export_secret(kind, password, cx)
+            root.export_secret(kind, password, window, cx)
         });
         match result {
             Ok(()) => {
                 self.password_input
                     .update(cx, |input, cx| input.set_value("", window, cx));
-                window.close_dialog(cx);
+                if let Some(id) = self.lease.upgrade().and_then(|lease| lease.take()) {
+                    window.close_dialog_by_id(id, cx);
+                }
             }
             Err(message) => {
                 self.error = Some(message);
@@ -288,7 +323,8 @@ impl Render for KeyExportPasswordDialogContent {
                 this.child(
                     app_muted_text(error.to_string())
                         .text_color(rgb(theme::DANGER))
-                        .whitespace_normal(),
+                        .whitespace_normal()
+                        .test_text(error.to_string()),
                 )
             })
             .child(
@@ -307,12 +343,18 @@ impl Render for KeyExportPasswordDialogContent {
                             }),
                     )
                     .child(
-                        app_button(key_export_password_submit_button_id(self.kind), "Reveal")
-                            .primary()
-                            .flex_none()
-                            .on_click(move |_event, window, cx| {
-                                dialog.update(cx, |dialog, cx| dialog.submit(window, cx));
-                            }),
+                        app_button(
+                            key_export_password_submit_button_id(self.kind),
+                            match self.kind {
+                                KeyExportSecretKind::Imported(ImportedKeyAction::Copy) => "Copy",
+                                _ => "Reveal",
+                            },
+                        )
+                        .primary()
+                        .flex_none()
+                        .on_click(move |_event, window, cx| {
+                            dialog.update(cx, |dialog, cx| dialog.submit(window, cx));
+                        }),
                     ),
             )
     }
@@ -359,10 +401,13 @@ impl WalletRoot {
 
     pub(in crate::root) fn clear_key_export_dialog_state(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<'_, Self>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
     ) {
         self.key_export.clear();
+        if let Some(export) = self.key_export.imported.upgrade() {
+            export.context_changed(window, cx);
+        }
     }
 
     fn open_key_export_password_dialog(
@@ -374,14 +419,14 @@ impl WalletRoot {
         let root = cx.entity();
         let content_root = root;
         let device_auth = self.device_auth_prompt();
-        let lease = Rc::new(Cell::new(true));
+        let lease = Rc::new(Cell::new(None));
         let identity = Rc::downgrade(&lease);
         let content = cx.new(|cx| {
             KeyExportPasswordDialogContent::new(
                 content_root,
                 kind,
                 device_auth,
-                identity,
+                identity.clone(),
                 window,
                 cx,
             )
@@ -391,7 +436,16 @@ impl WalletRoot {
         let dialog_width =
             (window.viewport_size().width * 0.92).min(KEY_EXPORT_PASSWORD_DIALOG_WIDTH);
         let content_width = secondary_dialog_content_width(dialog_width);
-        window.open_wallet_dialog(cx, move |dialog, _window, _cx| {
+        // Programmatic dismissal drops the builder without running on_close.
+        let input = content.read(cx).password_input.clone();
+        let lifetime = cx.new(|cx| {
+            cx.on_release_in(window, move |(), window, cx| {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            })
+            .detach();
+        });
+        let id = window.open_wallet_dialog(cx, move |dialog, _window, _cx| {
+            let _ = &lifetime;
             let identity = Rc::downgrade(&lease);
             dialog
                 .w(dialog_width)
@@ -399,11 +453,19 @@ impl WalletRoot {
                 .title(app_strong_text(key_export_password_dialog_title(kind)))
                 .on_close(move |_, _, _| {
                     if let Some(open) = identity.upgrade() {
-                        open.set(false);
+                        open.set(None);
                     }
                 })
                 .child(div().w(content_width).child(dialog_content.clone()))
         });
+        if let Some(open) = identity.upgrade() {
+            open.set(Some(id));
+        }
+        if matches!(kind, KeyExportSecretKind::Imported(_))
+            && let Some(export) = self.key_export.imported.upgrade()
+        {
+            export.bind_prompt(identity);
+        }
         cx.defer_in(window, move |_root, window, cx| {
             focus_content.update(cx, |content, cx| content.focus_password(window, cx));
         });
@@ -417,13 +479,17 @@ impl WalletRoot {
             .find(|wallet| wallet.wallet_uuid == selected_wallet_id)
     }
 
-    fn reveal_key_export_secret(
+    fn export_secret(
         &self,
         kind: KeyExportSecretKind,
         password: &Zeroizing<String>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), Arc<str>> {
         match kind {
+            KeyExportSecretKind::Imported(action) => {
+                self.export_imported_key(action, password, window, cx)
+            }
             KeyExportSecretKind::Mnemonic => self.reveal_key_export_mnemonic(password, cx),
             KeyExportSecretKind::ShareableViewingKey => {
                 self.reveal_key_export_shareable_viewing_key(password, cx)
@@ -672,30 +738,30 @@ fn render_key_export_value_field(
     revealed: bool,
     copy_button_id: &'static str,
 ) -> gpui::Div {
-    div()
-        .flex()
-        .items_start()
-        .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .p(px(8.0))
-                .rounded_sm()
-                .bg(rgb(theme::BACKGROUND))
-                .border_1()
-                .border_color(rgb(theme::BORDER))
-                .font_family(APP_MONO_FONT_FAMILY)
-                .text_size(APP_TEXT_SIZE)
-                .text_color(rgb(if revealed {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .whitespace_normal()
-                .child(SharedString::from(value.clone())),
-        )
+    key_export_field(value.clone(), revealed)
         .children(revealed.then(|| secret_clipboard_with_toast(copy_button_id, value)))
+}
+
+fn key_export_field(value: String, revealed: bool) -> gpui::Div {
+    div().flex().items_start().gap_2().child(
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .p(px(8.0))
+            .rounded_sm()
+            .bg(rgb(theme::BACKGROUND))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .font_family(APP_MONO_FONT_FAMILY)
+            .text_size(APP_TEXT_SIZE)
+            .text_color(rgb(if revealed {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            }))
+            .whitespace_normal()
+            .child(SharedString::from(value)),
+    )
 }
 
 pub(in crate::root) const fn key_export_mnemonic_available(source: WalletSource) -> bool {
@@ -745,6 +811,8 @@ pub(in crate::root) const fn key_export_reveal_button_id(
     kind: KeyExportSecretKind,
 ) -> &'static str {
     match kind {
+        KeyExportSecretKind::Imported(ImportedKeyAction::Reveal) => "public-key-export-reveal",
+        KeyExportSecretKind::Imported(ImportedKeyAction::Copy) => "public-key-export-copy",
         KeyExportSecretKind::Mnemonic => "wallet-key-export-show-mnemonic",
         KeyExportSecretKind::ShareableViewingKey => "wallet-key-export-show-view-only",
     }
@@ -754,6 +822,7 @@ pub(in crate::root) const fn key_export_password_submit_button_id(
     kind: KeyExportSecretKind,
 ) -> &'static str {
     match kind {
+        KeyExportSecretKind::Imported(_) => "public-key-export-submit",
         KeyExportSecretKind::Mnemonic => "wallet-key-export-submit-mnemonic",
         KeyExportSecretKind::ShareableViewingKey => "wallet-key-export-submit-view-only",
     }
@@ -763,6 +832,8 @@ pub(in crate::root) const fn key_export_password_dialog_title(
     kind: KeyExportSecretKind,
 ) -> &'static str {
     match kind {
+        KeyExportSecretKind::Imported(ImportedKeyAction::Reveal) => "Reveal private key",
+        KeyExportSecretKind::Imported(ImportedKeyAction::Copy) => "Copy private key",
         KeyExportSecretKind::Mnemonic => "Reveal mnemonic seed",
         KeyExportSecretKind::ShareableViewingKey => "Reveal view-only key",
     }
@@ -770,6 +841,12 @@ pub(in crate::root) const fn key_export_password_dialog_title(
 
 const fn key_export_password_prompt_copy(kind: KeyExportSecretKind) -> &'static str {
     match kind {
+        KeyExportSecretKind::Imported(ImportedKeyAction::Copy) => {
+            "Enter the vault password to copy the private key to the clipboard without showing it on screen."
+        }
+        KeyExportSecretKind::Imported(ImportedKeyAction::Reveal) => {
+            "Enter the vault password to reveal this account’s private key."
+        }
         KeyExportSecretKind::Mnemonic => {
             "Enter the vault password to reveal only the mnemonic seed for this wallet."
         }
@@ -781,6 +858,7 @@ const fn key_export_password_prompt_copy(kind: KeyExportSecretKind) -> &'static 
 
 const fn key_export_password_empty_message(kind: KeyExportSecretKind) -> &'static str {
     match kind {
+        KeyExportSecretKind::Imported(_) => "Enter the vault password to export the private key.",
         KeyExportSecretKind::Mnemonic => "Enter the vault password to reveal the mnemonic seed.",
         KeyExportSecretKind::ShareableViewingKey => {
             "Enter the vault password to reveal the view-only key."
@@ -798,6 +876,7 @@ pub(in crate::root) fn key_export_error_message(
             "Mnemonic seed export is unavailable for hardware-derived wallets.".into()
         }
         VaultError::HardwareWalletViewRequiresDevice => match kind {
+            KeyExportSecretKind::Imported(_) => imported::FAILED.into(),
             KeyExportSecretKind::Mnemonic => {
                 "Mnemonic seed export is unavailable for hardware-derived wallets.".into()
             }

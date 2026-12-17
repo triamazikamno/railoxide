@@ -11,7 +11,8 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     tooltip::Tooltip,
 };
-use ui::controls::{app_button, app_input, app_muted_text, app_strong_text};
+use gpui_kit::base::TestTextExt as _;
+use ui::controls::{app_button, app_input, app_muted_text, app_strong_text, app_text};
 use ui::dialog::WalletDialogExt as _;
 use ui::theme;
 use wallet_ops::settings::RememberedWalletKind;
@@ -430,7 +431,7 @@ impl WalletRoot {
         });
     }
 
-    fn delete_wallet_from_dialog(
+    pub(super) fn delete_wallet_from_dialog(
         &mut self,
         wallet_id: Arc<str>,
         delete_confirmed: bool,
@@ -478,26 +479,24 @@ impl WalletRoot {
             let dialog_width = (window.viewport_size().width * 0.92).min(px(520.0));
             let dialog_max_height = dialog_max_height(window);
             let hardware_delete = target.source.is_hardware_derived();
+            let (body, backup) = wallet_delete_confirmation_copy(hardware_delete);
             window.open_wallet_alert_dialog(cx, move |dialog, _window, _cx| {
                 let confirm_root = root.clone();
                 let cancel_root = root.clone();
                 let confirm_wallet_id = Arc::clone(&wallet_id);
                 confirmation_dialog(
                     dialog,
-                    ConfirmationDialogProps::danger(
-                        "Delete wallet?",
-                        if hardware_delete {
-                            "This permanently deletes the local wallet and its saved data. Your hardware device is not changed."
-                        } else {
-                            software_wallet_delete_confirmation_copy()
-                        },
-                        None,
-                        "Delete wallet",
-                    ),
+                    ConfirmationDialogProps::danger("Delete wallet?", body, None, "Delete wallet"),
                     dialog_width,
                     dialog_max_height,
                 )
                 .child(app_strong_text(target.label.clone()).whitespace_normal())
+                .child(
+                    app_text(backup)
+                        .mt_2()
+                        .whitespace_normal()
+                        .test_text(backup),
+                )
                 .on_cancel(move |_event, _window, cx| {
                     if hardware_delete {
                         cancel_root.update(cx, |root, cx| {
@@ -1403,6 +1402,16 @@ fn wallet_management_error_message(error: &VaultError) -> Arc<str> {
     }
 }
 
-pub(super) const fn software_wallet_delete_confirmation_copy() -> &'static str {
-    "This will permanently delete this wallet and its Public accounts and local private sync data. Any passphrase wallets associated with this wallet will also be deleted."
+const fn wallet_delete_confirmation_copy(hardware: bool) -> (&'static str, &'static str) {
+    if hardware {
+        (
+            "This permanently deletes the local wallet and its saved data. Your hardware device is not changed.",
+            "Restoring this wallet won’t recover accounts imported only into it. Before deleting, open this wallet and use Export private key… in each imported Public account’s menu.",
+        )
+    } else {
+        (
+            "This will permanently delete this wallet, Public accounts saved only in it and its local private sync data. Any passphrase wallets associated with this wallet will also be deleted.",
+            "Restoring a wallet won’t recover accounts imported only into it. If this wallet is hidden, choose Show wallet in Manage Wallets first. Open this wallet and any passphrase wallets being deleted with it. For each imported Public account, choose Export private key… from its menu.",
+        )
+    }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 
 #[gpui::test]
 fn public_list_keyboard_selection_menus_and_preferences(cx: &mut TestAppContext) {
@@ -293,25 +294,9 @@ fn public_account_removal_selects_next_then_previous_visible_neighbour(cx: &mut 
         .build()
         .unwrap();
     let _entered = runtime.enter();
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        ui::theme::apply_zenburn_component_theme(cx);
-    });
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let root = fixture_root(&path, &runtime, window, cx);
-        let view = cx.new(|_| PublicListWindow(root));
-        Root::new(view, window, cx)
-    });
-    let root = host.read_with(cx, |host, cx| {
-        host.view()
-            .clone()
-            .downcast::<PublicListWindow>()
-            .unwrap()
-            .read(cx)
-            .0
-            .clone()
-    });
-    root.update_in(cx, |root, window, cx| {
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    let (first, last, address) = root.update_in(cx, |root, window, cx| {
+        root.select_wallet_tab(WalletTab::Public, cx);
         let store = root.vault_store.as_ref().unwrap();
         let session = root.view_session.as_ref().unwrap();
         let first = store
@@ -322,41 +307,37 @@ fn public_account_removal_selects_next_then_previous_visible_neighbour(cx: &mut 
             .unwrap();
         let middle = store
             .import_public_account(
-                "public list test password",
+                TRON_TEST_PASSWORD,
                 session,
-                "0000000000000000000000000000000000000000000000000000000000000001",
+                TRON_TEST_KEY,
                 Some("Middle"),
                 false,
             )
             .unwrap();
         let last = store
-            .add_derived_public_account("public list test password", session, Some("Last"))
+            .add_derived_public_account(TRON_TEST_PASSWORD, session, Some("Last"))
             .unwrap();
         root.ui_state.public_account_sort = wallet_ops::settings::PublicAccountSort::Added;
         root.public_form.selected_account_uuid = None;
         root.reload_public_accounts(window, cx);
-        assert_eq!(
-            root.public_form.selected_account_uuid.as_deref(),
-            Some(first.public_account_uuid.as_str())
-        );
+        assert_eq!(root.listed_selected_account(), Some(&first));
         root.public_form.selected_account_uuid =
             Some(Arc::from(middle.public_account_uuid.as_str()));
         root.set_public_refresh_excluded(&middle.public_account_uuid, true, cx);
         root.delete_public_account(&middle.public_account_uuid, window, cx);
-        assert_eq!(
-            root.public_form.selected_account_uuid.as_deref(),
-            Some(last.public_account_uuid.as_str())
-        );
+        assert_eq!(root.listed_selected_account(), Some(&middle));
+        (first, last, format!("{:#x}", middle.address))
+    });
+    confirm_scoped_deletion(cx, &address);
+    root.update_in(cx, |root, window, cx| {
+        assert_eq!(root.listed_selected_account(), Some(&last));
         let saved = wallet_ops::settings::load_wallet_ui_state(
             root.vault_store.as_ref().unwrap().db().as_ref(),
         )
         .unwrap();
         assert!(saved.public_refresh_excluded.is_empty());
         root.deactivate_public_account(&last.public_account_uuid, window, cx);
-        assert_eq!(
-            root.public_form.selected_account_uuid.as_deref(),
-            Some(first.public_account_uuid.as_str())
-        );
+        assert_eq!(root.listed_selected_account(), Some(&first));
         assert_eq!(
             root.public_accounts
                 .iter()
@@ -367,8 +348,141 @@ fn public_account_removal_selects_next_then_previous_visible_neighbour(cx: &mut 
         );
     });
     cx.update(|window, _| window.remove_window());
-    drop(host);
     drop(root);
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn check_deletion_dialog(cx: &mut gpui::VisualTestContext, address: &str, global: bool) {
+    cx.update(TestWindowExt::render_frame);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let text = gpui_kit::base::test_support::texts(window);
+        assert!(text.iter().any(|t| t.visible() && t.text() == address));
+        assert_eq!(
+            text.iter()
+                .any(|t| t.visible() && t.text().contains("removes it from every Private wallet")),
+            global
+        );
+        assert_eq!(window.find("cancel").focused(), Some(true));
+    });
+}
+
+pub(super) fn confirm_scoped_deletion(cx: &mut gpui::VisualTestContext, address: &str) {
+    check_deletion_dialog(cx, address, false);
+    cx.update(|window, cx| {
+        window.press("tab", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn global_deletion_cancels_or_leaves_for_export_and_expires_with_its_context(
+    cx: &mut TestAppContext,
+) {
+    use gpui_component::WindowExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    let (evm, tron) = root.update_in(cx, |root, window, cx| {
+        let store = root.vault_store.as_ref().unwrap();
+        let session = root.view_session.as_ref().unwrap();
+        let evm = store
+            .import_public_account(TRON_TEST_PASSWORD, session, TRON_TEST_KEY, None, true)
+            .unwrap();
+        let tron = store
+            .import_tron_account(TRON_TEST_PASSWORD, session, TRON_TEST_KEY, None, true)
+            .unwrap();
+        root.reload_public_accounts(window, cx);
+        (evm, tron)
+    });
+
+    for (network, uuid, address) in [
+        (
+            SelectedNetwork::Evm(1),
+            &evm.public_account_uuid,
+            format!("{:#x}", evm.address),
+        ),
+        (
+            SelectedNetwork::Tron,
+            &tron.tron_account_uuid,
+            wallet_ops::tron::address::encode_tron_address(tron.address),
+        ),
+    ] {
+        let open = |cx: &mut gpui::VisualTestContext| {
+            root.update_in(cx, |root, window, cx| {
+                root.selected_network = network;
+                root.delete_public_account(uuid, window, cx);
+            });
+            check_deletion_dialog(cx, &address, true);
+        };
+        open(cx);
+        cx.update(|window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+
+        open(cx);
+        check_export_instead_of_deleting(cx);
+
+        open(cx);
+        check_stale_deletion(&root, cx, network);
+        root.update_in(cx, |root, window, cx| {
+            root.reload_public_accounts(window, cx);
+            assert!(root.public_accounts.contains(&evm));
+            assert!(root.tron_public.accounts.contains(&tron));
+        });
+    }
+    cx.update(|window, _| window.remove_window());
+}
+
+fn check_export_instead_of_deleting(cx: &mut gpui::VisualTestContext) {
+    use gpui_component::WindowExt as _;
+
+    cx.update(|window, cx| {
+        window.press("shift-tab", cx);
+        assert_eq!(window.find("delete-account-export").focused(), Some(true));
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+    cx.update(TestWindowExt::render_frame);
+    assert!(cx.debug_bounds("public-key-export-reveal").is_some());
+    assert!(cx.debug_bounds("public-key-export-copy").is_some());
+    cx.update(|window, _| assert!(window.find_by_label("Show private key").visible()));
+    cx.update(|window, cx| window.press("escape", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+}
+
+fn check_stale_deletion(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+    network: SelectedNetwork,
+) {
+    root.update_in(cx, |root, _, _| {
+        if network == SelectedNetwork::Tron {
+            root.selected_network = SelectedNetwork::Evm(1);
+        } else {
+            let store = root.vault_store.as_ref().unwrap();
+            root.view_session = Some(Arc::new(
+                store
+                    .load_view_session(TRON_TEST_PASSWORD, "preview")
+                    .unwrap(),
+            ));
+        }
+    });
+    cx.update(TestWindowExt::render_frame);
+    root.update_in(cx, |root, _, _| root.selected_network = network);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("delete-account-export").is_none());
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
 }

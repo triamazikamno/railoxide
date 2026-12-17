@@ -13,6 +13,7 @@ mod hardware;
 mod helpers;
 mod key_export;
 mod public_accounts;
+mod public_key_export;
 mod software_context;
 mod tron_accounts;
 mod wallet_metadata;

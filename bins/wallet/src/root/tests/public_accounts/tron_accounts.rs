@@ -22,28 +22,7 @@ fn tron_accounts_share_the_public_list_sections_search_sort_and_lifecycle(cx: &m
         .build()
         .unwrap();
     let _entered = runtime.enter();
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        ui::theme::apply_zenburn_component_theme(cx);
-        install_wallet_action_bindings(cx);
-    });
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let root = fixture_root(&path, &runtime, window, cx);
-        let view = cx.new(|cx| {
-            cx.observe(&root, |_, _, cx| cx.notify()).detach();
-            PublicListWindow(root)
-        });
-        Root::new(view, window, cx)
-    });
-    let root = host.read_with(cx, |host, cx| {
-        host.view()
-            .clone()
-            .downcast::<PublicListWindow>()
-            .unwrap()
-            .read(cx)
-            .0
-            .clone()
-    });
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
     cx.simulate_resize(gpui::size(gpui::px(1224.), gpui::px(900.)));
     let labels = |accounts: &[PublicAccountMetadata]| {
         accounts
@@ -65,6 +44,9 @@ fn tron_accounts_share_the_public_list_sections_search_sort_and_lifecycle(cx: &m
                 Some("Cold key"),
                 false,
             )
+            .unwrap();
+        store
+            .import_public_account(TRON_TEST_PASSWORD, &session, TRON_TEST_KEY, None, false)
             .unwrap();
         root.reload_public_accounts(window, cx);
         root.select_tron(window, cx);
@@ -105,7 +87,7 @@ fn tron_accounts_share_the_public_list_sections_search_sort_and_lifecycle(cx: &m
         assert!(cx.debug_bounds(row).is_none(), "{row}");
     }
 
-    root.update_in(cx, |root, window, cx| {
+    let evm_before = root.update_in(cx, |root, window, cx| {
         let evm_before = root.public_accounts.clone();
         // Hiding a derived account moves it to Inactive, and the next Add skips its index.
         root.deactivate_public_account(&derived.tron_account_uuid, window, cx);
@@ -125,8 +107,15 @@ fn tron_accounts_share_the_public_list_sections_search_sort_and_lifecycle(cx: &m
         assert!(sources.contains(&TronAccountSource::Derived { index: 0 }));
         assert!(sources.contains(&TronAccountSource::Derived { index: 1 }));
 
-        // Deleting the imported account removes it.
         root.delete_public_account(&imported.tron_account_uuid, window, cx);
+        assert!(root.tron_public.accounts.contains(&imported));
+        evm_before
+    });
+    super::public_list::confirm_scoped_deletion(
+        cx,
+        &wallet_ops::tron::address::encode_tron_address(imported.address),
+    );
+    root.read_with(cx, |root, _| {
         assert!(
             root.tron_public
                 .accounts
@@ -136,7 +125,6 @@ fn tron_accounts_share_the_public_list_sections_search_sort_and_lifecycle(cx: &m
         assert_eq!(root.public_accounts, evm_before);
     });
     cx.update(|window, _| window.remove_window());
-    drop(host);
     drop(root);
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();

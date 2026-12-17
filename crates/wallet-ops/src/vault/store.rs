@@ -76,6 +76,7 @@ mod gateway;
 mod hardware;
 mod key_export;
 mod public_accounts;
+mod public_key_export;
 mod record_io;
 mod software_context;
 mod tron_accounts;
@@ -85,4 +86,5 @@ mod wallets;
 
 pub use device_auth::DeviceAuthStatus;
 pub use gateway::GatewayPermission;
+pub use public_key_export::{PublicAccountFamily, PublicKeyExportError};
 pub use software_context::SoftwareContextMatch;

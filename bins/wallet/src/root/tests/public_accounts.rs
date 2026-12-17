@@ -530,7 +530,7 @@ fn approve_tron_send(
     });
 }
 
-fn drive_until(
+pub(in crate::root) fn drive_until(
     cx: &mut gpui::VisualTestContext,
     runtime: &tokio::runtime::Runtime,
     mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,

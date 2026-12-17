@@ -5,9 +5,9 @@ use alloy::primitives::Address;
 
 use super::{
     DesktopVaultStore, DesktopViewSession, EncryptedRecord, HardwareDerivationDescriptor, KEY_LEN,
-    ProtectedSoftwareSeedSession, PublicAccountScope, PublicAccountSecret, PublicAccountStatus,
-    SpendGrant, TRON_ACCOUNT_METADATA_PREFIX, TronAccountMetadata, TronAccountSource, VaultError,
-    ViewUnlock, Zeroizing, derive_tron_private_key_from_seed,
+    ProtectedSoftwareSeedSession, PublicAccountFamily, PublicAccountScope, PublicAccountSecret,
+    PublicAccountStatus, SpendGrant, TRON_ACCOUNT_METADATA_PREFIX, TronAccountMetadata,
+    TronAccountSource, VaultError, ViewUnlock, Zeroizing, derive_tron_private_key_from_seed,
     ensure_tron_account_address_available, generate_opaque_id, next_derived_tron_account_index,
     next_tron_account_display_order, normalize_public_account_label, parse_public_evm_private_key,
     public_evm_address_from_private_key, sort_tron_account_metadata,
@@ -276,11 +276,11 @@ impl DesktopVaultStore {
             }
             TronAccountSource::Imported => {
                 let spend = grant.take_spend_unlock()?;
-                let record = self.encrypted_record(&tron_account_secret_record_key(
+                let secret = self.imported_account_secret(
+                    &spend,
+                    PublicAccountFamily::Tron,
                     &account.tron_account_uuid,
-                ))?;
-                let secret =
-                    spend.decrypt_tron_account_secret(&account.tron_account_uuid, &record)?;
+                )?;
                 Ok(Zeroizing::new(secret.private_key))
             }
             // Needs fresh device output: `hardware_derived_tron_account_signing_key`.

@@ -94,6 +94,71 @@ fn manual_lock_refused_during_wallet_deletion_is_retried_until_a_lock_succeeds(
     std::fs::remove_dir_all(path).unwrap();
 }
 
+#[gpui::test]
+fn deletion_explains_separate_import_backups_without_disclosing_passphrase_wallets(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use wallet_ops::vault::WalletSoftwareContext;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    let mut warning = |metadata| {
+        root.update_in(cx, |root, window, cx| {
+            root.wallet_metadata = metadata;
+            root.delete_wallet_from_dialog(Arc::from("preview"), false, window, cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let text = gpui_kit::base::test_support::texts(window);
+            let backup = text
+                .iter()
+                .find(|t| t.visible() && t.text().contains("Export private key…"))
+                .expect("visible backup instructions")
+                .text()
+                .to_owned();
+            assert!(backup.contains("imported only into it"));
+            assert!(backup.to_lowercase().contains("open this wallet"));
+            window.press("escape", cx);
+            backup
+        })
+    };
+    let hidden = wallet_metadata(
+        "preview",
+        "Base",
+        WalletSource::Imported,
+        WalletStatus::Inactive,
+        0,
+    );
+    let software = warning(vec![hidden.clone()]);
+    assert!(software.contains("Show wallet"));
+    assert!(software.contains("any passphrase wallets"));
+    let mut child = wallet_metadata(
+        "child",
+        "Child",
+        WalletSource::Imported,
+        WalletStatus::Active,
+        1,
+    );
+    child.software_context = Some(WalletSoftwareContext::passphrase("preview"));
+    assert_eq!(software, warning(vec![hidden, child]));
+
+    let hardware = warning(vec![wallet_metadata(
+        "preview",
+        "Device",
+        WalletSource::LedgerDerived,
+        WalletStatus::Active,
+        0,
+    )]);
+    assert!(!hardware.contains("passphrase"));
+    cx.update(|window, _| window.remove_window());
+}
+
 #[test]
 fn hardware_delete_requires_matching_open_session() {
     assert!(wallet_management_delete_requires_device(
