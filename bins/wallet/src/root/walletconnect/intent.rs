@@ -106,6 +106,11 @@ pub(super) enum WalletConnectAmount {
         display: String,
         usd: Option<String>,
     },
+    EffectivelyUnlimited {
+        token: Address,
+        raw: U256,
+        cap: String,
+    },
     Unlimited {
         token: Address,
         raw: U256,
@@ -125,11 +130,27 @@ pub(super) enum WalletConnectAmount {
 }
 
 impl WalletConnectAmount {
+    pub(super) const fn allowance_warning(&self) -> Option<AllowanceWarning> {
+        match self {
+            Self::Unlimited { .. } => Some(AllowanceWarning::Unlimited),
+            Self::EffectivelyUnlimited { .. } => Some(AllowanceWarning::EffectivelyUnlimited),
+            _ => None,
+        }
+    }
+
+    fn allowance_risk(&self, spender: Address) -> Option<WalletConnectRisk> {
+        self.allowance_warning()
+            .map(|warning| WalletConnectRisk::Allowance { spender, warning })
+    }
+
     #[must_use]
     fn usd(&self) -> Option<&str> {
         match self {
             Self::KnownToken { usd, .. } | Self::Native { usd, .. } => usd.as_deref(),
-            Self::Unlimited { .. } | Self::RawToken { .. } | Self::None => None,
+            Self::EffectivelyUnlimited { .. }
+            | Self::Unlimited { .. }
+            | Self::RawToken { .. }
+            | Self::None => None,
         }
     }
 
@@ -138,6 +159,9 @@ impl WalletConnectAmount {
         match self {
             Self::KnownToken { display, .. } | Self::Native { display, .. } => {
                 Some(display.clone())
+            }
+            Self::EffectivelyUnlimited { cap, .. } => {
+                Some(format!("Effectively unlimited (cap of {cap})"))
             }
             Self::Unlimited {
                 raw,
@@ -249,14 +273,21 @@ pub(super) struct WalletConnectParty {
     pub(super) badge: WalletConnectPartyBadge,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AllowanceWarning {
+    EffectivelyUnlimited,
+    Unlimited,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum WalletConnectRisk {
     /// The display names of the providers whose phishing list names the requesting site.
     ListedSite {
         providers: Vec<String>,
     },
-    UnlimitedAllowance {
+    Allowance {
         spender: Address,
+        warning: AllowanceWarning,
     },
     ForeignTransferSource {
         source: Address,
@@ -329,7 +360,8 @@ fn walletconnect_amount_usd_micro_value(
         WalletConnectAmount::Native { raw, .. } => (!raw.is_zero())
             .then_some(())
             .and_then(|()| anchor_rates.cached_native_usd_micro_value(chain_id, *raw)),
-        WalletConnectAmount::Unlimited { .. }
+        WalletConnectAmount::EffectivelyUnlimited { .. }
+        | WalletConnectAmount::Unlimited { .. }
         | WalletConnectAmount::RawToken { .. }
         | WalletConnectAmount::None => None,
     }
@@ -380,7 +412,17 @@ impl WalletConnectRisk {
     pub(super) fn authorization_label(&self) -> String {
         match self {
             Self::ListedSite { providers } => format!("On {}", site_list_phrase(providers)),
-            Self::UnlimitedAllowance { spender } => format!(
+            Self::Allowance {
+                spender,
+                warning: AllowanceWarning::EffectivelyUnlimited,
+            } => format!(
+                "{} can keep spending this token up to the displayed cap until you revoke the allowance.",
+                spender.to_checksum(None)
+            ),
+            Self::Allowance {
+                spender,
+                warning: AllowanceWarning::Unlimited,
+            } => format!(
                 "Unlimited allowance: spender {} keeps continuing token authority",
                 spender.to_checksum(None)
             ),
@@ -737,6 +779,7 @@ pub(super) const fn walletconnect_token_contract_recognition(
 ) -> &'static str {
     match amount {
         WalletConnectAmount::KnownToken { .. }
+        | WalletConnectAmount::EffectivelyUnlimited { .. }
         | WalletConnectAmount::Unlimited {
             unrecognised_contract: false,
             ..
@@ -756,6 +799,9 @@ fn walletconnect_approval_effect(
         WalletConnectAmount::KnownToken { display, .. } => Some(format!(
             "Spender can withdraw up to {display} across one or more transactions until the allowance is used or revoked."
         )),
+        WalletConnectAmount::EffectivelyUnlimited { .. } => Some(
+            "The spender can withdraw repeatedly up to the total shown above until the allowance is used or revoked.".to_owned(),
+        ),
         WalletConnectAmount::Unlimited {
             symbol: Some(symbol),
             unrecognised_contract: false,
@@ -825,11 +871,9 @@ fn resolve_typed_data(
         resolved
             .parties
             .push(party(WalletConnectPartyRole::Spender, spender));
-        if matches!(resolved.amount, WalletConnectAmount::Unlimited { .. }) {
-            resolved
-                .risks
-                .push(WalletConnectRisk::UnlimitedAllowance { spender });
-        }
+        resolved
+            .risks
+            .extend(resolved.amount.allowance_risk(spender));
     } else {
         resolved
             .parties
@@ -969,9 +1013,7 @@ fn resolve_transaction(
             amount: raw,
         } => {
             resolved.action = WalletConnectIntentAction::Approve;
-            let (token_amount, token_icon) = resolve_token_amount(context, target, *raw, true);
-            resolved.amount = token_amount;
-            resolved.icon = token_icon;
+            (resolved.amount, resolved.icon) = resolve_token_amount(context, target, *raw, true);
             resolved.hero_summary = WalletConnectHeroSummary::Amount;
             resolved.parties.push(party_for(
                 WalletConnectPartyRole::Spender,
@@ -1070,42 +1112,30 @@ fn resolve_transaction(
     }
     resolved.risks.extend(token_operation_risks(
         &kind,
+        Some(&resolved.amount),
         resolved.attached_native.as_ref(),
         selected_account,
     ));
     resolved
 }
 
-/// The only risk the footer reads: an unlimited allowance makes Approve a danger action.
-pub(super) fn walletconnect_risks_grant_unlimited_allowance(risks: &[WalletConnectRisk]) -> bool {
-    risks
-        .iter()
-        .any(|risk| matches!(risk, WalletConnectRisk::UnlimitedAllowance { .. }))
-}
-
-fn is_unlimited_allowance(raw: U256) -> bool {
-    raw == U256::MAX
-}
-
 fn token_operation_risks(
     kind: &WalletConnectDecodedCallKind,
+    amount: Option<&WalletConnectAmount>,
     attached_native: Option<&WalletConnectNativeAmount>,
     selected_account: Address,
 ) -> Vec<WalletConnectRisk> {
     let mut risks = Vec::new();
     match kind {
-        WalletConnectDecodedCallKind::Erc20Approve { spender, amount }
-            if is_unlimited_allowance(*amount) =>
-        {
-            risks.push(WalletConnectRisk::UnlimitedAllowance { spender: *spender });
+        WalletConnectDecodedCallKind::Erc20Approve { spender, .. } => {
+            risks.extend(amount.and_then(|amount| amount.allowance_risk(*spender)));
         }
         WalletConnectDecodedCallKind::Erc20TransferFrom { from, .. }
             if *from != selected_account =>
         {
             risks.push(WalletConnectRisk::ForeignTransferSource { source: *from });
         }
-        WalletConnectDecodedCallKind::Erc20Approve { .. }
-        | WalletConnectDecodedCallKind::Erc20Transfer { .. }
+        WalletConnectDecodedCallKind::Erc20Transfer { .. }
         | WalletConnectDecodedCallKind::Erc20TransferFrom { .. } => {}
         _ => return risks,
     }
@@ -1239,6 +1269,31 @@ fn exact_native_amount(currency: &railgun_ui::NativeCurrency, raw: U256) -> Stri
     )
 }
 
+fn unlimited_allowance(
+    token: Address,
+    metadata: Option<TokenDisplayMetadata>,
+) -> (WalletConnectAmount, Option<WalletIconSource>) {
+    let raw = U256::MAX;
+    (
+        WalletConnectAmount::Unlimited {
+            token,
+            raw,
+            decimals: metadata.as_ref().map(|metadata| metadata.decimals),
+            symbol: metadata.as_ref().map(|metadata| metadata.symbol.clone()),
+            display: metadata.as_ref().map_or_else(
+                || {
+                    format!(
+                        "Unlimited ({raw} raw token units; unrecognised contract, decimals unknown)"
+                    )
+                },
+                |metadata| format!("Unlimited {}", metadata.symbol),
+            ),
+            unrecognised_contract: metadata.is_none(),
+        },
+        metadata.and_then(|metadata| metadata.icon_path),
+    )
+}
+
 fn token_amount_on_chain(
     context: WalletConnectIntentContext<'_>,
     chain_id: u64,
@@ -1251,23 +1306,8 @@ fn token_amount_on_chain(
     if let Some(info) = &mut metadata {
         info.symbol.retain(safe_metadata_character);
     }
-    if allowance && is_unlimited_allowance(raw) {
-        return (
-            WalletConnectAmount::Unlimited {
-                token,
-                raw,
-                decimals: metadata.as_ref().map(|metadata| metadata.decimals),
-                symbol: metadata.as_ref().map(|metadata| metadata.symbol.clone()),
-                display: metadata.as_ref().map_or_else(
-                    || format!(
-                        "Unlimited ({raw} raw token units; unrecognised contract, decimals unknown)"
-                    ),
-                    |metadata| format!("Unlimited {}", metadata.symbol),
-                ),
-                unrecognised_contract: metadata.is_none(),
-            },
-            metadata.and_then(|metadata| metadata.icon_path),
-        );
+    if allowance && raw == U256::MAX {
+        return unlimited_allowance(token, metadata);
     }
     let Some(metadata) = metadata else {
         return (
@@ -1283,6 +1323,17 @@ fn token_amount_on_chain(
             None,
         );
     };
+    // An unlisted approve target could be an NFT contract with a high token ID.
+    if allowance && raw.bit(255) {
+        return (
+            WalletConnectAmount::EffectivelyUnlimited {
+                token,
+                raw,
+                cap: metadata.format_exact_amount(raw),
+            },
+            metadata.icon_path,
+        );
+    }
     let usd = context
         .anchor_rates
         .cached_token_usd_micro_value(chain_id, token, raw)
@@ -1458,10 +1509,12 @@ fn authorization_projection(
 ) -> String {
     let mut projection = action.verb().to_owned();
     if let Some(amount_label) = amount.authorization_label() {
-        if action == WalletConnectIntentAction::Approve
-            && !matches!(amount, WalletConnectAmount::Unlimited { .. })
-        {
-            projection.push_str(" up to");
+        if action == WalletConnectIntentAction::Approve {
+            projection.push_str(match amount.allowance_warning() {
+                Some(AllowanceWarning::EffectivelyUnlimited) => " ·",
+                Some(AllowanceWarning::Unlimited) => "",
+                None => " up to",
+            });
         }
         projection.push(' ');
         projection.push_str(&amount_label);

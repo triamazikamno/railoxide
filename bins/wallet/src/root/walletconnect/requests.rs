@@ -623,11 +623,7 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
                 .with_shortened_copyable(),
         );
     }
-    rows.push(
-        SpendAuthorizationSummaryRow::new("Intent", intent.authorization.clone())
-            .with_icon(intent.icon.clone()),
-    );
-    append_typed_identity(&mut rows, request, intent);
+    append_authorization_intent(&mut rows, request, intent);
     append_authorization_parties(&mut rows, intent);
     if let Some(fee) = reviewed_fee.and_then(WalletConnectReviewedFeeProjection::projection) {
         rows.push(SpendAuthorizationSummaryRow::new(
@@ -680,11 +676,18 @@ pub(super) fn walletconnect_request_authorization_summary_with_fee(
     }
 }
 
-fn append_typed_identity(
+fn append_authorization_intent(
     rows: &mut Vec<SpendAuthorizationSummaryRow>,
     request: &WalletConnectRequestUi,
     intent: &WalletConnectIntentView<'_>,
 ) {
+    rows.push(
+        SpendAuthorizationSummaryRow::new("Intent", intent.authorization.clone())
+            .with_icon(intent.icon.clone()),
+    );
+    if let Some(effect) = &intent.hero.approval_effect {
+        rows.push(SpendAuthorizationSummaryRow::new("Effect", effect.as_str()));
+    }
     if let WalletConnectHeroSummary::TypedData(summary) = &intent.hero.summary {
         rows.push(SpendAuthorizationSummaryRow::new(
             "Typed data",

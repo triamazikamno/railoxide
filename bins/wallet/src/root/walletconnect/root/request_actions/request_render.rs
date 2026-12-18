@@ -293,17 +293,14 @@ impl WalletRoot {
         let in_flight = self.walletconnect.request_actions.contains(request_key);
         let locally_expired = !request.approval_admitted(current_unix_seconds());
         let site_lists = self.held_site_lists();
-        let (intent_context_available, unlimited_allowance) = match &request.parsed {
-            WalletConnectParsedRequest::WalletAddEthereumChain { .. } => (true, false),
+        let (intent_context_available, allowance_warning) = match &request.parsed {
+            WalletConnectParsedRequest::WalletAddEthereumChain { .. } => (true, None),
             _ => match self.walletconnect_intent_context(request, &site_lists) {
                 Ok(context) => {
                     let intent = build_walletconnect_intent(request, context);
-                    (
-                        true,
-                        walletconnect_risks_grant_unlimited_allowance(&intent.risks),
-                    )
+                    (true, intent.amount.allowance_warning())
                 }
-                Err(_) => (false, false),
+                Err(_) => (false, None),
             },
         };
         let hardware_request = request.account_source == Some(PublicAccountSource::HardwareDerived)
@@ -324,7 +321,7 @@ impl WalletRoot {
                     self.walletconnect.watch_asset_metadata.get(request_key),
                     Some(Some(Ok(_)))
                 )),
-            unlimited_allowance,
+            allowance_warning,
             hardware_request,
             hardware_typed_data_hash_fallback,
         );
@@ -332,7 +329,7 @@ impl WalletRoot {
             in_flight,
             hardware_request,
             hardware_typed_data_hash_fallback,
-            unlimited_allowance,
+            allowance_warning,
         );
         let reject_root = root.clone();
         let reject_key = Arc::<str>::from(request_key);

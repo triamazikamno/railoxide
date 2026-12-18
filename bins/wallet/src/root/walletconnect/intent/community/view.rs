@@ -34,6 +34,8 @@ pub(super) const SECTION_TEXT_BYTES: usize = 256 + 128;
 // three labeled 42-byte addresses or the target and disclosure controls (192).
 pub(super) const CHILD_TEXT_BYTES: usize = 192 + 192;
 
+pub(super) const EFFECTIVE_ALLOWANCE_LABEL: &str = "Allowance · Effectively unlimited";
+
 impl Description {
     pub(in crate::root) fn render_section(&self, id: impl Into<ElementId>) -> impl IntoElement {
         let disclaimer = match self.source {
@@ -184,10 +186,12 @@ impl InferredCall {
                 let (action, parties) = built_in_parties(kind, call.to, token_contract.is_some());
                 let mut details = details.child(parties);
                 if let Some(amount) = token_amount.as_deref() {
-                    let label = if allowance_owner.is_some() {
-                        "Allowance"
-                    } else {
-                        "Amount"
+                    let label = match amount {
+                        WalletConnectAmount::EffectivelyUnlimited { .. } => {
+                            EFFECTIVE_ALLOWANCE_LABEL
+                        }
+                        _ if allowance_owner.is_some() => "Allowance",
+                        _ => "Amount",
                     };
                     details = details.child(token_amount_row(
                         label,
@@ -324,10 +328,13 @@ fn token_amount_row(
     contract: Option<&TokenContract>,
 ) -> Div {
     match amount {
-        WalletConnectAmount::KnownToken { raw, display, .. }
+        WalletConnectAmount::EffectivelyUnlimited {
+            raw, cap: display, ..
+        }
+        | WalletConnectAmount::KnownToken { raw, display, .. }
         | WalletConnectAmount::RawToken { raw, display, .. }
         | WalletConnectAmount::Unlimited { raw, display, .. } => {
-            let unlimited = matches!(amount, WalletConnectAmount::Unlimited { .. });
+            let unlimited = amount.allowance_warning().is_some();
             let line = asset_line(display, icon, unlimited)
                 .child(amount_copy("amount", raw))
                 .when_some(contract, |line, token| {

@@ -10,12 +10,11 @@ use super::super::helpers::{
     parse_caip2_chain_id, walletconnect_transaction_selector,
 };
 use super::super::intent::{
-    WalletConnectAmount, WalletConnectHeroSummary, WalletConnectIntentAction,
+    AllowanceWarning, WalletConnectAmount, WalletConnectHeroSummary, WalletConnectIntentAction,
     WalletConnectIntentContext, WalletConnectIntentView, WalletConnectParty, WalletConnectRisk,
     build_walletconnect_intent, build_walletconnect_review_intent,
     classify_walletconnect_fee_significance, walletconnect_approximate_usd_label,
     walletconnect_moving_usd_micro_value, walletconnect_party_role_label,
-    walletconnect_risks_grant_unlimited_allowance,
     walletconnect_selected_account_provenance_visible, walletconnect_should_render_token_contract,
     walletconnect_simulation_risk, walletconnect_site_list_risk, walletconnect_site_list_warning,
     walletconnect_token_contract_recognition,
@@ -62,7 +61,7 @@ const fn walletconnect_request_footer_action_state(
     in_flight: bool,
     locally_expired: bool,
     intent_context_available: bool,
-    unlimited_allowance: bool,
+    allowance_warning: Option<AllowanceWarning>,
     hardware_request: bool,
     hardware_typed_data_hash_fallback: bool,
 ) -> WalletConnectRequestFooterActionState {
@@ -70,7 +69,7 @@ const fn walletconnect_request_footer_action_state(
         reject_enabled: !in_flight,
         approve_enabled: intent_context_available && !in_flight && !locally_expired,
         approve_danger: intent_context_available
-            && unlimited_allowance
+            && allowance_warning.is_some()
             && !in_flight
             && !hardware_request
             && !hardware_typed_data_hash_fallback,
@@ -180,20 +179,26 @@ mod tests {
     #[test]
     fn footer_disables_approve_for_expiry_or_missing_intent_context() {
         let expired =
-            walletconnect_request_footer_action_state(false, true, true, false, false, false);
+            walletconnect_request_footer_action_state(false, true, true, None, false, false);
         assert!(expired.reject_enabled);
         assert!(!expired.approve_enabled);
 
         let missing_context =
-            walletconnect_request_footer_action_state(false, false, false, false, false, false);
+            walletconnect_request_footer_action_state(false, false, false, None, false, false);
         assert!(missing_context.reject_enabled);
         assert!(!missing_context.approve_enabled);
     }
 
     #[test]
     fn footer_disables_both_actions_while_request_is_in_flight() {
-        let state =
-            walletconnect_request_footer_action_state(true, false, true, true, false, false);
+        let state = walletconnect_request_footer_action_state(
+            true,
+            false,
+            true,
+            Some(AllowanceWarning::Unlimited),
+            false,
+            false,
+        );
 
         assert!(!state.reject_enabled);
         assert!(!state.approve_enabled);
@@ -201,29 +206,25 @@ mod tests {
     }
 
     #[test]
-    fn footer_enables_a_listed_sites_request_as_it_would_an_unlisted_ones() {
-        let listed = WalletConnectRisk::ListedSite {
-            providers: vec!["MetaMask".to_owned()],
-        };
-        let state = |risks: &[WalletConnectRisk]| {
-            walletconnect_request_footer_action_state(
-                false,
-                false,
+    fn ready_software_approval_distinguishes_danger_styling_from_unlimited_authority() {
+        for (warning, danger, label) in [
+            (None, false, "Approve"),
+            (
+                Some(AllowanceWarning::EffectivelyUnlimited),
                 true,
-                walletconnect_risks_grant_unlimited_allowance(risks),
-                false,
-                false,
-            )
-        };
-        for unlisted in [
-            Vec::new(),
-            vec![WalletConnectRisk::UnlimitedAllowance {
-                spender: Address::ZERO,
-            }],
+                "Approve",
+            ),
+            (Some(AllowanceWarning::Unlimited), true, "Approve unlimited"),
         ] {
-            let listed_risks = [vec![listed.clone()], unlisted.clone()].concat();
-            assert_eq!(state(&listed_risks), state(&unlisted));
-            assert!(state(&listed_risks).approve_enabled);
+            let state = walletconnect_request_footer_action_state(
+                false, false, true, warning, false, false,
+            );
+            assert!(state.approve_enabled);
+            assert_eq!(state.approve_danger, danger);
+            assert_eq!(
+                walletconnect_request_approve_label(false, false, false, warning),
+                label
+            );
         }
     }
 

@@ -54,8 +54,9 @@ fn approval_uses_spender_only_and_keeps_token_contract_out_of_primary_parties() 
             .contains(&("Spender".to_owned(), spender.to_checksum(None),))
     );
     assert!(
-        !authorization.contains("Spender can withdraw up to"),
-        "approval effect should remain on the review card, not the final summary"
+        summary
+            .rows_for_test()
+            .contains(&("Effect".to_owned(), intent.hero.approval_effect.unwrap()))
     );
 }
 
@@ -100,9 +101,16 @@ fn authorization_summary_promotes_walletconnect_risks_to_warnings() {
         listed_intent.risks.as_slice(),
         [
             WalletConnectRisk::ListedSite { .. },
-            WalletConnectRisk::UnlimitedAllowance { .. }
+            WalletConnectRisk::Allowance {
+                warning: AllowanceWarning::Unlimited,
+                ..
+            }
         ]
     ));
+    assert_eq!(
+        listed_intent.amount.allowance_warning(),
+        intent.amount.allowance_warning()
+    );
     let listed = super::super::requests::walletconnect_request_authorization_summary(
         &request,
         &listed_intent,
@@ -544,8 +552,12 @@ fn transaction(from: Address, to: Option<Address>, value: U256) -> WalletConnect
 }
 
 fn registry(token: Address) -> EffectiveTokenRegistry {
+    registry_on_chain(1, token)
+}
+
+fn registry_on_chain(chain_id: u64, token: Address) -> EffectiveTokenRegistry {
     let info = EffectiveTokenInfo {
-        chain_id: 1,
+        chain_id,
         token_address: token.to_string(),
         symbol: "USDC".to_owned(),
         decimals: 6,
@@ -554,7 +566,7 @@ fn registry(token: Address) -> EffectiveTokenRegistry {
         built_in: false,
     };
     EffectiveTokenRegistry {
-        tokens: BTreeMap::from([((1, token.to_string().to_ascii_lowercase()), info)]),
+        tokens: BTreeMap::from([((chain_id, token.to_string().to_ascii_lowercase()), info)]),
     }
 }
 
@@ -638,24 +650,63 @@ fn native_amount_uses_the_chain_currency_without_a_cached_price() {
 }
 
 #[test]
-fn unlimited_is_exact_and_large_allowance_stays_finite() {
-    let token = Address::from([0x11; 20]);
-    let chain = chain(None);
+fn allowance_warning_depends_on_the_cap_and_request_chain() {
+    let token = Address::repeat_byte(0x11);
+    let mut chain = chain(None);
     let registry = registry(token);
     let rates = TokenAnchorRateCache::new();
-    let empty_accounts = Vec::<PublicAccountMetadata>::new();
-    let empty_address_book = Vec::<PublicAddressBookEntry>::new();
-    let context = context(
-        &chain,
-        &registry,
-        &rates,
-        &empty_accounts,
-        &empty_address_book,
+    let approval = |chain: &EffectiveChainConfig, raw| {
+        resolve_token_amount(
+            context(chain, &registry, &rates, &[], &[]),
+            Some(token),
+            raw,
+            true,
+        )
+        .0
+    };
+    let threshold = U256::ONE << 255;
+    assert!(matches!(
+        approval(&chain, threshold - U256::ONE),
+        WalletConnectAmount::KnownToken { .. }
+    ));
+    for cap in [threshold, U256::MAX - U256::ONE] {
+        assert!(
+            approval(&chain, cap)
+                .authorization_label()
+                .unwrap()
+                .contains("Effectively unlimited")
+        );
+    }
+    assert!(matches!(
+        approval(&chain, U256::MAX),
+        WalletConnectAmount::Unlimited { .. }
+    ));
+
+    let transfer = request_with(
+        WalletConnectParsedRequest::EthSendTransaction {
+            transaction: transaction(token, Some(token), U256::ZERO),
+        },
+        Some(WalletConnectDecodedTransaction {
+            target: Some(token),
+            native_value: U256::ZERO,
+            kind: WalletConnectDecodedCallKind::Erc20Transfer {
+                recipient: Address::repeat_byte(0x33),
+                amount: U256::MAX - U256::ONE,
+            },
+        }),
     );
-    let (unlimited, _) = resolve_token_amount(context, Some(token), U256::MAX, true);
-    let (finite, _) = resolve_token_amount(context, Some(token), U256::MAX - U256::from(1), true);
-    assert!(matches!(unlimited, WalletConnectAmount::Unlimited { .. }));
-    assert!(matches!(finite, WalletConnectAmount::KnownToken { .. }));
+    let intent =
+        build_walletconnect_intent(&transfer, context(&chain, &registry, &rates, &[], &[]));
+    assert_eq!(intent.risks, [] as [WalletConnectRisk; 0]);
+    assert!(matches!(
+        intent.amount,
+        WalletConnectAmount::KnownToken { .. }
+    ));
+
+    // The same selector can approve a single NFT on another chain.
+    chain.chain_id = 10;
+    let id = U256::MAX - U256::ONE;
+    assert!(matches!(approval(&chain, id), WalletConnectAmount::RawToken { raw, .. } if raw == id));
 }
 
 #[test]
@@ -956,6 +1007,47 @@ fn canonical_eip2612_permit_projects_as_a_typed_approval() {
 }
 
 #[test]
+fn large_permit_uses_the_verifying_contract_even_without_a_domain_chain() {
+    let signer = Address::repeat_byte(0x11);
+    let token = Address::repeat_byte(0x22);
+    let spender = Address::repeat_byte(0x33);
+    let chain = chain(None);
+    let registry = registry(token);
+    let rates = TokenAnchorRateCache::new();
+    let context = context(&chain, &registry, &rates, &[], &[]);
+    let cap = U256::MAX - U256::ONE;
+    let mut data = permit_typed_data(token, signer, spender, &json!(cap.to_string()));
+    data["domain"].as_object_mut().unwrap().remove("chainId");
+    data["types"]["EIP712Domain"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|field| field["name"] != "chainId");
+    let registered = signing_request("eth_signTypedData_v4", &data);
+    let intent = build_walletconnect_review_intent(&registered, context);
+    assert_eq!(
+        intent.risks,
+        [WalletConnectRisk::Allowance {
+            spender,
+            warning: AllowanceWarning::EffectivelyUnlimited
+        }]
+    );
+    assert!(intent.authorization.contains("Effectively unlimited"));
+    assert!(intent.authorization.contains(".639934 USDC"));
+
+    let other_chain = registry_on_chain(10, token);
+    let intent = build_walletconnect_review_intent(
+        &registered,
+        WalletConnectIntentContext {
+            token_registry: &other_chain,
+            ..context
+        },
+    );
+    assert_eq!(intent.risks, [] as [WalletConnectRisk; 0]);
+    assert!(intent.authorization.contains(&cap.to_string()));
+    assert!(intent.authorization.contains("unrecognised contract"));
+}
+
+#[test]
 fn keys_the_signer_ignores_do_not_hide_an_unlimited_permit() {
     let account = Address::from([0x11; 20]);
     let token = Address::from([0x22; 20]);
@@ -979,7 +1071,10 @@ fn keys_the_signer_ignores_do_not_hide_an_unlimited_permit() {
     assert_eq!(intent.action, WalletConnectIntentAction::Approve);
     assert_eq!(
         intent.risks,
-        [WalletConnectRisk::UnlimitedAllowance { spender }]
+        [WalletConnectRisk::Allowance {
+            spender,
+            warning: AllowanceWarning::Unlimited
+        }]
     );
 }
 
@@ -1043,10 +1138,23 @@ fn registered_permits_skip_descriptions_for_both_signer_and_foreign_owners() {
                 assert_eq!(intent.action, WalletConnectIntentAction::Approve);
                 assert_eq!(
                     intent.risks,
-                    [WalletConnectRisk::UnlimitedAllowance { spender }]
+                    [WalletConnectRisk::Allowance {
+                        spender,
+                        warning: AllowanceWarning::Unlimited
+                    }]
                 );
             };
             check_signer(&data);
+            if token == dai {
+                let mut revoke = data.clone();
+                revoke["message"]["allowed"] = json!(false);
+                let request = signing_request(method, &revoke);
+                let intent = build_walletconnect_review_intent(&request, context);
+                assert_eq!(intent.risks, [] as [WalletConnectRisk; 0]);
+                assert!(
+                    matches!(intent.amount, WalletConnectAmount::RawToken { raw, .. } if raw.is_zero())
+                );
+            }
             data["message"][owner_field] = json!(Address::repeat_byte(0x44));
             let foreign = signing_request(method, &data);
             let intent = build_walletconnect_review_intent(&foreign, context);
@@ -1160,18 +1268,31 @@ fn token_risks_cover_maximum_foreign_and_attached_value_rules() {
         display: "1 ETH".to_owned(),
         usd: None,
     };
+    let chain = chain(None);
+    let registry = registry(spender);
+    let rates = TokenAnchorRateCache::new();
+    let (amount, _) = resolve_token_amount(
+        context(&chain, &registry, &rates, &[], &[]),
+        Some(spender),
+        U256::MAX,
+        true,
+    );
     let allowance = token_operation_risks(
         &WalletConnectDecodedCallKind::Erc20Approve {
             spender,
             amount: U256::MAX,
         },
+        Some(&amount),
         Some(&native),
         selected,
     );
     assert!(matches!(
         allowance.as_slice(),
         [
-            WalletConnectRisk::UnlimitedAllowance { .. },
+            WalletConnectRisk::Allowance {
+                warning: AllowanceWarning::Unlimited,
+                ..
+            },
             WalletConnectRisk::AttachedNativeValue(_)
         ]
     ));
@@ -1182,6 +1303,7 @@ fn token_risks_cover_maximum_foreign_and_attached_value_rules() {
             amount: U256::from(1),
         },
         None,
+        None,
         selected,
     );
     assert_eq!(equal_source, [] as [WalletConnectRisk; 0]);
@@ -1191,6 +1313,7 @@ fn token_risks_cover_maximum_foreign_and_attached_value_rules() {
             to: Address::ZERO,
             amount: U256::from(1),
         },
+        None,
         None,
         selected,
     );

@@ -597,7 +597,15 @@ fn shared_approval_cases(
     wrapper: Option<alloy::primitives::Address>,
     order: &Value,
 ) -> Vec<(&'static str, Value)> {
+    let approval = broadcaster_core::contracts::shield::build_approve_calldata(
+        BLUR_POOL,
+        U256::MAX - U256::ONE,
+    );
     let mut cases = vec![
+        (
+            "eth_sendTransaction",
+            json!([{"from": account, "to": wrapper, "data": alloy::hex::encode_prefixed(approval)}]),
+        ),
         ("personal_sign", json!(["0x68656c6c6f", account])),
         (
             "eth_sendTransaction",

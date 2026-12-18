@@ -10,8 +10,8 @@ use wallet_ops::{WalletConnectDecodedCallKind as Kind, sanitize_display_name};
 
 use super::super::ReviewAddress;
 use super::{
-    EffectiveChainConfig, WalletConnectAmount, WalletConnectIntentContext, WalletConnectRisk,
-    token_amount_on_chain, token_operation_risks,
+    AllowanceWarning, EffectiveChainConfig, WalletConnectAmount, WalletConnectIntentContext,
+    WalletConnectRisk, token_amount_on_chain, token_operation_risks,
 };
 use crate::assets::WalletIconSource;
 
@@ -340,9 +340,12 @@ impl<'a> Presentation<'a> {
         let mut warnings = Vec::new();
         // Keep the selected account for transferFrom comparisons only. The
         // caller that would actually grant an approval is unknown.
-        for risk in token_operation_risks(kind, None, self.selected_account) {
+        for risk in token_operation_risks(kind, amount, None, self.selected_account) {
             let warning = match risk {
-                WalletConnectRisk::UnlimitedAllowance { spender } => self.budget.write(format_args!(
+                WalletConnectRisk::Allowance { spender, warning: AllowanceWarning::EffectivelyUnlimited } => self.budget.write(format_args!(
+                    "If executed, this approval could let {spender} repeatedly withdraw the approving account's tokens up to the displayed cap until revoked."
+                ))?,
+                WalletConnectRisk::Allowance { spender, warning: AllowanceWarning::Unlimited } => self.budget.write(format_args!(
                     "If executed, this approval could let {spender} withdraw the approving account's tokens without a fixed limit until revoked."
                 ))?,
                 WalletConnectRisk::ForeignTransferSource { source } => self.budget.write(format_args!(
@@ -642,6 +645,10 @@ impl<'a> Presentation<'a> {
             super::TokenDisplayMetadata::format_exact_amount,
         );
         match &amount {
+            WalletConnectAmount::EffectivelyUnlimited { cap, .. } => {
+                self.budget
+                    .charge(cap.len() + view::EFFECTIVE_ALLOWANCE_LABEL.len())?;
+            }
             WalletConnectAmount::KnownToken { display, .. }
             | WalletConnectAmount::RawToken { display, .. }
             | WalletConnectAmount::Unlimited { display, .. } => {

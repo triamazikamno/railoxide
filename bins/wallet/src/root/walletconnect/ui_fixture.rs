@@ -45,7 +45,7 @@ const KEY: &str = "fixture:walletconnect-request";
 const TRANSPORT: &str = "fixture";
 /// The `walletconnect-flood` copies' session, which has no record.
 const FLOOD_SESSION_UUID: &str = "00000000-0000-4000-8000-000000000000";
-/// Uniswap's Permit2, which the canned transaction lets spend WETH without limit.
+/// Uniswap's Permit2, the spender of the canned WETH approvals.
 const PERMIT2: Address = address!("0x000000000022D473030F116dDEE9F6B43aC78BA3");
 /// Uniswap's Universal Router, the spender of the canned typed data.
 const ROUTER: Address = address!("0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af");
@@ -82,7 +82,9 @@ pub(super) fn stops_before_authorization(request: &WalletConnectRequestUi) -> bo
         && !matches!(
             ui_fixture_walletconnect_request(),
             Some(
-                Fixture::Complete
+                Fixture::Finite
+                    | Fixture::EffectivelyUnlimited
+                    | Fixture::Complete
                     | Fixture::Undecoded
                     | Fixture::ListedPartial
                     | Fixture::Cow
@@ -179,15 +181,16 @@ pub(in crate::root) fn site_lists() -> Option<Arc<HeldSiteLists>> {
 
 pub(super) fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> serde_json::Value {
     let value = U256::from(10_000_000_000_000_000_u64);
-    let approval = || {
+    let approval = |amount| {
         Bytes::from(
             FixtureErc20::approveCall {
                 spender: PERMIT2,
-                amount: U256::MAX,
+                amount,
             }
             .abi_encode(),
         )
     };
+    let approve_weth = |amount| json!([{ "from": from, "to": weth, "data": approval(amount) }]);
     let opaque = Bytes::from_static(&[0xde, 0xad, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78]);
     match fixture {
         Fixture::TypedData => json!([from, permit_single(weth)]),
@@ -215,7 +218,7 @@ pub(super) fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> 
                         Entry {
                             to: weth,
                             value: U256::ZERO,
-                            data: approval(),
+                            data: approval(U256::MAX),
                         },
                         Entry {
                             to: RECIPIENT,
@@ -233,9 +236,9 @@ pub(super) fn fixture_params(fixture: Fixture, from: Address, weth: Address) -> 
             }
         }
         Fixture::Undecoded => json!([{ "from": from, "to": RECIPIENT, "data": opaque }]),
-        Fixture::Approval | Fixture::ListedApproval | Fixture::Flood => {
-            json!([{ "from": from, "to": weth, "data": approval() }])
-        }
+        Fixture::Finite => approve_weth(U256::from(1_000_000_000_000_000_000_u64)),
+        Fixture::EffectivelyUnlimited => approve_weth(U256::MAX - U256::ONE),
+        Fixture::Approval | Fixture::ListedApproval | Fixture::Flood => approve_weth(U256::MAX),
         Fixture::ListedProposal => unreachable!("proposals have no request"),
     }
 }

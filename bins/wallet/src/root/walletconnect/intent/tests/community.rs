@@ -436,7 +436,7 @@ fn approve_label(intent: &WalletConnectIntentView<'_>) -> &'static str {
         false,
         false,
         false,
-        walletconnect_risks_grant_unlimited_allowance(&intent.risks),
+        intent.amount.allowance_warning(),
     )
 }
 
@@ -565,7 +565,10 @@ fn direct_approval_overrides_the_listed_operator_description_and_retains_its_act
     assert_eq!(intent.hero.summary, WalletConnectHeroSummary::Amount);
     assert_eq!(
         intent.risks,
-        [WalletConnectRisk::UnlimitedAllowance { spender }]
+        [WalletConnectRisk::Allowance {
+            spender,
+            warning: AllowanceWarning::Unlimited
+        }]
     );
     assert_eq!(approve_label(&intent), "Approve unlimited");
 }

@@ -155,6 +155,8 @@ fn walletconnect_typed_data_hardware_progress_starts_at_device_approval() {
 
 #[test]
 fn walletconnect_hash_fallback_warning_uses_explicit_continue_label() {
+    use super::super::intent::AllowanceWarning;
+
     let mut request = test_walletconnect_request("session-topic:7", Some(1_700_000_300));
     request.account_source = Some(PublicAccountSource::HardwareDerived);
     request.item.method = WalletConnectSupportedMethod::EthSignTypedDataV4;
@@ -166,7 +168,7 @@ fn walletconnect_hash_fallback_warning_uses_explicit_continue_label() {
         )
     );
     assert_eq!(
-        walletconnect_request_approve_label(false, true, false, false),
+        walletconnect_request_approve_label(false, true, false, None),
         "Approve on device"
     );
     assert!(
@@ -183,16 +185,12 @@ fn walletconnect_hash_fallback_warning_uses_explicit_continue_label() {
         )
     );
     assert_eq!(
-        walletconnect_request_approve_label(false, true, true, false),
+        walletconnect_request_approve_label(false, true, true, None),
         "Continue with hash fallback"
     );
     assert_eq!(
-        walletconnect_request_approve_label(true, true, true, true),
+        walletconnect_request_approve_label(true, true, true, Some(AllowanceWarning::Unlimited)),
         "Waiting for device..."
-    );
-    assert_eq!(
-        walletconnect_request_approve_label(false, false, false, true),
-        "Approve unlimited"
     );
 }
 

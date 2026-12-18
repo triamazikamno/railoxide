@@ -35,7 +35,10 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
 ) -> gpui::Div {
     let message = match risk {
         WalletConnectRisk::ListedSite { providers } => walletconnect_site_list_warning(providers),
-        WalletConnectRisk::UnlimitedAllowance { spender } => format!(
+        WalletConnectRisk::Allowance {
+            spender,
+            warning: AllowanceWarning::Unlimited,
+        } => format!(
             "Unlimited allowance: {} can keep spending this token until the allowance is revoked.",
             spender.to_checksum(None)
         ),
@@ -53,7 +56,11 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
                 format!(" (selector 0x{})", alloy::hex::encode(selector))
             })
         ),
-        WalletConnectRisk::DescribedTypedData => risk.authorization_label(),
+        WalletConnectRisk::Allowance {
+            warning: AllowanceWarning::EffectivelyUnlimited,
+            ..
+        }
+        | WalletConnectRisk::DescribedTypedData => risk.authorization_label(),
         WalletConnectRisk::UnrecognizedTypedData => {
             "The wallet can't tell what signing this typed data authorizes. Typed-data signatures \
              can authorize token transfers; inspect the raw request before signing."
@@ -67,7 +74,7 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
     let selector = id.to_string();
     let alert = match risk {
         WalletConnectRisk::ListedSite { .. }
-        | WalletConnectRisk::UnlimitedAllowance { .. }
+        | WalletConnectRisk::Allowance { .. }
         | WalletConnectRisk::WouldRevert { .. } => Alert::error(id, message).small(),
         WalletConnectRisk::ForeignTransferSource { .. }
         | WalletConnectRisk::AttachedNativeValue(..)
@@ -223,14 +230,20 @@ fn render_walletconnect_intent_hero(
         hero = hero.child(img(path).size(px(34.0)).rounded_full().flex_none());
     }
     let mut body = div().min_w(px(0.0)).flex_1().flex().flex_col().gap_1();
-    match &intent.hero.summary {
-        WalletConnectHeroSummary::Amount => {
-            let (label, danger) = walletconnect_intent_amount_label(&intent.amount);
-            body = body.child(review::amount(label, danger).text_size(px(22.0)));
-            if let Some(context) = intent.usd_context.as_deref() {
-                body = body.child(app_muted_text(walletconnect_approximate_usd_label(context)));
-            }
+    if matches!(intent.hero.summary, WalletConnectHeroSummary::Amount)
+        || intent.action == WalletConnectIntentAction::Approve
+    {
+        let (label, danger) = walletconnect_intent_amount_label(&intent.amount);
+        body = body.child(review::amount(label, danger).text_size(px(22.0)));
+        if let WalletConnectAmount::EffectivelyUnlimited { cap, .. } = &intent.amount {
+            body = body.child(review::amount(cap.clone(), false));
         }
+        if let Some(context) = intent.usd_context.as_deref() {
+            body = body.child(app_muted_text(walletconnect_approximate_usd_label(context)));
+        }
+    }
+    match &intent.hero.summary {
+        WalletConnectHeroSummary::Amount => {}
         WalletConnectHeroSummary::PersonalMessage(summary) => {
             body = body.child(app_strong_text(format!("{} bytes", summary.bytes)));
             body = body.child(app_muted_text(summary.preview.as_deref().map_or_else(
@@ -239,13 +252,6 @@ fn render_walletconnect_intent_hero(
             )));
         }
         WalletConnectHeroSummary::TypedData(summary) => {
-            if matches!(intent.action, WalletConnectIntentAction::Approve) {
-                let (label, danger) = walletconnect_intent_amount_label(&intent.amount);
-                body = body.child(review::amount(label, danger).text_size(px(22.0)));
-                if let Some(context) = intent.usd_context.as_deref() {
-                    body = body.child(app_muted_text(walletconnect_approximate_usd_label(context)));
-                }
-            }
             body = body.child(app_strong_text(
                 summary
                     .domain_name
@@ -303,6 +309,9 @@ fn render_walletconnect_intent_hero(
 
 fn walletconnect_intent_amount_label(amount: &WalletConnectAmount) -> (String, bool) {
     match amount {
+        WalletConnectAmount::EffectivelyUnlimited { .. } => {
+            ("Effectively unlimited".to_owned(), true)
+        }
         WalletConnectAmount::KnownToken { display, .. }
         | WalletConnectAmount::Native { display, .. }
         | WalletConnectAmount::Unlimited { display, .. }
@@ -317,6 +326,7 @@ fn walletconnect_intent_amount_label(amount: &WalletConnectAmount) -> (String, b
 const fn walletconnect_intent_token_contract(amount: &WalletConnectAmount) -> Option<Address> {
     match amount {
         WalletConnectAmount::KnownToken { token, .. }
+        | WalletConnectAmount::EffectivelyUnlimited { token, .. }
         | WalletConnectAmount::Unlimited { token, .. }
         | WalletConnectAmount::RawToken { token, .. } => Some(*token),
         WalletConnectAmount::Native { .. } | WalletConnectAmount::None => None,

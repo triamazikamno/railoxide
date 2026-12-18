@@ -570,6 +570,9 @@
 //!   Approve shows "The debug UI fixture's request can't be approved." and does nothing else,
 //!   and Reject fails for lack of a route and sends nothing. A swap form doesn't take this mode
 //!   as active.
+//! - `walletconnect-request:finite` approves 1 WETH. `walletconnect-request:effectively-unlimited`
+//!   approves `2^256 - 2` raw WETH units. Both preview authorization and refuse confirmation
+//!   before signing.
 //! - `walletconnect-request:complete` shows adapter allocation limits with a USDC amount and
 //!   percentage. `walletconnect-request:undecoded` shows unknown calldata. These two modes and
 //!   `walletconnect-listed:partial` preview authorization on Approve. Both the password and
@@ -776,6 +779,8 @@ enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::root) enum WalletConnectFixture {
     Approval,
+    Finite,
+    EffectivelyUnlimited,
     TypedData,
     Cow,
     Permit,

@@ -1,5 +1,13 @@
 //! Exercise the relay and paired browser with the same account and signed messages.
 use super::*;
+use crate::root::walletconnect::fee::{
+    WalletConnectFeeState, WalletConnectGas, walletconnect_request_payload_fingerprint,
+};
+use crate::root::walletconnect::intent::{
+    AllowanceWarning, WalletConnectAmount, WalletConnectIntentAction, WalletConnectIntentContext,
+    WalletConnectIntentView, WalletConnectRisk, build_walletconnect_review_intent,
+};
+use crate::root::walletconnect::requests::walletconnect_request_authorization_summary;
 use wallet_ops::dapp_request::DappRequestControl;
 use wallet_ops::gateway::GatewayApprovalRequest;
 use wallet_ops::vault::GatewayPermission;
@@ -152,15 +160,9 @@ pub(super) async fn assert_typed_signature(
 pub(super) fn assert_shared_approval_review(
     request: &WalletConnectRequestUi,
     relay: &WalletConnectRequestUi,
-    context: crate::root::walletconnect::intent::WalletConnectIntentContext<'_>,
+    context: WalletConnectIntentContext<'_>,
     order: &Value,
 ) {
-    use crate::root::walletconnect::fee::{
-        WalletConnectFeeState, WalletConnectGas, walletconnect_request_payload_fingerprint,
-    };
-    use crate::root::walletconnect::intent::{
-        WalletConnectIntentAction, build_walletconnect_review_intent,
-    };
     let native_intent = build_walletconnect_review_intent(request, context);
     let relay_intent = build_walletconnect_review_intent(relay, context);
     assert_eq!(native_intent.action, relay_intent.action);
@@ -197,6 +199,11 @@ pub(super) fn assert_shared_approval_review(
             expected
         );
     }
+    if native_intent.action == WalletConnectIntentAction::Approve {
+        assert_allowance_review(request, &native_intent, context);
+        assert_allowance_review(relay, &relay_intent, context);
+        return;
+    }
     if let WalletConnectParsedRequest::EthSendTransaction { transaction } = &relay.parsed {
         let wrap = transaction.to == context.chain.wrapped_native_token;
         assert_local_description(&native_intent, transaction.to);
@@ -214,4 +221,62 @@ pub(super) fn assert_shared_approval_review(
             assert_eq!(fee.offers_simulation(), !wrap);
         }
     }
+}
+
+fn assert_allowance_review(
+    request: &WalletConnectRequestUi,
+    unknown: &WalletConnectIntentView<'_>,
+    context: WalletConnectIntentContext<'_>,
+) {
+    use wallet_ops::settings::{WalletSettings, build_effective_token_registry};
+
+    let summary = walletconnect_request_authorization_summary(request, unknown);
+    let raw = (U256::MAX - U256::ONE).to_string();
+    assert!(
+        matches!(&unknown.amount, WalletConnectAmount::RawToken { display, .. } if display.contains(&raw))
+    );
+    assert_eq!(unknown.risks, [] as [WalletConnectRisk; 0]);
+    assert_eq!(summary.warnings_for_test(), [] as [String; 0]);
+    let rows = summary.rows_for_test();
+    assert!(
+        rows.iter()
+            .any(|(label, value)| label == "Intent" && value.contains(&raw))
+    );
+    let caveat = unknown.hero.approval_effect.clone().unwrap();
+    assert!(caveat.contains("unknown contract"));
+    assert!(rows.contains(&("Effect".to_owned(), caveat)));
+
+    let tokens = build_effective_token_registry(&WalletSettings::default()).unwrap();
+    let known = build_walletconnect_review_intent(
+        request,
+        WalletConnectIntentContext {
+            token_registry: &tokens,
+            ..context
+        },
+    );
+    let summary = walletconnect_request_authorization_summary(request, &known);
+    let expected = "115,792,089,237,316,195,423,570,985,008,687,907,853,269,984,665,640,564,039,457.584007913129639934 WETH";
+    assert!(
+        matches!(&known.amount, WalletConnectAmount::EffectivelyUnlimited { cap, .. } if cap == expected)
+    );
+    assert_eq!(
+        known.amount.allowance_warning(),
+        Some(AllowanceWarning::EffectivelyUnlimited)
+    );
+    let rows = summary.rows_for_test();
+    let (_, authorization) = rows.iter().find(|(label, _)| label == "Intent").unwrap();
+    assert!(authorization.contains("Effectively unlimited"));
+    assert!(authorization.contains(expected));
+    let effect = known.hero.approval_effect.unwrap();
+    assert!(
+        effect.contains("repeatedly")
+            && effect.contains("total")
+            && effect.contains("used or revoked")
+    );
+    assert!(rows.contains(&("Effect".to_owned(), effect)));
+    let spender = BLUR_POOL.to_checksum(None);
+    assert!(rows.contains(&("Spender".to_owned(), spender.clone())));
+    let warning = known.risks[0].authorization_label();
+    assert!(warning.contains(&spender) && warning.contains("cap"));
+    assert_eq!(summary.warnings_for_test(), [warning]);
 }

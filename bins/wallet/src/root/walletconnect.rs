@@ -1020,7 +1020,7 @@ const fn walletconnect_request_approve_label(
     in_flight: bool,
     hardware_request: bool,
     hash_fallback: bool,
-    unlimited_allowance: bool,
+    allowance_warning: Option<intent::AllowanceWarning>,
 ) -> &'static str {
     if in_flight {
         if hardware_request {
@@ -1032,7 +1032,7 @@ const fn walletconnect_request_approve_label(
         "Continue with hash fallback"
     } else if hardware_request {
         "Approve on device"
-    } else if unlimited_allowance {
+    } else if matches!(allowance_warning, Some(intent::AllowanceWarning::Unlimited)) {
         "Approve unlimited"
     } else {
         "Approve"

@@ -287,3 +287,92 @@ fn delegate_approval_is_opaque_even_when_the_target_has_an_approval_plan() {
     assert!(matches!(child.interpretation, Interpretation::Opaque(_)));
     assert_eq!(child.call.data, approval);
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn only_the_destination_chain_can_identify_a_large_embedded_allowance() {
+    use crate::root::{private_swap::WalletConnectFixture, walletconnect::ui_fixture};
+
+    let messenger = address!("866E82a600A1414e583f7F13623F1aC5d58b0Afa");
+    let call = sendMessageCall {
+        target: USDC,
+        message: approveCall {
+            spender: WETH,
+            amount: U256::MAX - U256::ONE,
+        }
+        .abi_encode()
+        .into(),
+        gasLimit: 200_000,
+    };
+    let tx = request(messenger, &call, U256::ZERO);
+    let mut params = ui_fixture::fixture_params(
+        WalletConnectFixture::ListedSafe,
+        Address::repeat_byte(0x11),
+        WETH,
+    );
+    let data = &mut params[1];
+    data["message"]["to"] = json!(messenger);
+    data["message"]["data"] = json!(alloy::hex::encode_prefixed(call.abi_encode()));
+    let signed = signing_request("eth_signTypedData_v4", data);
+    let chain = chain(None);
+    let rates = TokenAnchorRateCache::new();
+    let destination = registry_on_chain(8453, USDC);
+    let outer = registry(USDC);
+    for pending in [&tx, &signed] {
+        let review = |tokens: &EffectiveTokenRegistry| {
+            build_walletconnect_review_intent(pending, context(&chain, tokens, &rates, &[], &[]))
+        };
+        let unknown = review(&outer);
+        let known = review(&destination);
+        assert_eq!(known.action, unknown.action);
+        assert_eq!(described(&known).intent, described(&unknown).intent);
+        assert_eq!(known.risks, unknown.risks);
+        assert!(known.amount.allowance_warning().is_none());
+        assert_eq!(approve_label(&known), "Approve");
+
+        let (amount, warnings) = message_approval(pending, &unknown);
+        assert!(matches!(amount, WalletConnectAmount::RawToken { .. }));
+        assert!(warnings.iter().any(|text| text.contains("unrecognised")));
+
+        let (amount, warnings) = message_approval(pending, &known);
+        assert!(
+            matches!(amount, WalletConnectAmount::EffectivelyUnlimited { cap, .. }
+            if cap == "115,792,089,237,316,195,423,570,985,008,687,907,853,269,984,665,640,564,039,457,584,007,913,129.639934 USDC")
+        );
+        assert!(warnings.iter().any(|text| text.contains("If executed")
+            && text.contains(&WETH.to_checksum(None))
+            && text.contains("approving account")
+            && text.contains("repeatedly")
+            && text.contains("cap")));
+    }
+}
+
+#[cfg(debug_assertions)]
+fn message_approval<'a>(
+    pending: &WalletConnectRequestUi,
+    intent: &'a WalletConnectIntentView<'_>,
+) -> (&'a WalletConnectAmount, &'a [String]) {
+    let root = described(intent);
+    let summary = crate::root::walletconnect::requests::walletconnect_request_authorization_summary(
+        pending, intent,
+    );
+    assert_eq!(summary.community_description.as_deref(), Some(root));
+    let message = if intent.action == WalletConnectIntentAction::TypedDataSign {
+        let Interpretation::Community(nested) = &root.children[0].interpretation else {
+            panic!("missing signed message")
+        };
+        nested
+    } else {
+        root
+    };
+    let Interpretation::BuiltIn {
+        token_amount: Some(amount),
+        allowance_owner: Some("Allowance owner unknown"),
+        warnings,
+        ..
+    } = &message.children[0].interpretation
+    else {
+        panic!("missing inferred allowance")
+    };
+    (amount, warnings)
+}
