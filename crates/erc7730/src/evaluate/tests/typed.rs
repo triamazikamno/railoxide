@@ -1,5 +1,5 @@
 use alloy::{
-    dyn_abi::{Resolver, TypedData},
+    dyn_abi::{PropertyDef, Resolver, TypeDef, TypedData},
     primitives::{Address, B256, Bytes, U256, address},
 };
 use serde_json::{Value as Json, json};
@@ -64,12 +64,17 @@ fn exact_reachable_layout_is_required_even_with_identical_type_hash() {
     assert!(describe(&original).is_some());
     // The plan uses expiration but never reads nonce. Every positional
     // binding would still succeed without checking the nested declaration.
-    let mut changed = json!(original);
-    let members = changed["types"]["PermitDetails"].as_array_mut().unwrap();
-    members.pop();
-    members[2]["name"] = json!("expiration,uint48 nonce");
-    changed["message"]["details"]["expiration,uint48 nonce"] = json!(75);
-    let changed: TypedData = serde_json::from_value(changed).unwrap();
+    // alloy rejects this name when deserializing, so the declaration is built unchecked.
+    let mut changed = original.clone();
+    changed.resolver.ingest(TypeDef::new_unchecked(
+        "PermitDetails".to_owned(),
+        vec![
+            PropertyDef::new_unchecked("address", "token"),
+            PropertyDef::new_unchecked("uint160", "amount"),
+            PropertyDef::new_unchecked("uint48", "expiration,uint48 nonce"),
+        ],
+    ));
+    changed.message["details"]["expiration,uint48 nonce"] = json!(75);
     assert_eq!(
         original.encode_type().unwrap(),
         changed.encode_type().unwrap()

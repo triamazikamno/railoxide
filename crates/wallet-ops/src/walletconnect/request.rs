@@ -25,10 +25,7 @@ use super::relay::{
 use super::{Result, WalletConnectError};
 
 mod typed_data_limits;
-use typed_data_limits::{
-    MAX_TYPED_DATA_TYPE_DEPTH, MAX_TYPED_DATA_TYPE_WEIGHT, MAX_TYPED_DATA_TYPES_BYTES,
-    typed_data_types_within_limits,
-};
+use typed_data_limits::{MAX_TYPED_DATA_TYPES_BYTES, typed_data_types_within_limits};
 
 const WC_SESSION_REQUEST_EXPIRED: i64 = 8_000;
 const WC_SESSION_REQUEST_MAX_EXPIRY_INTERVAL_SECS: u64 = 604_800;
@@ -1079,10 +1076,10 @@ fn validate_typed_data_payload(method: &str, value: &Value) -> Result<()> {
     let types = Eip712Types::deserialize(&value["types"]).map_err(|error| {
         malformed_params(format!("{method} payload is invalid EIP-712: {error}"))
     })?;
-    if !typed_data_types_within_limits(&types, &typed_data.primary_type) {
+    if !typed_data_types_within_limits(&types) {
         return Err(malformed_params(format!(
             "{method} payload types exceed the typed-data limits ({MAX_TYPED_DATA_TYPES_BYTES} \
-             bytes, {MAX_TYPED_DATA_TYPE_DEPTH} levels, {MAX_TYPED_DATA_TYPE_WEIGHT} weight)"
+             bytes, unique field names)"
         )));
     }
     typed_data.coerce().map_err(|error| {
