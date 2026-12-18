@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{Disableable, Sizable, WindowExt, progress::Progress as UiProgress};
-use ui::controls::app_button;
+use ui::controls::{app_button, app_text};
 use ui::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_SIZE};
 use wallet_ops::{
     PoiArtifactCacheFailureKind, PoiArtifactCacheListProgress, PoiArtifactCachePhase,
@@ -18,6 +18,7 @@ use super::super::submission_route::{presence_status_color, status_presence_dot}
 use super::super::ui_helpers::format_binary_bytes;
 use super::super::utxo::{ppoi_workflow_status_detail, ppoi_workflow_status_title};
 use super::super::{ChainUtxoState, WalletRoot, count_label, rgb_with_alpha};
+use super::poi_retry::PoiArtifactCacheRetryAttempt;
 use super::render_status_hover_note_base;
 
 pub(super) fn render_ppoi_status_hover_target(
@@ -50,7 +51,7 @@ struct PpoiHoverSnapshot {
     progress: Option<PoiArtifactCacheProgress>,
     refreshing: bool,
     counts: WalletStatusCounts,
-    retrying: bool,
+    retry: Option<PoiArtifactCacheRetryAttempt>,
 }
 
 impl PpoiHoverSnapshot {
@@ -63,20 +64,44 @@ impl PpoiHoverSnapshot {
                 ChainUtxoState::ppoi_workflow_status,
             ),
         );
+        #[cfg(debug_assertions)]
+        if crate::root::private_swap::ui_fixture_ppoi() {
+            return Self {
+                status: PresenceStatus::Error,
+                progress: Some(PoiArtifactCacheProgress {
+                    attempt_id: wallet_ops::PoiArtifactCacheAttemptId::from_u64(1).unwrap(),
+                    generation: 1,
+                    chain_id: root.last_evm_chain,
+                    phase: PoiArtifactCachePhase::Failed,
+                    completed_lists: 0,
+                    total_lists: 1,
+                    current_list_key: None,
+                    current_event_index: None,
+                    target_event_index: None,
+                    list_progress: Vec::new(),
+                    graph: wallet_ops::PoiArtifactCacheGraphProgress::default(),
+                    ready_for_wallet_checks: false,
+                    last_error: Some("POI catalog unavailable.".into()),
+                }),
+                refreshing: false,
+                counts,
+                retry: Some(PoiArtifactCacheRetryAttempt::Refused),
+            };
+        }
         let status = state.map_or(PresenceStatus::Unknown, |state| {
             root.ppoi_status_for_state(state, counts)
         });
         let refreshing = state.is_some_and(ChainUtxoState::poi_refreshing);
         let progress = root.selected_chain_poi_artifact_progress().cloned();
-        let retrying = root
+        let retry = root
             .poi_artifact_cache_retry_attempts
-            .contains(root.last_evm_chain);
+            .attempt(root.last_evm_chain);
         Self {
             status,
             progress,
             refreshing,
             counts,
-            retrying,
+            retry,
         }
     }
 }
@@ -88,7 +113,7 @@ impl Render for PpoiStatusHoverCard {
             progress,
             refreshing,
             counts,
-            retrying,
+            retry,
         } = PpoiHoverSnapshot::read(self.root.read(cx));
         let event_label = ppoi_event_header_label(progress.as_ref());
         let dialog_open = window.has_active_dialog(cx);
@@ -130,7 +155,7 @@ impl Render for PpoiStatusHoverCard {
             .when_some(
                 progress.as_ref().filter(|progress| !progress.is_ready()),
                 |this, progress| {
-                    this.child(render_ppoi_artifact_section(&self.root, progress, status, retrying))
+                    this.child(render_ppoi_artifact_section(&self.root, progress, status, retry))
                 },
             )
             .when(refreshing, |this| {
@@ -154,10 +179,10 @@ fn render_ppoi_artifact_section(
     root: &Entity<WalletRoot>,
     progress: &PoiArtifactCacheProgress,
     status: PresenceStatus,
-    retrying: bool,
+    retry: Option<PoiArtifactCacheRetryAttempt>,
 ) -> gpui::Div {
     if progress.is_error() {
-        render_ppoi_artifact_error_section(root.clone(), progress, status, retrying)
+        render_ppoi_artifact_error_section(root.clone(), progress, status, retry)
     } else {
         render_ppoi_artifact_progress_section(progress, status)
     }
@@ -334,8 +359,10 @@ fn render_ppoi_artifact_error_section(
     root: Entity<WalletRoot>,
     progress: &PoiArtifactCacheProgress,
     status: PresenceStatus,
-    retrying: bool,
+    retry: Option<PoiArtifactCacheRetryAttempt>,
 ) -> gpui::Div {
+    let refused = retry == Some(PoiArtifactCacheRetryAttempt::Refused);
+    let retrying = retry.is_some() && !refused;
     let color = if status == PresenceStatus::Error {
         theme::DANGER
     } else {
@@ -368,6 +395,12 @@ fn render_ppoi_artifact_error_section(
                 .text_color(rgb(theme::TEXT_MUTED))
                 .child(error),
         )
+        .when(refused, |this| {
+            this.child(
+                app_text("Couldn’t start the retry. Try again later.")
+                    .text_color(rgb(theme::DANGER)),
+            )
+        })
         .child(
             div().flex().justify_end().child(
                 app_button("wallet-status-ppoi-retry-artifact-cache", "Retry refresh")
@@ -376,6 +409,10 @@ fn render_ppoi_artifact_error_section(
                     .disabled(retrying)
                     .on_click(move |_event, _window, cx| {
                         cx.stop_propagation();
+                        #[cfg(debug_assertions)]
+                        if crate::root::private_swap::ui_fixture_ppoi() {
+                            return;
+                        }
                         root.update(cx, |root, cx| {
                             root.retry_selected_poi_artifact_cache_refresh(cx);
                         });

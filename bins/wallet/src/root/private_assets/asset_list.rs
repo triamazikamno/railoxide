@@ -101,6 +101,10 @@ impl WalletRoot {
             return ui::private_assets::private_message("Choose a wallet to continue", None)
                 .into_any_element();
         }
+        #[cfg(debug_assertions)]
+        if let Some(summary) = Self::fixture_ppoi_summary() {
+            return Self::render_private_pending_status_card(root, &summary).into_any_element();
+        }
         match self.chain_states.get(&self.last_evm_chain) {
             Some(ChainUtxoState::Error { message, .. }) => self
                 .render_chain_error_body(root, message.as_ref())

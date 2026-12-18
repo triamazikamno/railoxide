@@ -164,12 +164,7 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) -> Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>> {
         let accounts = self.active_self_broadcast_gas_payer_accounts();
-        let items = self_broadcast_gas_payer_select_items(
-            &accounts,
-            chain_id,
-            self.public_balance_snapshot.as_deref(),
-            &cx.weak_entity(),
-        );
+        let items = self_broadcast_gas_payer_select_items(&accounts, chain_id, &cx.weak_entity());
         let selected_index = self_broadcast_gas_payer_select_index(&items, selected_uuid);
         cx.new(|cx| {
             SelectState::new(FullWidthSelectItems::new(items), selected_index, window, cx)
@@ -207,7 +202,6 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let active = self.active_self_broadcast_gas_payer_accounts();
-        let snapshot = self.public_balance_snapshot.clone();
         let chains = &self.effective_chain_configs;
         let form_accounts = |chain_id, funding| {
             self_broadcast_gas_payer_accounts_for_funding(
@@ -231,7 +225,6 @@ impl WalletRoot {
                 &form.self_broadcast_gas_payer_select,
                 &accounts,
                 form.asset.chain_id,
-                snapshot.as_deref(),
                 selected.as_ref(),
                 window,
                 cx,
@@ -252,7 +245,6 @@ impl WalletRoot {
                 &form.self_broadcast_gas_payer_select,
                 &accounts,
                 form.asset.chain_id,
-                snapshot.as_deref(),
                 selected.as_ref(),
                 window,
                 cx,
@@ -323,7 +315,6 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let accounts = self.self_broadcast_form_gas_payer_accounts(kind, key);
-        let snapshot = self.public_balance_snapshot.clone();
         match kind {
             DeliveryFormKind::Send => {
                 let Some(form) = self.send_forms.get_mut(&key) else {
@@ -333,7 +324,6 @@ impl WalletRoot {
                     &form.self_broadcast_gas_payer_select,
                     &accounts,
                     form.asset.chain_id,
-                    snapshot.as_deref(),
                     form.self_broadcast_gas_payer_uuid.as_ref(),
                     window,
                     cx,
@@ -347,7 +337,6 @@ impl WalletRoot {
                     &form.self_broadcast_gas_payer_select,
                     &accounts,
                     form.asset.chain_id,
-                    snapshot.as_deref(),
                     form.self_broadcast_gas_payer_uuid.as_ref(),
                     window,
                     cx,

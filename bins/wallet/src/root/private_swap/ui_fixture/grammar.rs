@@ -15,6 +15,7 @@ fn parse_keyword(value: &str) -> Option<Mode> {
         "route-error" => Mode::RouteError,
         "accounts" => Mode::Accounts,
         "utxos" => Mode::Utxos,
+        "ppoi" => Mode::Ppoi,
         "activity" => Mode::Activity,
         "logs" => Mode::Logs,
         "walletconnect-request" => Mode::WalletConnect(WalletConnectFixture::Approval),

@@ -136,12 +136,14 @@ impl WalletRoot {
 
     pub(in crate::root) fn begin_root_replacement_shutdown(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> (
         WalletRootReplacementCleanup,
         HttpContext,
         wallet_ops::PublicTransactionTracker,
     ) {
+        self.clear_poi_retry(window, cx);
         self.begin_public_transaction_shutdown();
         self.advance_active_wallet_generation();
         self.pending_software_profile_open = None;

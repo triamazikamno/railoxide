@@ -38,15 +38,7 @@ impl WalletRoot {
             });
             rows = fixture_rows;
         }
-        let poi_refreshing = self
-            .chain_states
-            .get(&self.last_evm_chain)
-            .is_some_and(ChainUtxoState::poi_refreshing);
-        let poi_retry_session_available = self
-            .chain_states
-            .get(&self.last_evm_chain)
-            .and_then(ChainUtxoState::poi_refresh_session)
-            .is_some();
+        let (poi_refreshing, poi_retry_session_available) = self.poi_retry_controls();
         let note_locks = self
             .selected_chain_session()
             .map(|session| (session.chain_id, session.note_locks()));
@@ -194,19 +186,6 @@ impl WalletRoot {
         })
         .detach();
         cx.notify();
-    }
-
-    pub(in crate::root) fn retry_poi_submissions(
-        session: Option<Arc<wallet_ops::WalletSession>>,
-        cx: &App,
-    ) {
-        let Some(session) = session else {
-            return;
-        };
-        cx.spawn(async move |_cx| {
-            session.refresh_poi_statuses().await;
-        })
-        .detach();
     }
 
     pub(in crate::root) fn selected_chain_session(&self) -> Option<Arc<wallet_ops::WalletSession>> {

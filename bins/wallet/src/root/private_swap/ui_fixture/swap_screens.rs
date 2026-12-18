@@ -691,17 +691,26 @@ impl PrivateSwapsView {
             return true;
         };
         let operation = record.operation();
-        // What an explicit check found in the stealth account: the refunded deposit.
-        if let Some(refund) = record
-            .swap()
-            .and_then(|swap| swap.orders().first())
-            .and_then(|order| order.observations().bridge_refund)
-        {
-            self.tracking.entry(operation).or_default().stealth_balance =
-                Some((U256::from(FIRST_ORDER.0), refund.block));
-        }
         self.records = vec![record];
+        self.stage_checked_refund(operation);
         self.show_detail(operation, window, cx);
         true
+    }
+
+    /// What an explicit check found in the stealth account for `split:refund-verified`.
+    fn stage_checked_refund(&mut self, operation: ExecutorOperationId) {
+        let refund = self
+            .record(operation)
+            .and_then(ExecutorRecord::swap)
+            .and_then(|swap| swap.orders().first())
+            .and_then(|order| Some((order.uid(), order.observations().bridge_refund?)));
+        if let Some((uid, refund)) = refund {
+            self.finish_bridge_check(
+                operation,
+                uid,
+                Some((Some(U256::from(FIRST_ORDER.0)), refund.block)),
+                None,
+            );
+        }
     }
 }

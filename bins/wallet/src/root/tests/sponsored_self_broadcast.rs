@@ -232,6 +232,7 @@ fn sponsored_balance_snapshot(amount: PublicBalanceAmount) -> PublicBalanceSnaps
         refreshed_at: SystemTime::UNIX_EPOCH,
         accounts: vec![PublicAccountBalance {
             observed_at: None,
+            refreshed_at: None,
             observed_block: None,
             account: PublicAccountMetadata {
                 public_account_uuid: "sponsored-signer".to_string(),

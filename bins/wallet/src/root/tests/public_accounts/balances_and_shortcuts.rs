@@ -180,81 +180,67 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
 
 #[gpui::test]
 fn failed_account_refresh_stays_stale_after_another_account_succeeds(cx: &mut TestAppContext) {
-    use crate::root::public_balances::{public_account_stale_for_chain, public_section_freshness};
+    use crate::root::public_balances::{
+        public_account_row_for_chain, public_row_stale, public_section_freshness,
+    };
     let path = temp_wallet_db_root("public-refresh-stale");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let _entered = runtime.enter();
-    cx.update(gpui_component::init);
-    let mut root = None;
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let wallet = fixture_root(&path, &runtime, window, cx);
-        root = Some(wallet.clone());
-        Root::new(wallet, window, cx)
-    });
-    let root = root.unwrap();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
     root.update(cx, |root, cx| {
         use_public_only_test_chains(root);
         let scope = root.current_public_balance_scope(10).unwrap();
-        let read = |root: &WalletRoot, indices: &[usize]| PublicBalanceSnapshot {
-            chain_id: 10,
-            refreshed_at: SystemTime::now(),
-            accounts: indices
-                .iter()
-                .map(|&index| observed_native_balance(&root.public_accounts[index]))
-                .collect(),
+        let mut refresh = |root: &mut WalletRoot, index: usize, age: Option<Duration>| {
+            let account = &root.public_accounts[index];
+            let ticket = root
+                .public_balance_cache
+                .begin_refresh(&scope, [&account.public_account_uuid])
+                .unwrap();
+            if account.status == PublicAccountStatus::Active {
+                assert_eq!(
+                    root.public_summary_status(),
+                    ("Refreshing…".to_owned(), false)
+                );
+            }
+            let result = age
+                .map(|age| PublicBalanceSnapshot {
+                    chain_id: 10,
+                    refreshed_at: SystemTime::now() - age,
+                    accounts: vec![observed_native_balance(account)],
+                })
+                .ok_or_else(|| eyre::eyre!("rpc down"));
+            root.apply_public_balance_refresh_result(ticket, Ok(result), None, cx);
         };
-        let mut refresh =
-            |root: &mut WalletRoot,
-             id: &str,
-             result: Result<PublicBalanceSnapshot, eyre::Report>| {
-                let ticket = root
-                    .public_balance_cache
-                    .begin_refresh(&scope, [id])
-                    .unwrap();
-                root.apply_public_balance_refresh_result(ticket, Ok(result), None, cx);
-            };
         // An Inactive-only read leaves every Active account unread.
-        let inactive = read(root, &[14]);
-        refresh(root, "account-14", Ok(inactive));
+        refresh(root, 14, Some(Duration::ZERO));
         assert_eq!(
             root.public_summary_status(),
             ("Not fetched".to_owned(), false)
         );
-        // A never-read account's failed first refresh is the only warning, and it holds
-        // until that account itself is read.
-        refresh(root, "account-0", Err(eyre::eyre!("rpc down")));
+        // A failed first read keeps its warning until that account itself is read.
+        refresh(root, 0, None);
         let (status, marked) = root.public_summary_status();
         assert!(marked && status.contains("rpc down"), "{status}");
-        let first = read(root, &[1]);
-        refresh(root, "account-1", Ok(first));
+        refresh(root, 1, Some(Duration::from_mins(9)));
         assert!(root.public_summary_status().1);
-        let recovered = read(root, &[0]);
-        refresh(root, "account-0", Ok(recovered));
-        assert!(!root.public_summary_status().1);
-
-        let ticket = root
-            .public_balance_cache
-            .begin_refresh(&scope, ["account-0"])
-            .unwrap();
-        root.apply_public_balance_refresh_result(
-            ticket,
-            Ok(Err(eyre::eyre!("rpc down"))),
-            None,
-            cx,
+        refresh(root, 0, Some(Duration::from_mins(3)));
+        refresh(root, 14, Some(Duration::ZERO));
+        assert_eq!(
+            root.public_summary_status(),
+            ("3 min ago".to_owned(), false)
         );
-        let second = read(root, &[1]);
-        let ticket = root
-            .public_balance_cache
-            .begin_refresh(&scope, ["account-1"])
-            .unwrap();
-        root.apply_public_balance_refresh_result(ticket, Ok(Ok(second)), None, cx);
+        refresh(root, 0, None);
+        refresh(root, 1, Some(Duration::ZERO));
+        refresh(root, 14, Some(Duration::ZERO));
 
         let snapshot = root.public_balance_snapshot.as_deref();
-        let stale =
-            |id| public_account_stale_for_chain(snapshot, 10, id, PublicAccountStatus::Active);
+        let stale = |id| {
+            public_account_row_for_chain(snapshot, 10, id, PublicAccountStatus::Active)
+                .is_some_and(public_row_stale)
+        };
         assert!(stale("account-0"));
         assert!(!stale("account-1"));
         let (status, marked) = root.public_summary_status();
@@ -282,7 +268,6 @@ fn failed_account_refresh_stays_stale_after_another_account_succeeds(cx: &mut Te
         assert!(gateway.balance_error);
     });
     cx.update(|window, _| window.remove_window());
-    drop(host);
     drop(root);
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
@@ -422,4 +407,85 @@ fn a_wallet_change_keeps_the_open_wallet_tab(cx: &mut TestAppContext) {
     drop(root);
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[gpui::test]
+fn inactive_refresh_controls_target_only_their_rows(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    let path = temp_wallet_db_root("inactive-refresh");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1224.), gpui::px(900.)));
+    root.update(cx, prepare_inactive_refresh_rows);
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("public-fetch-inactive", cx);
+    });
+    // The undriven runtime keeps the reads pending. Skipped rows retain their times.
+    assert!(cx.debug_bounds("public-refreshed-account-12").is_none());
+    assert!(cx.debug_bounds("public-refreshed-account-13").is_some());
+    assert!(cx.debug_bounds("public-refreshed-account-14").is_some());
+    cx.update(|window, cx| window.click("public-shortcut-Refresh balances-account-13", cx));
+    assert!(cx.debug_bounds("public-refreshed-account-13").is_none());
+    assert!(cx.debug_bounds("public-refreshed-account-14").is_some());
+
+    let position = cx.debug_bounds("public-row-account-14").unwrap().center();
+    cx.simulate_mouse_down(position, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(position, gpui::MouseButton::Right, gpui::Modifiers::none());
+    let refresh = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_all_by_label("Refresh balances")
+            .into_iter()
+            .find(|item| item.role() == Some(gpui::Role::MenuItem))
+            .unwrap()
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(refresh, gpui::Modifiers::none());
+    cx.update(gpui_kit::test::TestWindowExt::render_frame);
+    assert!(cx.debug_bounds("public-refreshed-account-14").is_none());
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.listed_refreshing_accounts(),
+            [12, 13, 14].map(|i| format!("account-{i}")).into()
+        );
+        assert_eq!(
+            root.public_summary_status(),
+            ("Not fetched".to_owned(), false)
+        );
+    });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+fn prepare_inactive_refresh_rows(root: &mut WalletRoot, cx: &mut Context<'_, WalletRoot>) {
+    use_public_only_test_chains(root);
+    root.active_wallet_tab = WalletTab::Public;
+    root.public_form.open_section = PublicAccountStatus::Inactive;
+    root.public_form.selected_account_uuid = Some(Arc::from("account-13"));
+    root.ui_state
+        .public_refresh_excluded
+        .extend(["account-13".into(), "account-14".into()]);
+    let scope = root.current_public_balance_scope(10).unwrap();
+    for index in 12..=14 {
+        let account = &mut root.public_accounts[index];
+        account.status = PublicAccountStatus::Inactive;
+        let ticket = root
+            .public_balance_cache
+            .begin_refresh(&scope, [account.public_account_uuid.clone()])
+            .unwrap();
+        let read = PublicBalanceSnapshot {
+            chain_id: 10,
+            refreshed_at: SystemTime::now(),
+            accounts: vec![observed_native_balance(account)],
+        };
+        root.apply_public_balance_refresh_result(ticket, Ok(Ok(read)), None, cx);
+    }
 }

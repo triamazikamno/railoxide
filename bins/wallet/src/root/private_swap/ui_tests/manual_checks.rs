@@ -332,6 +332,65 @@ fn manual_checks_reconcile_destination_payloads_even_after_a_later_error(cx: &mu
                             .outcome
                             == Some(expected)
                 });
+                if fail_after {
+                    // Both swaps buy the same token on the source. A check from the first
+                    // swap can still supply its own history, never the second swap's refund.
+                    // Verify the refund so the Across guard alone cannot block Recover.
+                    let refund = bridge_observations(
+                        origin_observed,
+                        Some(U256::from(8)),
+                        Some(SwapBridgeOutcome::Refunding),
+                    );
+                    origin
+                        .record_swap_observations(
+                            operation,
+                            uid,
+                            wallet_ops::vault::SwapOrderObservations {
+                                bridge_refund: Some(wallet_ops::vault::SwapObservation {
+                                    block: origin_observed.block(),
+                                    transaction_hash: Some(B256::repeat_byte(62)),
+                                }),
+                                ..refund.clone()
+                            },
+                        )
+                        .unwrap();
+                    cx.update(|_, cx| {
+                        swaps.update(cx, |swaps, _| {
+                            swaps.reload_records();
+                            let balance = CheckedBalance::new(
+                                earlier_uid,
+                                BRIDGE_MINIMUM,
+                                origin_observed.block(),
+                            );
+                            swaps.tracking.entry(operation).or_default().stealth_balance =
+                                Some(balance);
+                            // A late completion from that earlier order cannot update the
+                            // current swap's check time or replace the earlier evidence.
+                            swaps.finish_bridge_check(
+                                operation,
+                                earlier_uid,
+                                Some((Some(U256::ZERO), balance.block)),
+                                None,
+                            );
+                            assert!(swaps.tracking[&operation].status_checked.is_none());
+                            let record = swaps.record(operation).unwrap();
+                            let orders = record.swap().unwrap().orders();
+                            assert_eq!(swaps.source_balance(record, &orders[0]), Some(&balance));
+                            assert_eq!(swaps.source_balance(record, &orders[1]), None);
+                            assert_eq!(swaps.recovery_balance(record), None);
+                        });
+                    });
+                    press_swap_recover(
+                        swaps,
+                        operation,
+                        SwapStage::Order(SwapOrderState::Refunding),
+                        cx,
+                    );
+                    assert!(cx.debug_bounds("stealth-recovery-form").is_none());
+                    origin
+                        .record_swap_observations(operation, uid, refund)
+                        .unwrap();
+                }
                 // The earlier swap's delivery stays as it was recorded.
                 assert_eq!(outcomes(), (earlier_outcome, Some(expected)));
                 let record = destination.records().unwrap().remove(0);
@@ -344,6 +403,49 @@ fn manual_checks_reconcile_destination_payloads_even_after_a_later_error(cx: &mu
                     (true, true, true)
                 );
             }
+            // The fill block itself is current enough. A lagging read must leave
+            // that observation intact, even if it reports an empty account.
+            cx.update(|window, cx| {
+                swaps.update(cx, |swaps, cx| {
+                    swaps.show_detail(operation, window, cx);
+                    swaps.finish_destination_check(operation, uid, BRIDGE_MINIMUM, block);
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.debug_bounds("swap-progress-checked").is_some());
+            let checked = swaps.read_with(cx, |swaps, _| {
+                swaps.tracking[&operation].status_checked.unwrap().1
+            });
+            let behind = BlockNumHash::new(block.number - 1, B256::ZERO);
+            cx.update(|window, cx| {
+                swaps.update(cx, |swaps, cx| {
+                    swaps.start_job(
+                        operation,
+                        SwapJobKind::Check,
+                        async { eyre::Ok(()) },
+                        move |swaps, (), _, _| {
+                            swaps.finish_destination_check(operation, uid, U256::ZERO, behind);
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            drive_until(cx, runtime, |cx| {
+                swaps.read_with(cx, |swaps, _| swaps.job.is_none())
+            });
+            assert!(error_shown(cx));
+            assert!(cx.debug_bounds("swap-stale-balance").is_some());
+            assert!(cx.debug_bounds("swap-progress-checked").is_none());
+            swaps.read_with(cx, |swaps, _| {
+                let record = swaps.record(operation).unwrap();
+                let retained = swaps.destination_balance(record).unwrap();
+                assert_eq!(retained.reading(), (BRIDGE_MINIMUM, block));
+                assert_eq!(
+                    swaps.tracking[&operation].status_checked.unwrap().1,
+                    checked
+                );
+            });
             // The held USDC counts as recovered only once a recovery of USDC is attributed
             // after the hold and this order's own check reads none left. A recovery of the
             // reused account's earlier USDT, or a check made for the earlier order, says
@@ -403,7 +505,11 @@ fn manual_checks_reconcile_destination_payloads_even_after_a_later_error(cx: &mu
                 )
             };
             let read = |order, amount: u64| {
-                Some((order, U256::from(amount), BlockNumHash::new(43, B256::ZERO)))
+                Some(CheckedBalance::new(
+                    order,
+                    U256::from(amount),
+                    BlockNumHash::new(43, B256::ZERO),
+                ))
             };
             for (token, balance, complete) in [
                 (STUB_POLYGON_USDT, read(uid, 0), false),
@@ -909,11 +1015,11 @@ fn detail_error(
 ) -> Option<String> {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     // Only whether the detail offers a check matters to the error it shows.
-    let offered = cx
-        .debug_bounds("swap-progress-check")
-        .map(|_| progress::StatusCheck::Order);
+    let offered = cx.debug_bounds("swap-progress-check").is_some();
     swaps.read_with(cx, |swaps, _| {
-        swaps.tracking[&operation].shown_error(offered)
+        let check = swaps.current_check(operation);
+        assert_eq!(offered, check.is_some());
+        swaps.tracking[&operation].shown_error(check)
     })
 }
 

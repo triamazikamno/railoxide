@@ -300,6 +300,7 @@ pub(super) fn public_balance_snapshot_from_results(
                     balances,
                     account,
                     observed_at: complete.then_some(observed_at),
+                    refreshed_at: None,
                     observed_block: observed_block.filter(|_| complete),
                 }
             })
@@ -321,6 +322,7 @@ fn empty_public_balance_snapshot(
                 account,
                 balances: Vec::new(),
                 observed_at: None,
+                refreshed_at: None,
                 observed_block: None,
             })
             .collect(),

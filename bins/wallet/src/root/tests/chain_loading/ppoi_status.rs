@@ -263,6 +263,81 @@ fn official_ppoi_artifact_runtime_has_no_legacy_or_proxy_fallback() {
     assert_eq!(wallet_read_fallback, wallet_ops::PoiProxyFallback::Disabled);
 }
 
+#[gpui::test]
+fn ppoi_retry_refusal_belongs_to_the_failed_cache_attempt(cx: &mut gpui::TestAppContext) {
+    use crate::root::shell::PoiArtifactCacheRetryAttempt::Refused;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = pool::test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    let attempt = |root: &WalletRoot| root.poi_artifact_cache_retry_attempts.attempt(1);
+    let failure = poi_artifact_progress(
+        poi_artifact_attempt_id(1),
+        PoiArtifactCachePhase::Failed,
+        false,
+    );
+    root.update(cx, |root, cx| {
+        root.set_chain_poi_artifact_progress(1, Some(failure.clone()));
+        root.retry_selected_poi_artifact_cache_refresh(cx);
+        assert_eq!(attempt(root), Some(Refused), "missing session");
+    });
+
+    // This offline session uses a proxy and has no cache service to admit retries.
+    let (store, session) = start_ready_session(&root, directory.path(), &runtime, cx);
+    root.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        assert_eq!(
+            attempt(root),
+            None,
+            "a newly installed session clears the missing-session refusal"
+        );
+        root.retry_selected_poi_artifact_cache_refresh(cx);
+        assert!(root.poi_artifact_cache_retry_attempts.contains(1));
+    });
+    runtime.block_on(tokio::task::yield_now());
+    cx.run_until_parked();
+
+    root.update(cx, |root, cx| {
+        assert_eq!(attempt(root), Some(Refused));
+        let mut other = failure.clone();
+        other.chain_id = 2;
+        root.set_chain_poi_artifact_progress(2, Some(other));
+        root.set_chain_poi_artifact_progress(1, Some(failure.clone()));
+        assert_eq!(attempt(root), Some(Refused));
+
+        let ready = poi_artifact_progress(
+            poi_artifact_attempt_id(2),
+            PoiArtifactCachePhase::Ready,
+            true,
+        );
+        root.set_chain_poi_artifact_progress(1, Some(ready));
+        root.set_chain_poi_artifact_progress(1, Some(failure.clone()));
+        assert_eq!(attempt(root), None);
+
+        root.retry_selected_poi_artifact_cache_refresh(cx);
+        root.set_chain_poi_artifact_progress(1, None);
+        root.set_chain_poi_artifact_progress(1, Some(failure));
+    });
+    runtime.block_on(tokio::task::yield_now());
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            attempt(root),
+            None,
+            "a late refusal cannot reappear after progress was removed"
+        );
+    });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    runtime.block_on(async {
+        session.stop().await.unwrap();
+        store.shutdown().await;
+    });
+}
+
 #[test]
 fn ppoi_retry_pending_admission_owns_chain() {
     let mut attempts = PoiArtifactCacheRetryAttempts::default();
@@ -270,7 +345,7 @@ fn ppoi_retry_pending_admission_owns_chain() {
 
     assert!(attempts.contains(1));
     assert!(attempts.begin(1).is_none());
-    assert!(attempts.cancel_pending(1, request_token));
+    assert!(attempts.cancel_pending(request_token));
     assert!(!attempts.contains(1));
 }
 
@@ -284,10 +359,11 @@ fn ppoi_retry_admission_binds_only_matching_provisional_request() {
     let replacement_attempt_id = poi_artifact_attempt_id(11);
 
     assert_ne!(stale_request, replacement_request);
-    assert!(!attempts.bind(1, stale_request, stale_attempt_id));
+    assert!(!attempts.bind(stale_request, stale_attempt_id));
+    assert!(!attempts.cancel_pending(stale_request));
     assert!(attempts.contains(1));
-    assert!(attempts.bind(1, replacement_request, replacement_attempt_id));
-    assert!(!attempts.cancel_pending(1, replacement_request));
+    assert!(attempts.bind(replacement_request, replacement_attempt_id));
+    assert!(!attempts.cancel_pending(replacement_request));
 }
 
 #[test]
@@ -295,7 +371,7 @@ fn ppoi_retry_exact_core_completion_releases_ownership() {
     let mut attempts = PoiArtifactCacheRetryAttempts::default();
     let request_token = attempts.begin(1).expect("start retry request");
     let attempt_id = poi_artifact_attempt_id(20);
-    assert!(attempts.bind(1, request_token, attempt_id));
+    assert!(attempts.bind(request_token, attempt_id));
 
     assert!(attempts.finish(1, attempt_id));
     assert!(!attempts.contains(1));
@@ -306,11 +382,11 @@ fn ppoi_retry_stale_completion_does_not_clear_replacement() {
     let mut attempts = PoiArtifactCacheRetryAttempts::default();
     let stale_request = attempts.begin(1).expect("start stale retry request");
     let stale_attempt_id = poi_artifact_attempt_id(30);
-    assert!(attempts.bind(1, stale_request, stale_attempt_id));
+    assert!(attempts.bind(stale_request, stale_attempt_id));
     attempts.clear();
     let replacement_request = attempts.begin(1).expect("start replacement retry request");
     let replacement_attempt_id = poi_artifact_attempt_id(31);
-    assert!(attempts.bind(1, replacement_request, replacement_attempt_id));
+    assert!(attempts.bind(replacement_request, replacement_attempt_id));
 
     assert!(!attempts.finish(1, stale_attempt_id));
     assert!(attempts.contains(1));

@@ -257,13 +257,14 @@ pub(super) fn ppoi_retry_action(
         .child(
             app_button_base(SharedString::from(format!("wallet-retry-poi-{row_ix}")))
                 .xsmall()
+                .debug_selector(move || format!("wallet-retry-poi-{row_ix}"))
                 .disabled(!session_available)
                 .tooltip(tooltip)
                 .child(ppoi_row_retry_label(refreshing))
-                .on_click(move |_event, _window, cx| {
+                .on_click(move |_event, window, cx| {
                     cx.stop_propagation();
                     let _ = root.update(cx, |root, cx| {
-                        WalletRoot::retry_poi_submissions(root.selected_chain_session(), cx);
+                        root.retry_poi_submissions(window, cx);
                     });
                 }),
         )

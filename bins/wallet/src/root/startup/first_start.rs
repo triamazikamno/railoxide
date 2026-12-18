@@ -250,7 +250,7 @@ impl WalletStartupRoot {
         }
     }
 
-    fn first_start_continue(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn first_start_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(setup) = self.setup.as_mut() else {
             return;
         };
@@ -272,7 +272,7 @@ impl WalletStartupRoot {
 
     /// Saves the settings, then the setup record, then starts network startup. A failed write
     /// keeps the step with its error and starts nothing.
-    fn finish_first_start(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn finish_first_start(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(store) = self.vault_store.clone() else {
             return;
         };

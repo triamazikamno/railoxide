@@ -144,7 +144,7 @@ fn a_delivery_under_an_earlier_attempts_terms_keeps_each_attempts_minimum(cx: &m
             swaps.update(cx, |swaps, cx| {
                 swaps.reload_records();
                 swaps.tracking.entry(operation).or_default().stealth_balance =
-                    Some((U256::from(99), observed.block()));
+                    Some(CheckedBalance::new(uid, U256::from(99), observed.block()));
                 let record = swaps.record(operation).unwrap();
                 let steps = model::swap_steps(refunding, &swaps.labels(record, cx));
                 let shown = steps.last().unwrap();
@@ -282,15 +282,24 @@ fn a_trade_delivered_by_its_speed_ups_deposit_follows_that_deposit(cx: &mut Test
     });
 }
 
-/// Check status on an Across refund asks Across about the deposit again, on the swap's own
-/// route, since the deposit may have been filled after all. The refund is on this network, so
-/// a failed provider check still leaves the balance check to run.
-#[gpui::test]
-fn checking_an_across_refund_asks_across_before_the_balance(cx: &mut TestAppContext) {
-    use wallet_ops::vault::{BridgeDelivery, BridgeProvider, BridgeSurplus, SwapBridgeOutcome};
+fn with_across_check(
+    cx: &mut TestAppContext,
+    outcome: wallet_ops::vault::SwapBridgeOutcome,
+    test: impl FnOnce(
+        &SwapStubs,
+        &Entity<PrivateSwapsView>,
+        ExecutorOperationId,
+        OrderUid,
+        alloy::eips::BlockNumHash,
+        &tokio::runtime::Runtime,
+        &mut gpui::VisualTestContext,
+    ),
+) {
+    use wallet_ops::vault::{BridgeDelivery, BridgeProvider, BridgeSurplus};
 
     let stubs = SwapStubs::start();
-    with_approved_swap_view(cx, |root, swaps, executors, operation, runtime, cx| {
+    let rpc = Some(stubs.url.join("origin-rpc").unwrap());
+    with_approved_swap_view_and_rpc(cx, rpc, |root, swaps, executors, operation, runtime, cx| {
         let delivery = SwapDelivery::Bridge(BridgeDelivery {
             provider: BridgeProvider::Across,
             destination_chain: 137,
@@ -304,16 +313,15 @@ fn checking_an_across_refund_asks_across_before_the_balance(cx: &mut TestAppCont
             .record_swap_observations(
                 operation,
                 uid,
-                bridge_observations(
-                    observed,
-                    Some(U256::from(7)),
-                    Some(SwapBridgeOutcome::Refunding),
-                ),
+                bridge_observations(observed, Some(U256::from(7)), Some(outcome)),
             )
             .unwrap();
         let orderbook = stub_orderbook(&stubs, runtime);
         cx.update(|window, cx| {
-            root.update(cx, |root, _| enable_stub_chain(root, &stubs, 137));
+            root.update(cx, |root, _| {
+                enable_stub_chain(root, &stubs, 137);
+                root.http = tagged_operation_http();
+            });
             swaps.update(cx, |swaps, cx| {
                 swaps.reload_records();
                 let tracking = swaps.tracking.entry(operation).or_default();
@@ -323,29 +331,150 @@ fn checking_an_across_refund_asks_across_before_the_balance(cx: &mut TestAppCont
             });
             window.draw(cx).clear(cx);
         });
-        let check = cx.debug_bounds("swap-progress-check").unwrap();
-        cx.simulate_click(check.center(), gpui::Modifiers::none());
+        test(&stubs, swaps, operation, uid, observed.block(), runtime, cx);
+    });
+}
+
+/// Across reports a fill, but Polygon cannot verify it.
+#[gpui::test]
+fn checking_a_reported_fill_identifies_the_destination_rpc_failure(cx: &mut TestAppContext) {
+    let reported = wallet_ops::vault::SwapBridgeOutcome::DeliveredReported {
+        amount_out: None,
+        transaction_hash: None,
+        destination_transaction: None,
+    };
+    with_across_check(
+        cx,
+        reported,
+        |stubs, swaps, operation, _, _, runtime, cx| {
+            let before = stubs.rpc_requests_on("/rpc");
+            let check = cx.debug_bounds("swap-progress-check").unwrap();
+            cx.simulate_click(check.center(), gpui::Modifiers::none());
+            drive_until(cx, runtime, |cx| {
+                swaps.read_with(cx, |swaps, _| swaps.job.is_none())
+            });
+            assert!(stubs.rpc_requests_on("/rpc") > before);
+            swaps.read_with(cx, |swaps, _| {
+                let error = swaps.tracking[&operation]
+                    .shown_error(swaps.current_check(operation))
+                    .unwrap();
+                assert!(error.contains("destination network"), "{error}");
+            });
+        },
+    );
+}
+
+/// Check status on an Across refund asks Across about the deposit again, on the swap's own
+/// route, since the deposit may have been filled after all. The refund is on this network, so
+/// a failed provider check still leaves the balance check to run.
+#[gpui::test]
+fn checking_an_across_refund_asks_across_before_the_balance(cx: &mut TestAppContext) {
+    let refunding = wallet_ops::vault::SwapBridgeOutcome::Refunding;
+    with_across_check(
+        cx,
+        refunding,
+        |stubs, swaps, operation, uid, block, runtime, cx| {
+            assert_refund_check_feedback(swaps, operation, uid, block, runtime, cx);
+
+            stubs.set_failing(&["/across/deposit"]);
+            let before = stubs.request_count();
+            let check = cx.debug_bounds("swap-progress-check").unwrap();
+            cx.simulate_click(check.center(), gpui::Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(swaps.read_with(cx, |swaps, _| swaps.job.is_some()));
+            assert!(cx.debug_bounds("swap-stale-balance").is_some());
+            drive_until(cx, runtime, |cx| {
+                swaps.read_with(cx, |swaps, _| swaps.job.is_none())
+            });
+            // A failed Across request still starts the inspection on the same fresh route.
+            {
+                let requests = stubs.requests.lock().unwrap();
+                let mut sent = requests[before..].iter();
+                let (_, route) = sent
+                    .find(|(path, _)| path.starts_with("/across/deposit"))
+                    .unwrap();
+                assert!(route.is_some());
+                assert!(sent.any(|(path, tag)| path == "/origin-rpc" && tag == route));
+            }
+            swaps.read_with(cx, |swaps, _| {
+                assert_eq!(
+                    swaps.stage(swaps.record(operation).unwrap()),
+                    SwapStage::Order(SwapOrderState::Refunding)
+                );
+                assert!(swaps.tracking[&operation].check_error.is_some());
+            });
+        },
+    );
+}
+
+/// The open refund detail distinguishes complete, partial and failed checks even when
+/// the stage stays the same.
+fn assert_refund_check_feedback(
+    swaps: &Entity<PrivateSwapsView>,
+    operation: ExecutorOperationId,
+    uid: OrderUid,
+    block: alloy::eips::BlockNumHash,
+    runtime: &tokio::runtime::Runtime,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let finish = |cx: &mut gpui::VisualTestContext, inspection, provider_problem| {
+        cx.update(|window, cx| {
+            swaps.update(cx, |swaps, cx| {
+                swaps.start_job(
+                    operation,
+                    SwapJobKind::Check,
+                    async { eyre::Ok(()) },
+                    move |swaps, (), _, _| {
+                        swaps.finish_bridge_check(operation, uid, inspection, provider_problem);
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
         drive_until(cx, runtime, |cx| {
             swaps.read_with(cx, |swaps, _| swaps.job.is_none())
         });
-        assert!(
-            stubs
-                .bridge_requests()
-                .iter()
-                .any(|path| path.starts_with("/across/deposit"))
-        );
-        cx.update(|_, cx| {
-            swaps.update(cx, |swaps, _| {
-                let record = swaps.record(operation).unwrap();
-                assert_eq!(
-                    swaps.stage(record),
-                    SwapStage::Order(SwapOrderState::Refunding)
-                );
-                // The stub's deposit record is invalid, and the unreachable RPC then fails the
-                // balance check, whose error is the one shown.
-                let error = swaps.tracking[&operation].check_error.clone().unwrap();
-                assert!(!error.contains("Across"), "{error}");
-            });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let error = swaps.read_with(cx, |swaps, _| {
+            swaps.tracking[&operation].shown_error(swaps.current_check(operation))
         });
+        let success = cx.debug_bounds("swap-progress-checked").is_some();
+        assert_ne!(success, cx.debug_bounds("swap-progress-error").is_some());
+        assert_eq!(success, error.is_none());
+        error
+    };
+    // A provider-only check and a complete zero both succeed without changing the stage.
+    assert!(finish(cx, None, None).is_none());
+    assert!(finish(cx, Some((Some(U256::ZERO), block)), None).is_none());
+    let checked = swaps.read_with(cx, |swaps, _| {
+        assert_eq!(
+            swaps.recovery_balance(swaps.record(operation).unwrap()),
+            Some((U256::ZERO, block))
+        );
+        swaps.tracking[&operation].status_checked.unwrap().1
     });
+    // A successful balance read alone cannot make up for a provider failure.
+    let disabled = "Turn on Polygon in Settings to check this swap's delivery.";
+    let fresh = Some((Some(BRIDGE_MINIMUM), block));
+    let error = finish(cx, fresh, Some(disabled.to_owned()));
+    assert_eq!(error.as_deref(), Some(disabled));
+    assert!(cx.debug_bounds("swap-stale-balance").is_none());
+    // A requested but unreadable token leaves the retained amount visibly stale.
+    assert!(finish(cx, Some((None, block)), None).is_some());
+    assert!(cx.debug_bounds("swap-stale-balance").is_some());
+    swaps.read_with(cx, |swaps, _| {
+        assert_eq!(
+            swaps.recovery_balance(swaps.record(operation).unwrap()),
+            Some((BRIDGE_MINIMUM, block))
+        );
+        assert_eq!(
+            swaps.tracking[&operation].status_checked.unwrap().1,
+            checked
+        );
+    });
+    // A failed balance read must not hide a separate action the user needs to take.
+    let error = finish(cx, Some((None, block)), Some(disabled.to_owned())).unwrap();
+    assert!(error.contains(disabled), "{error}");
+    assert!(error.contains("balance"), "{error}");
 }

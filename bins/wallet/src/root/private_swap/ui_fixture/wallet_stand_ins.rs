@@ -199,6 +199,7 @@ pub(in crate::root) fn setup_swap_token(wrapped_native: Address) -> Option<Addre
         Some(
             Mode::Setup(_)
                 | Mode::RetryReview
+                | Mode::Split(_)
                 | Mode::NativeBuy
                 | Mode::Max(_)
                 | Mode::NonEvm(..)
@@ -220,7 +221,7 @@ pub(in crate::root) fn tor_rotation() -> Option<bool> {
 /// Whether the UTXO table shows the rows of the `utxos` mode in place of the wallet's own,
 /// whatever the network's sync state.
 pub(in crate::root) fn shows_utxos() -> bool {
-    matches!(mode(), Some(Mode::Utxos))
+    matches!(mode(), Some(Mode::Utxos | Mode::Ppoi))
 }
 
 /// In the `logs` mode, pushes the mode's 300 lines into `logs`, once per process.

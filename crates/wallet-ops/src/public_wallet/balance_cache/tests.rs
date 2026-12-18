@@ -46,6 +46,7 @@ fn observation(
                 amount: PublicBalanceAmount::Available(U256::from(5)),
             }],
             observed_at: Some(time),
+            refreshed_at: None,
             observed_block: Some(block),
         }],
     }
@@ -151,75 +152,62 @@ async fn account_merges_preserve_account_age_and_failed_observations_disable_reu
     let inactive_observed = observed + Duration::from_secs(31);
     let inactive_block = 11;
     let active_snapshot = observation(1, &active, observed, block);
-    let inactive_snapshot = observation(1, &inactive, inactive_observed, inactive_block);
-    let active_balances = active_snapshot.accounts[0].balances.clone();
-    let inactive_balances = inactive_snapshot.accounts[0].balances.clone();
+    let active_time = active_snapshot.refreshed_at;
+    let mut inactive_snapshot = observation(1, &inactive, inactive_observed, inactive_block);
+    let inactive_time = active_time + Duration::from_secs(31);
+    inactive_snapshot.refreshed_at = inactive_time;
+    let mut expected_active = active_snapshot.accounts[0].clone();
+    expected_active.refreshed_at = Some(active_time);
+    let mut expected_inactive = inactive_snapshot.accounts[0].clone();
+    expected_inactive.refreshed_at = Some(inactive_time);
     let refresh = cache.begin_refresh(&scope, ["active"]).unwrap();
     let _ = cache.finish_refresh(refresh, Some(active_snapshot));
     let refresh = cache.begin_refresh(&scope, ["inactive"]).unwrap();
     let _ = cache.finish_refresh(refresh, Some(inactive_snapshot));
-    let merged = cache.snapshot(&scope).unwrap();
-    assert!(merged.accounts.iter().any(|account| {
-        account.account.public_account_uuid == active.public_account_uuid
-            && account.account.status == PublicAccountStatus::Active
-            && account.balances == active_balances
-            && account.observed_at == Some(observed)
-            && account.observed_block == Some(block)
-    }));
-    assert!(merged.accounts.iter().any(|account| {
-        account.account.public_account_uuid == inactive.public_account_uuid
-            && account.account.status == PublicAccountStatus::Inactive
-            && account.balances == inactive_balances
-            && account.observed_at == Some(inactive_observed)
-            && account.observed_block == Some(inactive_block)
-    }));
+    assert_eq!(row(&cache, &scope, "active"), Some(expected_active));
+    assert_eq!(row(&cache, &scope, "inactive"), Some(expected_inactive));
+
+    let eligible = |account: &PublicAccountMetadata, at| {
+        cache.eligible_balance(&scope, account, PublicAssetId::Native, at)
+    };
     assert_eq!(
-        cache.eligible_balance(
-            &scope,
-            &active,
-            PublicAssetId::Native,
-            observed + Duration::from_secs(30)
-        ),
+        eligible(&active, observed + Duration::from_secs(30)),
         Some(U256::from(5))
     );
-    assert!(
-        cache
-            .eligible_balance(
-                &scope,
-                &active,
-                PublicAssetId::Native,
-                observed + Duration::from_secs(31)
-            )
-            .is_none()
-    );
+    assert_eq!(eligible(&active, inactive_observed), None);
     let mut changed = active.clone();
     changed.address = Address::repeat_byte(1);
-    assert!(
-        cache
-            .eligible_balance(&scope, &changed, PublicAssetId::Native, observed)
-            .is_none()
-    );
+    assert_eq!(eligible(&changed, observed), None);
+
+    let refresh = cache.begin_refresh(&scope, ["active"]).unwrap();
+    // The amount and block are unchanged. Only the completed row gets the new time.
+    let mut unchanged = observation(1, &active, inactive_observed, block);
+    let later = inactive_time + Duration::from_secs(5);
+    unchanged.refreshed_at = later;
+    let _ = cache.finish_refresh(refresh, Some(unchanged));
+    let refreshed_at = |id| row(&cache, &scope, id).unwrap().refreshed_at;
+    assert_eq!(refreshed_at("active"), Some(later));
+    assert_eq!(refreshed_at("inactive"), Some(inactive_time));
+
     let refresh = cache.begin_refresh(&scope, ["active"]).unwrap();
     let mut partial = observation(1, &active, observed, block);
     partial.accounts[0].balances[0].amount = PublicBalanceAmount::Unavailable;
     let _ = cache.finish_refresh(refresh, Some(partial));
-    assert!(
-        cache
-            .eligible_balance(&scope, &active, PublicAssetId::Native, observed)
-            .is_none()
-    );
+    assert_eq!(refreshed_at("active"), None);
+    assert_eq!(eligible(&active, inactive_observed), None);
     let refresh = cache.begin_refresh(&scope, ["inactive"]).unwrap();
     let _ = cache.finish_refresh(refresh, None);
-    assert!(
-        cache
-            .eligible_balance(
-                &scope,
-                &inactive,
-                PublicAssetId::Native,
-                observed + Duration::from_secs(31)
-            )
-            .is_none()
+    assert_eq!(refreshed_at("inactive"), None);
+    assert_eq!(eligible(&inactive, inactive_observed), None);
+
+    let refresh = cache.begin_refresh(&scope, ["active"]).unwrap();
+    let _ = cache.finish_refresh(
+        refresh,
+        Some(observation(1, &active, inactive_observed, block)),
     );
+    assert!(refreshed_at("active").is_some());
+    cache.invalidate_account(&scope, &active, false, None);
+    assert_eq!(refreshed_at("active"), None);
 }
 
 fn row(
@@ -451,16 +439,20 @@ async fn retained_accounts_keep_rows_and_reject_refreshes_of_changed_accounts() 
     cache.retain_accounts(&[a.clone(), b.clone(), c.clone()]);
     assert_eq!(cache.snapshot(&scope).unwrap().accounts, before);
 
+    let original_time = row(&cache, &scope, "a").unwrap().refreshed_at.unwrap();
     let held = cache.begin_refresh(&scope, ["a"]).unwrap();
     let mut deactivated = a.clone();
     deactivated.status = PublicAccountStatus::Inactive;
     cache.retain_accounts(&[deactivated.clone(), b.clone(), c.clone()]);
     let later = observed + Duration::from_secs(5);
-    let done = cache.finish_refresh(held, Some(observation(1, &a, later, block)));
+    let mut obsolete = observation(1, &a, later, block);
+    obsolete.refreshed_at = original_time + Duration::from_secs(5);
+    let done = cache.finish_refresh(held, Some(obsolete));
     assert!(!done.accepted);
     let kept = row(&cache, &scope, "a").unwrap();
     assert_eq!(kept.account, deactivated);
     assert_eq!(kept.observed_at, Some(observed));
+    assert_eq!(kept.refreshed_at, Some(original_time));
 
     // The re-queued follow-up is also obsoleted when its account is deleted.
     let held = done.follow_up.unwrap();

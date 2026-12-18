@@ -106,27 +106,18 @@ impl WalletRoot {
         let cache = self.public_balance_cache.clone();
         cx.spawn(async move |this, cx| {
             let result = join.await;
-            let (sync_window, focus_window) =
+            let focus_window =
                 Self::apply_balance_ticket(&this, cx, &cache, ticket, |root, ticket, cx| {
-                    let (sync_selects, restore_focus) =
+                    let restore_focus =
                         root.apply_public_balance_refresh_result(ticket, result, window, cx);
-                    let target = window.or_else(|| cx.windows().first().copied());
-                    (
-                        target.filter(|_| sync_selects),
-                        target.filter(|_| restore_focus),
-                    )
+                    window
+                        .or_else(|| cx.windows().first().copied())
+                        .filter(|_| restore_focus)
                 });
             if let Some(window) = focus_window {
                 let _ = window.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |root, cx| {
                         root.public_form.list_focus.focus(window, cx);
-                    });
-                });
-            }
-            if let Some(window) = sync_window {
-                let _ = window.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |root, cx| {
-                        root.sync_self_broadcast_gas_payer_selects(window, cx);
                     });
                 });
             }

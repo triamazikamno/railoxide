@@ -461,6 +461,7 @@ impl WalletRoot {
                         account: tron_list_account(&read.account),
                         balances: read.balances,
                         observed_at: Some(read.observed_at),
+                        refreshed_at: None,
                         observed_block: Some(read.observed_block),
                     }],
                 }),

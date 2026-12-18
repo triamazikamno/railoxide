@@ -562,41 +562,42 @@ impl PrivateSwapsView {
                     .when(checking, |button| button.icon(IconName::LoaderCircle))
                     .loading(checking)
                     .tooltip(match offered {
-                        StatusCheck::Destination => "Checks the destination stealth account's balance with that network's RPC provider",
-                        StatusCheck::Order => "Checks this stealth account's state with the RPC provider for retry or recovery",
-                        StatusCheck::Bridge { .. }
+                        StatusCheck::Destination(_) => "Checks the destination stealth account's balance with that network's RPC provider",
+                        StatusCheck::Order(_) => "Checks this stealth account's state with the RPC provider for retry or recovery",
+                        StatusCheck::Bridge(_)
                             if stage == SwapStage::Order(SwapOrderState::NeedsAttention) =>
                         {
                             "Asks the provider about the deposit, then checks this stealth account for a refund"
                         }
-                        StatusCheck::Bridge { .. } if across_refund => {
+                        StatusCheck::Bridge(_) if across_refund => {
                             "Asks Across about the deposit and confirms its refund, then checks this stealth account's balance"
                         }
-                        StatusCheck::Bridge { across_reported: true } => {
+                        StatusCheck::Bridge(_) if stage == SwapStage::Order(SwapOrderState::Done) => {
                             "Asks Across about the deposit again and checks its delivery on the destination network"
                         }
-                        StatusCheck::Bridge { .. } => {
+                        StatusCheck::Bridge(_) => {
                             "Checks this stealth account's balance with the RPC provider"
                         }
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| match offered {
-                        StatusCheck::Destination => {
-                            this.check_destination_status(operation, window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.current_check(operation) != Some(offered) {
+                            return;
                         }
-                        StatusCheck::Bridge { .. } => {
-                            this.check_bridge_status(operation, window, cx);
+                        match offered {
+                            StatusCheck::Destination(uid) => {
+                                this.check_destination_status(operation, uid, window, cx);
+                            }
+                            StatusCheck::Bridge(uid) => {
+                                this.check_bridge_status(operation, uid, window, cx);
+                            }
+                            StatusCheck::Order(uid) => this.check_order_status(operation, uid, window, cx),
                         }
-                        StatusCheck::Order => this.check_order_status(operation, window, cx),
                     }))
             });
         // A refund is recovered once an explicit check finds it in the stealth account. Kept
         // surplus can be there before an Across refund, so its refund must be verified first.
         let recover_blocked = if stage == SwapStage::Order(SwapOrderState::Refunding) {
-            match self
-                .tracking
-                .get(&operation)
-                .and_then(|tracking| tracking.stealth_balance)
-            {
+            match record.and_then(|record| self.recovery_balance(record)) {
                 _ if across_refund
                     && record
                         .and_then(latest_bridge_evidence)

@@ -1081,6 +1081,7 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
             window.set_rem_size(gpui::px(16.));
             window.draw(cx).clear(cx);
         });
+        super::super::recovery::exercise_native_gas_editor(panel, cx);
         let selector = cx.debug_bounds("stealth-recovery-select").unwrap();
         cx.simulate_click(selector.center(), gpui::Modifiers::none());
         cx.simulate_keystrokes("up enter");

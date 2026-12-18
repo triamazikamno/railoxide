@@ -1,5 +1,28 @@
 use super::*;
 
+impl StatusCheck {
+    fn feedback(self, at: std::time::SystemTime) -> gpui::Div {
+        let message = match self {
+            Self::Order(_) => {
+                let seconds = at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                format!(
+                    "Checked at {}. The outcome is not confirmed yet. Check again after more blocks arrive.",
+                    local_time_label(seconds),
+                )
+            }
+            Self::Bridge(_) | Self::Destination(_) => {
+                format!("Checked at {}", crate::root::format_check_time(at))
+            }
+        };
+        app_muted_text(message)
+            .whitespace_normal()
+            .debug_selector(|| "swap-progress-checked".into())
+    }
+}
+
 impl PrivateSwapsView {
     pub(in crate::root) fn has_shown_swaps(&self) -> bool {
         self.shown_swaps().next().is_some() || self.shown_public_swaps().next().is_some()
@@ -384,19 +407,10 @@ impl PrivateSwapsView {
             .filter(|_| pending.is_none());
         let checked = tracking
             .and_then(|tracking| tracking.status_checked)
-            .filter(|(uid, _)| {
-                job.is_none()
-                    && error.is_none()
-                    && stage.is_observed()
-                    && order.is_some()
-                    && record_outcome_order(record).is_some_and(|order| order.uid() == *uid)
+            .filter(|(target, _)| {
+                job.is_none() && error.is_none() && order.is_some() && Some(*target) == offered
             })
-            .map(|(_, at)| {
-                format!(
-                    "Checked at {}. The outcome is not confirmed yet. Check again after more blocks arrive.",
-                    local_time_label(at),
-                )
-            });
+            .map(|(target, at)| target.feedback(at));
         let group = swap_order_group(stage, stopped, record.is_hidden());
         let minimum = pending
             .as_ref()
@@ -471,7 +485,7 @@ impl PrivateSwapsView {
                     .map(|note| app_muted_text(note).whitespace_normal()),
             )
             .children(note.map(|note| app_muted_text(note).whitespace_normal()))
-            .children(checked.map(|message| app_muted_text(message).whitespace_normal()))
+            .children(checked)
             .children(error.map(progress_error));
         (
             body,

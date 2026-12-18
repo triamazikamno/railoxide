@@ -40,6 +40,7 @@ fn public_balance_snapshot_for_test(chain_id: u64) -> PublicBalanceSnapshot {
         refreshed_at: SystemTime::UNIX_EPOCH,
         accounts: vec![PublicAccountBalance {
             observed_at: None,
+            refreshed_at: None,
             observed_block: None,
             account,
             balances: vec![PublicBalanceEntry {
@@ -65,6 +66,7 @@ fn public_native_balance_snapshot_for_test(
             .into_iter()
             .map(|(account, amount)| PublicAccountBalance {
                 observed_at: None,
+                refreshed_at: None,
                 observed_block: None,
                 account,
                 balances: vec![PublicBalanceEntry {

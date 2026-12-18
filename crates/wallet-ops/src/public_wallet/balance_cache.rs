@@ -6,7 +6,7 @@ use alloy::primitives::U256;
 use rand::RngExt as _;
 use rand::rngs::StdRng;
 
-use super::{PublicAssetId, PublicBalanceAsset, PublicBalanceSnapshot};
+use super::{PublicAccountBalance, PublicAssetId, PublicBalanceAsset, PublicBalanceSnapshot};
 use crate::vault::PublicAccountMetadata;
 use crate::{RpcBroker, RpcChainRoute};
 
@@ -84,6 +84,14 @@ pub struct PublicBalanceRefreshCompletion {
     pub accepted: bool,
     /// Already admitted; refresh the current accounts among its account ids.
     pub follow_up: Option<PublicBalanceRefreshTicket>,
+}
+
+/// One account's cached observation and request state, read together for display.
+#[derive(Default)]
+pub struct PublicAccountRefresh {
+    pub row: Option<PublicAccountBalance>,
+    pub refreshing: bool,
+    pub failed: bool,
 }
 
 struct Namespace {
@@ -371,6 +379,38 @@ impl PublicBalanceCache {
         Some(entry.start(id))
     }
 
+    /// Includes invalidations made since the desktop took its last snapshot.
+    ///
+    /// # Panics
+    /// Panics if the cache mutex is poisoned.
+    #[must_use]
+    pub fn account_refresh(&self, scope: &PublicBalanceScope, id: &str) -> PublicAccountRefresh {
+        let namespaces = self
+            .namespaces
+            .lock()
+            .expect("public balance cache poisoned");
+        let Some(entry) = namespaces
+            .get(&scope.chain_id())
+            .filter(|entry| entry.scope.matches(scope))
+        else {
+            return PublicAccountRefresh::default();
+        };
+        PublicAccountRefresh {
+            row: entry.snapshot.as_ref().and_then(|snapshot| {
+                snapshot
+                    .accounts
+                    .iter()
+                    .find(|row| row.account.public_account_uuid == id)
+                    .cloned()
+            }),
+            refreshing: entry
+                .active
+                .as_ref()
+                .is_some_and(|(_, ids)| ids.contains(id) || entry.queued.contains(id)),
+            failed: entry.failed.contains(id),
+        }
+    }
+
     /// Account ids in the in-flight ticket or queued behind it. Ids queued while no ticket
     /// is in flight are not reported.
     ///
@@ -528,8 +568,7 @@ impl PublicBalanceCache {
         if let Some(snapshot) = &mut entry.snapshot {
             for balance in &mut snapshot.accounts {
                 if balance.account.public_account_uuid == account.public_account_uuid {
-                    balance.observed_at = None;
-                    balance.observed_block = None;
+                    balance.invalidate_observation();
                 }
             }
         }
@@ -592,9 +631,10 @@ impl PublicBalanceCache {
                         && account
                             .observed_block
                             .is_some_and(|block| minimum.is_none_or(|minimum| block >= minimum));
-                    if !complete {
-                        account.observed_at = None;
-                        account.observed_block = None;
+                    if complete {
+                        account.refreshed_at = account.observed_at.map(|_| refreshed.refreshed_at);
+                    } else {
+                        account.invalidate_observation();
                     }
                 }
                 let refreshed_ids: BTreeSet<_> = refreshed
@@ -620,8 +660,7 @@ impl PublicBalanceCache {
                 if let Some(snapshot) = &mut entry.snapshot {
                     for account in &mut snapshot.accounts {
                         if accounts.contains(&account.account.public_account_uuid) {
-                            account.observed_at = None;
-                            account.observed_block = None;
+                            account.invalidate_observation();
                         }
                     }
                 }

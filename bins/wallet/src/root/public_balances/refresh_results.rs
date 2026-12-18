@@ -29,7 +29,7 @@ impl WalletRoot {
         result: Result<Result<PublicBalanceSnapshot, eyre::Report>, tokio::task::JoinError>,
         window: Option<gpui::AnyWindowHandle>,
         cx: &mut Context<'_, Self>,
-    ) -> (bool, bool) {
+    ) -> bool {
         let scope = ticket.scope().clone();
         let covers = |status| {
             self.public_accounts.iter().any(|account| {
@@ -88,9 +88,6 @@ impl WalletRoot {
         }
         self.publish_gateway_desktop_state();
         cx.notify();
-        (
-            completion.accepted && selected && active && succeeded,
-            restore_focus,
-        )
+        restore_focus
     }
 }

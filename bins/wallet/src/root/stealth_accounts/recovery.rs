@@ -25,6 +25,8 @@ use crate::root::public_balances::public_asset_decimals;
 mod assets;
 mod broadcaster;
 mod progress;
+#[cfg(test)]
+pub(super) use broadcaster::exercise_native_gas_editor;
 pub(in crate::root) use broadcaster::{RecoveryPickerContext, same_offer};
 
 use crate::root::public_action::PublicActionStepStatus;
@@ -304,54 +306,17 @@ impl StealthAccountsView {
                 ),
         );
         if self.recovery.native_funding {
-            let view = cx.entity();
             form = form.child(
                 GasFeeEditor::new(
                     "stealth-gas",
                     &self.recovery.gas.max_fee_input,
                     &self.recovery.gas.max_tip_input,
-                    move |event, window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.invalidate_recovery();
-                            match event {
-                                GasFeeEditorEvent::Refresh => this.refresh_recovery_gas(cx),
-                                GasFeeEditorEvent::Mode(mode) => this.recovery.gas_mode = *mode,
-                                GasFeeEditorEvent::Edit(target) => {
-                                    if let Some(quote) = this.recovery.gas_quote {
-                                        this.recovery.gas.max_fee_input.update(cx, |input, cx| {
-                                            input.set_value(
-                                                format_gwei(quote.suggested_max_fee_per_gas),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                        this.recovery.gas.max_tip_input.update(cx, |input, cx| {
-                                            input.set_value(
-                                                format_gwei(
-                                                    quote.suggested_max_priority_fee_per_gas,
-                                                ),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                    this.recovery.gas_mode = GasFeeMode::Custom;
-                                    let input = match target {
-                                        GasFeeEditTarget::MaxFee => {
-                                            &this.recovery.gas.max_fee_input
-                                        }
-                                        GasFeeEditTarget::MaxTip => {
-                                            &this.recovery.gas.max_tip_input
-                                        }
-                                    };
-                                    input.read(cx).focus_handle(cx).focus(window, cx);
-                                }
-                            }
-                            cx.notify();
-                        });
-                    },
+                    cx.listener(|this, &event, window, cx| {
+                        this.on_recovery_gas_event(event, window, cx);
+                    }),
                 )
                 .mode(self.recovery.gas_mode)
+                .refreshing(self.recovery.estimate_task.is_some())
                 .quote(self.recovery.gas_quote.map(|quote| {
                     (
                         format_gwei(quote.suggested_max_fee_per_gas),
@@ -782,10 +747,46 @@ impl StealthAccountsView {
         })
     }
 
-    fn refresh_recovery_gas(&mut self, cx: &mut Context<'_, Self>) {
-        self.recovery.gas_quote = None;
+    fn on_recovery_gas_event(
+        &mut self,
+        event: GasFeeEditorEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            GasFeeEditorEvent::Refresh if self.recovery.estimate_task.is_some() => return,
+            GasFeeEditorEvent::Mode(mode) if self.recovery.gas_mode == mode => return,
+            _ => {}
+        }
         self.invalidate_recovery();
-        self.schedule_recovery_estimate(cx);
+        match event {
+            GasFeeEditorEvent::Refresh => {
+                self.recovery.gas_quote = None;
+                self.schedule_recovery_estimate(cx);
+            }
+            GasFeeEditorEvent::Mode(mode) => self.recovery.gas_mode = mode,
+            GasFeeEditorEvent::Edit(target) => {
+                if let Some(quote) = self.recovery.gas_quote {
+                    self.recovery.gas.max_fee_input.update(cx, |input, cx| {
+                        input.set_value(format_gwei(quote.suggested_max_fee_per_gas), window, cx);
+                    });
+                    self.recovery.gas.max_tip_input.update(cx, |input, cx| {
+                        input.set_value(
+                            format_gwei(quote.suggested_max_priority_fee_per_gas),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                self.recovery.gas_mode = GasFeeMode::Custom;
+                let input = match target {
+                    GasFeeEditTarget::MaxFee => &self.recovery.gas.max_fee_input,
+                    GasFeeEditTarget::MaxTip => &self.recovery.gas.max_tip_input,
+                };
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn recovery_fee_authorization_rows(

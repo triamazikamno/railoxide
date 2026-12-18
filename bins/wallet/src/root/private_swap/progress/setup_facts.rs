@@ -1,5 +1,16 @@
 use super::*;
 
+impl CheckedBalance {
+    fn fact_row(&self, amount: String) -> gpui::Div {
+        if self.stale {
+            fact_row("In stealth account (stale)", app_text(amount))
+                .debug_selector(|| "swap-stale-balance".into())
+        } else {
+            fact_row("In stealth account", app_text(amount))
+        }
+    }
+}
+
 impl PrivateSwapsView {
     /// Each setup's steps, under its network and stealth account when the swap has two
     /// accounts. Two setups sit side by side, or one above the other when `stacked`. A setup
@@ -538,19 +549,10 @@ impl PrivateSwapsView {
         let started =
             started.map(|(label, at)| fact_row(label, app_text(local_date_time_label(at))));
         // What this session's last explicit check found in the stealth account.
-        let checked = buy
-            .zip(
-                self.tracking
-                    .get(&record.operation())
-                    .and_then(|tracking| tracking.stealth_balance)
-                    .map(|(balance, _)| balance),
-            )
-            .map(|(buy, balance)| {
-                fact_row(
-                    "In stealth account",
-                    app_text(self.token_amount(buy, balance, cx)),
-                )
-            });
+        let checked = buy.zip(evidence).and_then(|(buy, order)| {
+            let balance = self.source_balance(record, order)?;
+            Some(balance.fact_row(self.token_amount(buy, balance.amount, cx)))
+        });
         let earlier_minimum = attempts
             .filter(|_| stage == SwapStage::Order(SwapOrderState::Done))
             .and_then(|attempts| self.earlier_minimum_note(&attempts, delivery, cx));
@@ -718,9 +720,11 @@ impl PrivateSwapsView {
                         )),
                     ));
                 }
-                rows.extend(self.destination_balance(record).map(|(balance, _)| {
-                    fact_row("In stealth account", app_text(destination_amount(balance)))
-                }));
+                rows.extend(
+                    order
+                        .and_then(|_| self.destination_balance(record))
+                        .map(|balance| balance.fact_row(destination_amount(balance.amount))),
+                );
                 note = Some(format!(
                     "Recover on {network}… shields it to your private balance on {network} for the shield fee and a broadcaster fee, paid from your private balance there."
                 ));

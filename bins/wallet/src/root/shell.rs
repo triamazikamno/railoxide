@@ -74,7 +74,7 @@ pub(super) use hero::{
 };
 pub(super) use poi_retry::PoiArtifactCacheRetryAttempts;
 #[cfg(test)]
-pub(super) use poi_retry::ppoi_retry_completion_is_current;
+pub(super) use poi_retry::{PoiArtifactCacheRetryAttempt, ppoi_retry_completion_is_current};
 use ppoi_status::{ppoi_attention_badge_color, render_ppoi_status_hover_target};
 #[cfg(test)]
 pub(super) use ppoi_status::{

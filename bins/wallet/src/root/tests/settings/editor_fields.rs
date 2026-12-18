@@ -587,7 +587,7 @@ fn chain_background_activation_is_demand_based_sticky_and_stops_on_retirement(
             root.activate_chain_background(30);
             assert_eq!(root.active_rpc_chains, [1, 10, 20].into_iter().collect());
             assert!(root.rpc_identity_warmup.is_some());
-            drop(root.begin_root_replacement_shutdown(cx));
+            drop(root.begin_root_replacement_shutdown(window, cx));
             assert!(root.rpc_identity_warmup.is_none());
             assert!(root.active_rpc_chains.is_empty());
             // Settings Apply can defer work on the outgoing root, after retirement.

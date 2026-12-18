@@ -174,8 +174,8 @@ use tokens::{
 use ui_helpers::{
     ConfirmationDialogProps, app_panel, app_refresh_button, app_status_tag, app_step_row,
     app_stepper_container, centered_message, confirmation_dialog, copyable_mono_field, count_label,
-    decoded_tag, dialog_content_max_height, dialog_max_height, labeled_field, rgb_with_alpha,
-    secondary_dialog_content_width, token_label_row,
+    decoded_tag, dialog_content_max_height, dialog_max_height, format_check_time, labeled_field,
+    rgb_with_alpha, secondary_dialog_content_width, token_label_row,
 };
 use utxo::{
     BlockedShieldRefundClosing, BlockedShieldRefundFundingState, BlockedShieldRefundGasState,
@@ -475,6 +475,7 @@ pub(crate) struct WalletRoot {
     chain_select: Entity<SelectState<wallet_header::NetworkSelectItems>>,
     window_handle: gpui::AnyWindowHandle,
     chain_states: BTreeMap<u64, ChainUtxoState>,
+    poi_retry_notice: Option<std::rc::Rc<gpui::Subscription>>,
     pending_ppoi_validation_toast: Option<(Arc<str>, u64)>,
     /// Failed Activity journal writes, polled by the root tick for the lifetime of the root.
     activity_journal_failures: watch::Receiver<u64>,
@@ -833,6 +834,7 @@ impl WalletRoot {
             chain_select,
             window_handle: window.window_handle(),
             chain_states,
+            poi_retry_notice: None,
             pending_ppoi_validation_toast: None,
             activity_journal_failures: subscribe_activity_journal_failures(),
             pending_activity_journal_notice: false,

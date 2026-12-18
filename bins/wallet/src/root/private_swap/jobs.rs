@@ -90,10 +90,15 @@ impl PrivateSwapsView {
         }
         self.error = None;
         self.focus_active_dialog(window, cx);
+        let check = (kind == SwapJobKind::Check)
+            .then(|| self.current_check(operation))
+            .flatten();
         let tracking = self.tracking.entry(operation).or_default();
         tracking.error = None;
         tracking.check_error = None;
-        tracking.status_checked = None;
+        if kind != SwapJobKind::Check {
+            tracking.status_checked = None;
+        }
         self.job_revision = self.job_revision.wrapping_add(1);
         let revision = self.job_revision;
         let join = self.runtime.spawn(work);
@@ -122,6 +127,9 @@ impl PrivateSwapsView {
                     Ok(Err(error))
                         if kind == SwapJobKind::Order
                             && this.lost_setup_inclusion(operation, &error) => {}
+                    Ok(Err(_))
+                        if kind == SwapJobKind::Check && check != this.current_check(operation) => {
+                    }
                     Ok(Err(error)) => this.fail_job(operation, kind, &error, cx),
                     Err(error) if !error.is_cancelled() => this.fail(
                         operation,
@@ -249,7 +257,20 @@ impl PrivateSwapsView {
     /// Tell a failed Check status on its swap alone, in its own slot. It stays until the swap's
     /// next job and shows while the detail offers Check status; background reads never touch it.
     pub(super) fn fail_check(&mut self, operation: ExecutorOperationId, message: String) {
-        self.tracking.entry(operation).or_default().check_error = Some(message);
+        if let Some(target) = self.current_check(operation) {
+            let tracking = self.tracking.entry(operation).or_default();
+            tracking.check_error = Some((target, message));
+            let (balance, uid) = match target {
+                progress::StatusCheck::Bridge(uid) => (&mut tracking.stealth_balance, uid),
+                progress::StatusCheck::Destination(uid) => (&mut tracking.destination_balance, uid),
+                progress::StatusCheck::Order(_) => return,
+            };
+            if let Some(balance) = balance
+                && balance.order == uid
+            {
+                balance.stale = true;
+            }
+        }
     }
 
     /// Tell a `kind` job's failure, a check's as [`Self::fail_check`] does.

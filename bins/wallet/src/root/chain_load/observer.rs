@@ -448,11 +448,7 @@ impl WalletRoot {
                 InitialSyncObservation::Error,
             );
         }
-        if let Some(progress) = initial_poi_artifact_cache_progress {
-            self.poi_artifact_cache_progress.insert(chain_id, progress);
-        } else {
-            self.poi_artifact_cache_progress.remove(&chain_id);
-        }
+        self.set_chain_poi_artifact_progress(chain_id, initial_poi_artifact_cache_progress);
         if self.last_evm_chain == chain_id {
             self.sync_utxo_table(cx);
             self.focus_utxo_table_on_render = should_focus_utxo_table(
@@ -918,12 +914,26 @@ impl WalletRoot {
         ) {
             return false;
         }
+        self.set_chain_poi_artifact_progress(chain_id, progress);
+        cx.notify();
+        true
+    }
+
+    pub(in crate::root) fn set_chain_poi_artifact_progress(
+        &mut self,
+        chain_id: u64,
+        progress: Option<PoiArtifactCacheProgress>,
+    ) {
+        // The shared watch also wakes us when only a different chain changed.
+        if self.poi_artifact_cache_progress.get(&chain_id) == progress.as_ref() {
+            return;
+        }
+        self.poi_artifact_cache_retry_attempts
+            .supersede_feedback(chain_id);
         if let Some(progress) = progress {
             self.poi_artifact_cache_progress.insert(chain_id, progress);
         } else {
             self.poi_artifact_cache_progress.remove(&chain_id);
         }
-        cx.notify();
-        true
     }
 }

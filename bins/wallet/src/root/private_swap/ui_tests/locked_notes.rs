@@ -1,4 +1,5 @@
 use super::*;
+use crate::root::locked_notes::LockedNotesView;
 use crate::root::utxo::{BlockedShieldRefundFunding, BlockedShieldRefundFundingState};
 
 fn draw(cx: &mut gpui::VisualTestContext) {
@@ -35,38 +36,7 @@ fn releasing_a_lock_from_unshield_review_clears_the_line(cx: &mut TestAppContext
                 .executor_owner()
                 .unwrap()
                 .swap_notes_for_tests(&held);
-            let (db, view, delegate) = root.read_with(cx, |root, _| {
-                (
-                    root.vault_store.as_ref().unwrap().db(),
-                    root.view_session.clone().unwrap(),
-                    root.effective_chain_configs
-                        .get(137)
-                        .unwrap()
-                        .accepted_executor_profile()
-                        .unwrap()
-                        .delegate(),
-                )
-            });
-            let executors = ExecutorStore::new(db, view, 137).unwrap();
-            let operation = ExecutorOperationId::random().unwrap();
-            executors
-                .reserve(
-                    operation,
-                    delegate,
-                    None,
-                    &[wallet_ops::ExecutorAsset::Erc20(STUB_POLYGON_USDT)],
-                )
-                .unwrap();
-            executors
-                .bind_address(operation, Address::repeat_byte(3))
-                .unwrap();
-            record_setup(
-                &executors,
-                operation,
-                delegate,
-                B256::repeat_byte(4),
-                ExecutorOwner::swap_note_identities_for_tests(&held),
-            );
+            let operation = reserve_in_recorded_setup(root, cx, &held);
             let asset = crate::root::UnshieldAsset {
                 chain_id: 137,
                 token: STUB_POLYGON_USDT,
@@ -90,12 +60,40 @@ fn releasing_a_lock_from_unshield_review_clears_the_line(cx: &mut TestAppContext
             draw(cx);
             assert!(cx.debug_bounds("unshield-review-locked-notes").is_some());
 
+            let dialog_view = std::rc::Rc::new(std::cell::OnceCell::new());
+            let _observe = cx.update(|_, cx| {
+                let dialog_view = dialog_view.clone();
+                cx.observe_new::<LockedNotesView>(move |_, _, cx| {
+                    let _ = dialog_view.set(cx.entity().downgrade());
+                })
+            });
             // Review takes focus and opens the dialog above the form.
             click(cx, "unshield-review-locked-notes");
             assert!(
                 cx.debug_bounds("locked-notes-release").is_some(),
                 "the dialog lists the lock"
             );
+            let finish = |result, cx: &mut gpui::VisualTestContext| {
+                cx.update(|_, cx| {
+                    LockedNotesView::finish_check(
+                        dialog_view.get().unwrap(),
+                        &root.downgrade(),
+                        operation,
+                        Ok(result),
+                        cx,
+                    );
+                });
+                draw(cx);
+            };
+            let unchanged = || session.note_locks().unwrap().executor().first().cloned();
+            finish(Ok(unchanged()), cx);
+            assert!(cx.debug_bounds("locked-notes-checked").is_some());
+            finish(Err(eyre::eyre!("read failed")), cx);
+            assert!(cx.debug_bounds("locked-notes-error").is_some());
+            assert!(cx.debug_bounds("locked-notes-checked").is_none());
+            finish(Ok(unchanged()), cx);
+            assert!(cx.debug_bounds("locked-notes-error").is_none());
+            assert!(cx.debug_bounds("locked-notes-checked").is_some());
             click(cx, "locked-notes-release");
             let estimates = |cx: &mut gpui::VisualTestContext| {
                 root.read_with(cx, |root, _| {
@@ -106,6 +104,8 @@ fn releasing_a_lock_from_unshield_review_clears_the_line(cx: &mut TestAppContext
             let before = estimates(cx);
             click(cx, "locked-notes-confirm-release");
             assert!(cx.debug_bounds("unshield-review-locked-notes").is_none());
+            finish(Ok(None), cx);
+            assert!(cx.debug_bounds("locked-notes-checked").is_none());
             assert_ne!(estimates(cx), before, "the form estimates again");
 
             // A click on the backdrop closes the locked notes dialog only.
@@ -214,7 +214,7 @@ fn reserve_in_recorded_setup(
     root: &Entity<WalletRoot>,
     cx: &gpui::VisualTestContext,
     held: &[(Address, U256, B256, wallet_ops::UtxoPpoiState)],
-) {
+) -> ExecutorOperationId {
     let (db, view, delegate) = root.read_with(cx, |root, _| {
         let chain = root.effective_chain_configs.get(137).unwrap();
         (
@@ -243,6 +243,7 @@ fn reserve_in_recorded_setup(
         B256::repeat_byte(4),
         ExecutorOwner::swap_note_identities_for_tests(held),
     );
+    operation
 }
 
 /// A blocked Shield's refund is funded by Unshield only from wrapped native notes that no

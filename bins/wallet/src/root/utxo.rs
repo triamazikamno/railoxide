@@ -64,6 +64,7 @@ mod utxo_state;
 
 mod display_rows;
 mod ppoi_labels;
+mod ppoi_retry;
 mod refund_closing;
 mod refund_flow;
 mod refund_funding;

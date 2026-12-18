@@ -182,7 +182,7 @@ pub(super) const fn destructive_cache_reset_admission_is_allowed(
 }
 
 impl ChainUtxoState {
-    const fn installed_observer_token(&self) -> Option<&InstalledObserverToken> {
+    pub(super) const fn installed_observer_token(&self) -> Option<&InstalledObserverToken> {
         match self {
             Self::Syncing { observer_token, .. } | Self::Ready { observer_token, .. } => {
                 Some(observer_token)

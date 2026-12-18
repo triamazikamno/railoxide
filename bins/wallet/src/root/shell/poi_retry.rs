@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::sync::{Arc, Weak};
 
 use gpui::Context;
@@ -12,12 +11,22 @@ use super::super::{ChainUtxoState, WalletRoot};
 pub(in crate::root) struct PoiArtifactCacheRetryAttempts {
     active: BTreeMap<u64, PoiArtifactCacheRetryAttempt>,
     next_request_token: u64,
+    // Only the initiating view can show a refusal. Stop watching it on admission,
+    // superseding progress or a context change, even if the reply is still pending.
+    feedback: Option<(PoiRetryRequest, gpui::Subscription)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PoiArtifactCacheRetryAttempt {
-    request_token: Option<u64>,
-    attempt_id: Option<PoiArtifactCacheAttemptId>,
+pub(in crate::root) struct PoiRetryRequest {
+    chain_id: u64,
+    token: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::root) enum PoiArtifactCacheRetryAttempt {
+    Pending(PoiRetryRequest),
+    Admitted(PoiArtifactCacheAttemptId),
+    Refused,
 }
 
 enum PoiArtifactCacheRetryTaskEvent {
@@ -30,49 +39,42 @@ enum PoiArtifactCacheRetryTaskEvent {
 }
 
 impl PoiArtifactCacheRetryAttempts {
-    pub(in crate::root) fn begin(&mut self, chain_id: u64) -> Option<u64> {
-        let request_token = self.next_request_token.checked_add(1)?;
-        match self.active.entry(chain_id) {
-            Entry::Occupied(_) => None,
-            Entry::Vacant(entry) => {
-                self.next_request_token = request_token;
-                entry.insert(PoiArtifactCacheRetryAttempt {
-                    request_token: Some(request_token),
-                    attempt_id: None,
-                });
-                Some(request_token)
-            }
+    pub(in crate::root) fn begin(&mut self, chain_id: u64) -> Option<PoiRetryRequest> {
+        if self.contains(chain_id) {
+            return None;
         }
+        let request = PoiRetryRequest {
+            chain_id,
+            token: self.next_request_token.checked_add(1)?,
+        };
+        self.next_request_token = request.token;
+        self.active
+            .insert(chain_id, PoiArtifactCacheRetryAttempt::Pending(request));
+        Some(request)
     }
 
     pub(in crate::root) fn bind(
         &mut self,
-        chain_id: u64,
-        request_token: u64,
+        request: PoiRetryRequest,
         attempt_id: PoiArtifactCacheAttemptId,
     ) -> bool {
-        let Some(attempt) = self.active.get_mut(&chain_id) else {
-            return false;
-        };
-        if attempt.request_token != Some(request_token) || attempt.attempt_id.is_some() {
+        if self.attempt(request.chain_id) != Some(PoiArtifactCacheRetryAttempt::Pending(request)) {
             return false;
         }
-        attempt.request_token = None;
-        attempt.attempt_id = Some(attempt_id);
+        self.supersede_feedback(request.chain_id);
+        self.active.insert(
+            request.chain_id,
+            PoiArtifactCacheRetryAttempt::Admitted(attempt_id),
+        );
         true
     }
 
-    pub(in crate::root) fn cancel_pending(&mut self, chain_id: u64, request_token: u64) -> bool {
-        match self.active.entry(chain_id) {
-            Entry::Occupied(entry)
-                if entry.get().request_token == Some(request_token)
-                    && entry.get().attempt_id.is_none() =>
-            {
-                entry.remove();
-                true
-            }
-            Entry::Occupied(_) | Entry::Vacant(_) => false,
+    pub(in crate::root) fn cancel_pending(&mut self, request: PoiRetryRequest) -> bool {
+        if self.attempt(request.chain_id) != Some(PoiArtifactCacheRetryAttempt::Pending(request)) {
+            return false;
         }
+        self.active.remove(&request.chain_id);
+        true
     }
 
     pub(in crate::root) fn finish(
@@ -80,13 +82,23 @@ impl PoiArtifactCacheRetryAttempts {
         chain_id: u64,
         attempt_id: PoiArtifactCacheAttemptId,
     ) -> bool {
-        match self.active.entry(chain_id) {
-            Entry::Occupied(entry) if entry.get().attempt_id == Some(attempt_id) => {
-                entry.remove();
-                true
-            }
-            Entry::Occupied(_) | Entry::Vacant(_) => false,
+        if self.attempt(chain_id) != Some(PoiArtifactCacheRetryAttempt::Admitted(attempt_id)) {
+            return false;
         }
+        self.active.remove(&chain_id);
+        true
+    }
+
+    pub(in crate::root) fn supersede_feedback(&mut self, chain_id: u64) {
+        self.feedback
+            .take_if(|(request, _)| request.chain_id == chain_id);
+    }
+
+    pub(in crate::root) fn attempt(&self, chain_id: u64) -> Option<PoiArtifactCacheRetryAttempt> {
+        self.active.get(&chain_id).copied().or_else(|| {
+            let (request, _) = self.feedback.as_ref()?;
+            (request.chain_id == chain_id).then_some(PoiArtifactCacheRetryAttempt::Refused)
+        })
     }
 
     pub(in crate::root) fn contains(&self, chain_id: u64) -> bool {
@@ -95,15 +107,27 @@ impl PoiArtifactCacheRetryAttempts {
 
     pub(in crate::root) fn clear(&mut self) {
         self.active.clear();
+        self.feedback = None;
     }
 }
 
 impl WalletRoot {
-    pub(super) fn retry_selected_poi_artifact_cache_refresh(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::root) fn retry_selected_poi_artifact_cache_refresh(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let chain_id = self.last_evm_chain;
-        let Some(request_token) = self.poi_artifact_cache_retry_attempts.begin(chain_id) else {
+        let Some(request) = self.poi_artifact_cache_retry_attempts.begin(chain_id) else {
             return;
         };
+        let context = self.poi_retry_scope();
+        let watch = cx.observe_self(move |root, _| {
+            if context != root.poi_retry_scope() {
+                root.poi_artifact_cache_retry_attempts
+                    .supersede_feedback(chain_id);
+            }
+        });
+        self.poi_artifact_cache_retry_attempts.feedback = Some((request, watch));
         cx.notify();
 
         let Some(session) = self
@@ -112,13 +136,11 @@ impl WalletRoot {
             .and_then(ChainUtxoState::poi_refresh_session)
         else {
             self.poi_artifact_cache_retry_attempts
-                .cancel_pending(chain_id, request_token);
-            cx.notify();
+                .cancel_pending(request);
             return;
         };
         let scope = PoiRetryScope {
-            chain_id,
-            request_token,
+            request,
             wallet_generation: self.active_wallet_generation,
             session: Arc::downgrade(&session),
         };
@@ -138,7 +160,7 @@ impl WalletRoot {
     fn poi_retry_is_current(&self, scope: &PoiRetryScope) -> bool {
         let session_is_current = self
             .chain_states
-            .get(&scope.chain_id)
+            .get(&scope.request.chain_id)
             .and_then(ChainUtxoState::poi_refresh_session)
             .is_some_and(|current| Weak::ptr_eq(&Arc::downgrade(&current), &scope.session));
         ppoi_retry_completion_is_current(
@@ -154,29 +176,32 @@ impl WalletRoot {
         event: PoiArtifactCacheRetryTaskEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        let chain_id = scope.chain_id;
+        let chain_id = scope.request.chain_id;
         match event {
             PoiArtifactCacheRetryTaskEvent::AdmissionFailed(error) => {
-                let attempt_released = self
+                if !self
                     .poi_artifact_cache_retry_attempts
-                    .cancel_pending(chain_id, scope.request_token);
-                if attempt_released {
-                    cx.notify();
+                    .cancel_pending(scope.request)
+                {
+                    return;
                 }
-                if attempt_released && self.poi_retry_is_current(scope) {
+                cx.notify();
+                if self.poi_retry_is_current(scope) {
                     tracing::warn!(
                         chain_id,
                         %error,
                         "failed to admit PPOI corpus refresh retry"
                     );
+                } else {
+                    self.poi_artifact_cache_retry_attempts
+                        .supersede_feedback(chain_id);
                 }
             }
             PoiArtifactCacheRetryTaskEvent::Admitted(attempt_id) => {
-                if self.poi_artifact_cache_retry_attempts.bind(
-                    chain_id,
-                    scope.request_token,
-                    attempt_id,
-                ) {
+                if self
+                    .poi_artifact_cache_retry_attempts
+                    .bind(scope.request, attempt_id)
+                {
                     cx.notify();
                 }
             }
@@ -203,8 +228,7 @@ impl WalletRoot {
 }
 
 struct PoiRetryScope {
-    chain_id: u64,
-    request_token: u64,
+    request: PoiRetryRequest,
     wallet_generation: u64,
     session: Weak<WalletSession>,
 }

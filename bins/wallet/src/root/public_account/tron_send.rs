@@ -1648,6 +1648,24 @@ mod ui_fixture {
         }
     }
 
+    fn fixture_balance(
+        account: &TronAccountMetadata,
+        trx_sun: u64,
+        usdt: u64,
+        refreshed_at: SystemTime,
+    ) -> PublicAccountBalance {
+        PublicAccountBalance {
+            account: tron_list_account(account),
+            balances: vec![
+                entry(PublicAssetId::Native, "TRX", trx_sun),
+                entry(PublicAssetId::Erc20(USDT), "USDT", usdt),
+            ],
+            observed_at: Some(Instant::now()),
+            refreshed_at: Some(refreshed_at),
+            observed_block: Some(BLOCK),
+        }
+    }
+
     impl WalletRoot {
         /// Stages a `tron:` mode's accounts, balances, prices and reads in place of the
         /// wallet's Tron accounts. Returns whether a mode is on.
@@ -1687,6 +1705,7 @@ mod ui_fixture {
             ];
             let mut accounts = Vec::new();
             let mut balances = Vec::new();
+            let refreshed_at = SystemTime::now();
             for (order, (label, address, source, trx_sun, usdt)) in (0_u32..).zip(staged) {
                 let account = TronAccountMetadata {
                     tron_account_uuid: format!("ui-fixture-tron-{order}"),
@@ -1697,15 +1716,7 @@ mod ui_fixture {
                     status: PublicAccountStatus::Active,
                     display_order: order,
                 };
-                balances.push(PublicAccountBalance {
-                    account: tron_list_account(&account),
-                    balances: vec![
-                        entry(PublicAssetId::Native, "TRX", trx_sun),
-                        entry(PublicAssetId::Erc20(USDT), "USDT", usdt),
-                    ],
-                    observed_at: Some(Instant::now()),
-                    observed_block: Some(BLOCK),
-                });
+                balances.push(fixture_balance(&account, trx_sun, usdt, refreshed_at));
                 accounts.push(account);
             }
             self.tron_public.listed = accounts.iter().map(tron_list_account).collect();
@@ -1728,7 +1739,7 @@ mod ui_fixture {
             }
             self.tron_public.snapshot = Some(std::sync::Arc::new(PublicBalanceSnapshot {
                 chain_id: TRON_CHAIN_ID,
-                refreshed_at: SystemTime::now(),
+                refreshed_at,
                 accounts: balances,
             }));
             // Stand-in prices: TRX at $0.25, so USDT's anchor is 0.25 USDT per TRX. Tron's

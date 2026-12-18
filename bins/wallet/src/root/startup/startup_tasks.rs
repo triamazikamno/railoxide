@@ -321,7 +321,11 @@ impl WalletStartupRoot {
         }
     }
 
-    pub(in crate::root) fn retry_startup(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    pub(in crate::root) fn retry_startup(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.maintenance_controller.read(cx).is_idle() {
             return;
         }

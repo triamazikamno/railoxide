@@ -519,27 +519,16 @@ pub(in crate::root) fn normalized_self_broadcast_gas_payer_uuid(
 pub(in crate::root) fn self_broadcast_gas_payer_select_items(
     accounts: &[PublicAccountMetadata],
     chain_id: u64,
-    snapshot: Option<&PublicBalanceSnapshot>,
     root: &gpui::WeakEntity<WalletRoot>,
 ) -> Vec<SelfBroadcastGasPayerSelectItem> {
     accounts
         .iter()
-        .map(|account| {
-            let uuid = account.public_account_uuid.as_str();
-            let status = PublicAccountStatus::Active;
-            SelfBroadcastGasPayerSelectItem {
-                public_account_uuid: Arc::from(uuid),
-                label: Arc::from(self_broadcast_gas_payer_label(account)),
-                address: account.address,
-                chain_id,
-                balance_label: Arc::from(self_broadcast_native_balance_label(
-                    snapshot, chain_id, uuid,
-                )),
-                fetchable: public_account_balances_for_chain(snapshot, chain_id, uuid, status)
-                    .is_none()
-                    || public_account_stale_for_chain(snapshot, chain_id, uuid, status),
-                root: root.clone(),
-            }
+        .map(|account| SelfBroadcastGasPayerSelectItem {
+            public_account_uuid: Arc::from(account.public_account_uuid.as_str()),
+            label: Arc::from(self_broadcast_gas_payer_label(account)),
+            address: account.address,
+            chain_id,
+            root: root.clone(),
         })
         .collect()
 }
@@ -559,13 +548,11 @@ pub(in crate::root) fn sync_self_broadcast_gas_payer_select_entity(
     select: &Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
     accounts: &[PublicAccountMetadata],
     chain_id: u64,
-    snapshot: Option<&PublicBalanceSnapshot>,
     selected_uuid: Option<&Arc<str>>,
     window: &mut Window,
     cx: &mut Context<'_, WalletRoot>,
 ) {
-    let items =
-        self_broadcast_gas_payer_select_items(accounts, chain_id, snapshot, &cx.weak_entity());
+    let items = self_broadcast_gas_payer_select_items(accounts, chain_id, &cx.weak_entity());
     select.update(cx, |select, cx| {
         select.set_items(FullWidthSelectItems::new(items), window, cx);
         if let Some(uuid) = selected_uuid {

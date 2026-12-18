@@ -11,7 +11,7 @@ impl WalletStartupRoot {
     pub(in crate::root) fn retry_startup_with_network_context(
         &mut self,
         reusable_http: Option<HttpContext>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if !self.maintenance_controller.read(cx).is_idle() {
@@ -40,15 +40,13 @@ impl WalletStartupRoot {
                 return;
             }
         };
-        let replacement = self
-            .wallet_root
-            .as_ref()
-            .map(|root| root.update(cx, crate::root::WalletRoot::begin_root_replacement_shutdown));
-        let (cleanup, outgoing_http) =
-            replacement.map_or((None, None), |(cleanup, http, tracker)| {
-                self.public_transaction_tracker = tracker;
-                (Some(cleanup), Some(http))
+        let (cleanup, outgoing_http) = self.wallet_root.as_ref().map_or((None, None), |root| {
+            let (cleanup, http, tracker) = root.update(cx, |root, cx| {
+                root.begin_root_replacement_shutdown(window, cx)
             });
+            self.public_transaction_tracker = tracker;
+            (Some(cleanup), Some(http))
+        });
         let active_http = match outgoing_http {
             Some(http) => {
                 drop(reusable_http);
@@ -126,7 +124,11 @@ impl WalletStartupRoot {
         cx.notify();
     }
 
-    pub(super) fn reset_settings_and_retry(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn reset_settings_and_retry(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.maintenance_controller.read(cx).is_idle() {
             return;
         }

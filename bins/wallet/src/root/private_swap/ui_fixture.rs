@@ -115,6 +115,8 @@
 //!   Ethereum's where the network lists none. Search filters them, and Show spent doesn't.
 //!   Refund does nothing. Retry is enabled while the network has a session, and retries the
 //!   wallet's own submissions, as the button above the table does.
+//! - `ppoi` shows the rows of `utxos`, the pending PPOI controls and a refused cache
+//!   retry in the PPOI status hover card. The cache retry does nothing.
 //! - `activity` shows synthesized rows in the Activity tab in place of the wallet's journal, on
 //!   any EVM network and on Tron, whatever the sync state. On an EVM network: a public send
 //!   still submitting, pinned on top; a swap of Ethereum's WETH from an in-memory stealth-account
@@ -163,7 +165,7 @@
 //!   report of a refund that isn't verified, and `refund-verified` the verified refund with
 //!   the deposit found in the stealth account, where Recover… is offered. `unverified` is one
 //!   order whose verified trade showed no deposit, for comparison. Copy buttons work, and the
-//!   detail's other actions do nothing.
+//!   detail's other actions do nothing. Private → Swap on Ethereum opens it without funds.
 //! - `speed-up-review` opens the private swap form as `retry-review` does, on the speed-up of
 //!   that swap's open retry: the first order expired with an approved delivery of 90 USDC, the
 //!   retry that delivers 100 is open, and the form holds a synthesized quote that delivers 95
@@ -732,6 +734,7 @@ enum Mode {
     Accounts,
     Refund(Refund),
     Utxos,
+    Ppoi,
     Unshield,
     Max(Max),
     Rotation {
@@ -1106,6 +1109,10 @@ enum Check {
     Checking,
     Checked,
     Failed,
+}
+
+pub(in crate::root) fn ppoi() -> bool {
+    matches!(mode(), Some(Mode::Ppoi))
 }
 
 /// The mode the variable names. Its first read says so in the log.

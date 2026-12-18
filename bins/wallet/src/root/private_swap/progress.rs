@@ -52,10 +52,10 @@ use super::model::{
 };
 use super::setup_progress::{SetupProgress, SetupProgressEnd};
 use super::{
-    PrivateSwapsView, SWAP_BROADCASTER_REPUBLISH_INTERVAL, SWAP_BROADCASTER_RESPONSE_TIMEOUT,
-    SetupRetryAvailability, SwapAction, SwapJobKind, local_date_time_label, local_time_label,
-    non_evm_amount, sets_up_destination, short_receiver, swap_delivery, swap_recovery_token,
-    swap_tokens,
+    CheckedBalance, PrivateSwapsView, SWAP_BROADCASTER_REPUBLISH_INTERVAL,
+    SWAP_BROADCASTER_RESPONSE_TIMEOUT, SetupRetryAvailability, SwapAction, SwapJobKind,
+    local_date_time_label, local_time_label, non_evm_amount, sets_up_destination, short_receiver,
+    swap_delivery, swap_recovery_token, swap_tokens,
 };
 use crate::assets::WalletIconSource;
 use crate::root::broadcaster_picker::broadcaster_candidate_label;
@@ -232,15 +232,14 @@ fn reported_by_across(record: &ExecutorRecord) -> bool {
 }
 
 /// What a swap's Check status reads.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StatusCheck {
     /// The destination stealth account's balance, for held proceeds.
-    Destination,
-    /// A Bridge order's provider and the stealth account. With `across_reported`, the delivery
-    /// that Across only reported.
-    Bridge { across_reported: bool },
+    Destination(OrderUid),
+    /// The provider and the stealth account, for the order that holds the hand-off.
+    Bridge(OrderUid),
     /// The stealth account's state, for retry or recovery.
-    Order,
+    Order(OrderUid),
 }
 
 /// The status check the detail of `record` at `stage` offers at Unix time `now`, if any.
@@ -253,27 +252,34 @@ fn offered_status_check(
     // A Bridge swap's check asks its provider again about a deposit that needs attention,
     // that Across refunds or whose delivery Across only reported, and reads the stealth
     // account for a refund or a deposit that wasn't sent.
-    let across_reported =
-        stage == SwapStage::Order(SwapOrderState::Done) && reported_by_across(record);
-    let bridge = swap_delivery(record).is_bridge()
-        && (across_reported
-            || matches!(
-                stage,
-                SwapStage::Order(
-                    SwapOrderState::NeedsAttention
-                        | SwapOrderState::Refunding
-                        | SwapOrderState::NotDelivered
-                )
-            ));
+    let bridge = match stage {
+        SwapStage::Order(SwapOrderState::Done) => reported_by_across(record),
+        SwapStage::Order(
+            SwapOrderState::NeedsAttention
+            | SwapOrderState::Refunding
+            | SwapOrderState::NotDelivered,
+        ) => swap_delivery(record).is_bridge(),
+        _ => false,
+    };
+    let needs_history = valid_to < now || stage == SwapStage::Order(SwapOrderState::Traded);
     // Held proceeds are looked for in the destination stealth account, on its network.
     if stage.is_held_on_destination() {
-        Some(StatusCheck::Destination)
+        Some(StatusCheck::Destination(
+            record.swap()?.orders().last()?.uid(),
+        ))
     } else if bridge {
-        Some(StatusCheck::Bridge { across_reported })
+        Some(StatusCheck::Bridge(latest_bridge_evidence(record)?.uid()))
+    } else if stage.is_observed() && needs_history {
+        Some(StatusCheck::Order(record_outcome_order(record)?.uid()))
     } else {
-        (stage.is_observed()
-            && (valid_to < now || stage == SwapStage::Order(SwapOrderState::Traded)))
-        .then_some(StatusCheck::Order)
+        None
+    }
+}
+
+impl PrivateSwapsView {
+    pub(super) fn current_check(&self, operation: ExecutorOperationId) -> Option<StatusCheck> {
+        let record = self.record(operation)?;
+        offered_status_check(record, self.detail_stage(record), now_unix())
     }
 }
 

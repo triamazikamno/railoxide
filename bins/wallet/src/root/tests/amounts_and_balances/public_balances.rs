@@ -140,6 +140,7 @@ fn public_account_usd_total_label_sums_priced_balances() {
         refreshed_at: SystemTime::UNIX_EPOCH,
         accounts: vec![PublicAccountBalance {
             observed_at: None,
+            refreshed_at: None,
             observed_block: None,
             account,
             balances: vec![
@@ -186,6 +187,7 @@ fn public_account_usd_total_label_omits_unpriced_and_unavailable_balances() {
         refreshed_at: SystemTime::UNIX_EPOCH,
         accounts: vec![PublicAccountBalance {
             observed_at: None,
+            refreshed_at: None,
             observed_block: None,
             account,
             balances: vec![

@@ -348,7 +348,8 @@ impl PrivateSwapsView {
                     delivery.destination_token,
                     block,
                     self.attribution(destination),
-                    self.destination_balance(record),
+                    self.destination_balance(record)
+                        .map(CheckedBalance::reading),
                 )
             })
     }
@@ -357,20 +358,22 @@ impl PrivateSwapsView {
     /// was made for the order the swap last placed, that order's proceeds are held, and it was
     /// read no earlier than their fill. The tracking outlives the order, and blocks of
     /// different destination networks don't compare, so a check of another order never counts.
-    pub(super) fn destination_balance(
-        &self,
-        record: &ExecutorRecord,
-    ) -> Option<(U256, alloy::eips::BlockNumHash)> {
-        let order = record.swap()?.orders().last()?;
-        let Some(SwapBridgeOutcome::HeldOnDestination { block, .. }) =
-            order.observations().bridge_outcome
-        else {
-            return None;
-        };
-        let (uid, balance, read_at) = self
+    pub(super) fn destination_balance(&self, record: &ExecutorRecord) -> Option<&CheckedBalance> {
+        let balance = self
             .tracking
             .get(&record.operation())?
-            .destination_balance?;
-        (uid == order.uid() && read_at.number >= block.number).then_some((balance, read_at))
+            .destination_balance
+            .as_ref()?;
+        (balance.block.number >= Self::held_block(record, balance.order)?).then_some(balance)
+    }
+
+    pub(super) fn held_block(record: &ExecutorRecord, uid: OrderUid) -> Option<u64> {
+        let order = record.swap()?.orders().last()?;
+        match order.observations().bridge_outcome {
+            Some(SwapBridgeOutcome::HeldOnDestination { block, .. }) if order.uid() == uid => {
+                Some(block.number)
+            }
+            _ => None,
+        }
     }
 }

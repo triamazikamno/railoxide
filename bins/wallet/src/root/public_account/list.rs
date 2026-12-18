@@ -41,9 +41,9 @@ use wallet_ops::{
 
 use super::public_account_display_label;
 use crate::root::public_balances::{
-    public_account_balances_for_chain, public_account_stale_for_chain,
+    public_account_balances_for_chain, public_account_row_for_chain,
     public_account_visible_balances_for_chain, public_balance_compact_usd,
-    public_balances_usd_total, public_section_freshness,
+    public_balances_usd_total, public_row_stale, public_section_freshness,
 };
 
 const PUBLIC_READ_HELP_TITLE: &str = "How balances are read";
@@ -665,13 +665,9 @@ impl WalletRoot {
                 .unwrap_or("some balances could not be read");
             return (format!("Stale · {reason}"), true);
         }
-        let refreshed = snapshot
-            // Counted rows exist only in a snapshot of the selected chain.
-            .filter(|_| freshness.counted > 0)
-            .map_or_else(
-                || "Not fetched".to_owned(),
-                |snapshot| relative_time_label(snapshot.refreshed_at),
-            );
+        let refreshed = freshness
+            .refreshed_at
+            .map_or_else(|| "Not fetched".to_owned(), relative_time_label);
         (refreshed, false)
     }
 
@@ -958,6 +954,29 @@ impl WalletRoot {
         )
     }
 
+    fn inactive_balance_warning(
+        &self,
+        failed: &std::collections::BTreeSet<String>,
+        cx: &App,
+    ) -> Option<gpui::Div> {
+        let freshness = public_section_freshness(
+            self.listed_public_snapshot(),
+            self.listed_public_accounts(),
+            self.listed_public_chain(),
+            PublicAccountStatus::Inactive,
+            failed,
+        );
+        (freshness.stale || freshness.failed).then(|| {
+            app_muted_text(
+                self.listed_balance_error(PublicAccountStatus::Inactive)
+                    .unwrap_or("Some inactive balances could not be read")
+                    .to_owned(),
+            )
+            .text_color(cx.theme().warning)
+            .whitespace_normal()
+        })
+    }
+
     fn render_public_account_section(
         &self,
         root: &Entity<Self>,
@@ -1084,25 +1103,9 @@ impl WalletRoot {
                 header.border_t_1().border_color(cx.theme().border)
             });
         let mut rows = div().w_full().flex().flex_col();
-        let inactive_freshness = inactive.then(|| {
-            public_section_freshness(
-                self.listed_public_snapshot(),
-                self.listed_public_accounts(),
-                self.listed_public_chain(),
-                PublicAccountStatus::Inactive,
-                &self.listed_failed_accounts(),
-            )
-        });
-        if inactive_freshness.is_some_and(|freshness| freshness.stale || freshness.failed) {
-            rows = rows.child(
-                app_muted_text(
-                    self.listed_balance_error(PublicAccountStatus::Inactive)
-                        .unwrap_or("Some inactive balances could not be read")
-                        .to_owned(),
-                )
-                .text_color(cx.theme().warning)
-                .whitespace_normal(),
-            );
+        let failed = self.listed_failed_accounts();
+        if inactive {
+            rows = rows.children(self.inactive_balance_warning(&failed, cx));
         }
         if accounts.is_empty() {
             let tron = self.tron_selected();
@@ -1128,6 +1131,7 @@ impl WalletRoot {
                     root,
                     account,
                     index == 0,
+                    failed.contains(&account.public_account_uuid),
                     width,
                     window,
                     cx,
@@ -1174,12 +1178,42 @@ const fn sort_label(sort: PublicAccountSort) -> &'static str {
 }
 
 impl WalletRoot {
+    fn public_row_details(
+        &self,
+        account: &PublicAccountMetadata,
+        row: Option<&wallet_ops::PublicAccountBalance>,
+        refreshing: bool,
+        cx: &App,
+    ) -> impl IntoIterator<Item = gpui::Div> {
+        let uuid = &account.public_account_uuid;
+        let detail = |line| {
+            app_muted_text(line)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_normal()
+        };
+        let refreshed = row
+            .filter(|_| account.status == PublicAccountStatus::Inactive && !refreshing)
+            .and_then(|row| row.refreshed_at)
+            .map(|at| {
+                detail(format!("Refreshed {}", crate::root::format_check_time(at)))
+                    .debug_selector(|| format!("public-refreshed-{uuid}"))
+            });
+        let resources = self
+            .tron_selected()
+            .then(|| self.tron_resources_line(uuid))
+            .flatten()
+            .map(detail);
+        refreshed.into_iter().chain(resources)
+    }
+
     #[allow(clippy::too_many_lines)] // One row renderer keeps the column contract in one place.
     fn render_public_account_row(
         &self,
         root: &Entity<Self>,
         account: &PublicAccountMetadata,
         first: bool,
+        failed: bool,
         width: f32,
         window: &Window,
         cx: &App,
@@ -1372,12 +1406,13 @@ impl WalletRoot {
                     ),
             );
         }
-        if public_account_stale_for_chain(
+        let balance_row = public_account_row_for_chain(
             self.listed_public_snapshot(),
             chain_id,
             &account.public_account_uuid,
             account.status,
-        ) {
+        );
+        if balance_row.is_some_and(public_row_stale) {
             tags = tags.child(tag("Stale".into(), cx.theme().warning));
         }
         let sessions = self.walletconnect_account_session_count(&uuid);
@@ -1426,14 +1461,7 @@ impl WalletRoot {
                     .child(shortcuts(root)),
             );
         }
-        if tron && let Some(line) = self.tron_resources_line(&account.public_account_uuid) {
-            identity = identity.child(
-                app_muted_text(line)
-                    .text_xs()
-                    .text_color(subtle)
-                    .whitespace_normal(),
-            );
-        }
+        identity = identity.children(self.public_row_details(account, balance_row, refreshing, cx));
         let minimum_asset_width = if balances.is_empty() {
             0.0
         } else if selected || balances.len() == 1 {
@@ -1451,25 +1479,16 @@ impl WalletRoot {
             .gap(dimension(TILE_GAP))
             .when(selected, gpui::Styled::flex_wrap);
         if balances.is_empty() {
-            let fetched = self
-                .listed_public_snapshot()
-                .filter(|snapshot| snapshot.chain_id == chain_id)
-                .is_some_and(|snapshot| {
-                    snapshot.accounts.iter().any(|entry| {
-                        entry.account.public_account_uuid == account.public_account_uuid
-                            && entry.account.status == account.status
-                    })
-                });
-            let chain_name = self.public_selected_chain_name();
+            let label = match (balance_row, failed) {
+                (Some(_), _) => format!("No balances on {}", self.public_selected_chain_name()),
+                (None, true) => "Refresh failed".into(),
+                (None, false) => "Not fetched".into(),
+            };
             assets = assets.child(
-                app_muted_text(if fetched {
-                    format!("No balances on {chain_name}")
-                } else {
-                    "Not fetched".into()
-                })
-                .text_xs()
-                .text_color(subtle)
-                .whitespace_normal(),
+                app_muted_text(label)
+                    .text_xs()
+                    .text_color(subtle)
+                    .whitespace_normal(),
             );
         } else {
             let shown = if selected {

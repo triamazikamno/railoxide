@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -29,8 +30,8 @@ use super::ui_helpers::now_unix;
 use super::utxo::{local_pending_spent_card, local_pending_spent_summary};
 use super::{
     DeliveryFormKind, DeliveryMode, PRIVATE_BROADCASTER_PROGRESS_DIALOG_WIDTH, UnshieldAssetKey,
-    WalletRoot, dialog_max_height, format_token_amount_for_display, rgb_with_alpha,
-    secondary_dialog_content_width,
+    WalletRoot, dialog_max_height, format_check_time, format_token_amount_for_display,
+    rgb_with_alpha, secondary_dialog_content_width,
 };
 
 const RELEASE_WARNING: &str = "Releasing lets the wallet spend these notes again. The signed transaction can still be submitted; whichever transaction spends these notes first succeeds and the other fails. If the old one lands, you pay its approved fee.";
@@ -217,7 +218,7 @@ pub(in crate::root) struct LockedNotesView {
     runtime: tokio::runtime::Handle,
     locks: Result<WalletNoteLocks, String>,
     checking: BTreeSet<ExecutorOperationId>,
-    errors: BTreeMap<ExecutorOperationId, String>,
+    feedback: BTreeMap<ExecutorOperationId, Result<SystemTime, String>>,
     /// The operation whose release awaits confirmation.
     releasing: Option<ExecutorOperationId>,
     clear_confirming: bool,
@@ -260,7 +261,7 @@ impl LockedNotesView {
             runtime,
             locks: Ok(WalletNoteLocks::default()),
             checking: BTreeSet::new(),
-            errors: BTreeMap::new(),
+            feedback: BTreeMap::new(),
             releasing: None,
             clear_confirming: false,
             _changes: changes,
@@ -275,6 +276,8 @@ impl LockedNotesView {
             .note_locks()
             .map_err(|error| format!("{error:#}"));
         if let Ok(locks) = &self.locks {
+            self.feedback
+                .retain(|operation, _| has_lock(locks, *operation));
             if self
                 .releasing
                 .is_some_and(|operation| !has_lock(locks, operation))
@@ -319,7 +322,7 @@ impl LockedNotesView {
         if !self.checking.insert(operation) {
             return;
         }
-        self.errors.remove(&operation);
+        self.feedback.remove(&operation);
         let session = Arc::clone(&self.session);
         // The check reads the account over a route of its own.
         let check = self.runtime.spawn(async move {
@@ -348,17 +351,19 @@ impl LockedNotesView {
     ) {
         let _ = view.update(cx, |this, cx| {
             this.checking.remove(&operation);
-            match result {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => {
-                    this.errors.insert(operation, format!("{error:#}"));
-                }
-                Err(_) => {
-                    this.errors
-                        .insert(operation, "The check stopped unexpectedly.".into());
-                }
-            }
             this.refresh();
+            if this
+                .locks
+                .as_ref()
+                .is_ok_and(|locks| has_lock(locks, operation))
+            {
+                let feedback = match result {
+                    Ok(Ok(_)) => Ok(SystemTime::now()),
+                    Ok(Err(error)) => Err(format!("{error:#}")),
+                    Err(_) => Err("The check stopped unexpectedly.".into()),
+                };
+                this.feedback.insert(operation, feedback);
+            }
             cx.notify();
         });
         Self::sync_root(root, cx);
@@ -382,10 +387,10 @@ impl LockedNotesView {
         };
         match result {
             Ok(()) => {
-                self.errors.remove(&operation);
+                self.feedback.remove(&operation);
             }
             Err(error) => {
-                self.errors.insert(operation, error);
+                self.feedback.insert(operation, Err(error));
             }
         }
         self.refresh();
@@ -414,6 +419,17 @@ impl LockedNotesView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn operation_feedback(&self, operation: ExecutorOperationId) -> Option<gpui::Div> {
+        self.feedback.get(&operation).map(|result| match result {
+            Ok(at) => app_muted_text(format!("Checked at {}", format_check_time(*at)))
+                .debug_selector(|| "locked-notes-checked".into()),
+            Err(error) => app_text(error.clone())
+                .debug_selector(|| "locked-notes-error".into())
+                .text_color(rgb(theme::DANGER))
+                .whitespace_normal(),
+        })
     }
 
     fn render_executor_lock(&self, lock: &ExecutorInputLock, cx: &Context<'_, Self>) -> gpui::Div {
@@ -511,11 +527,7 @@ impl LockedNotesView {
                         )
                     }),
             )
-            .children(self.errors.get(&operation).map(|error| {
-                app_text(error.clone())
-                    .text_color(rgb(theme::DANGER))
-                    .whitespace_normal()
-            }))
+            .children(self.operation_feedback(operation))
             .when(confirming, |card| {
                 card.child(
                     app_text(RELEASE_WARNING)

@@ -170,11 +170,9 @@ pub(in crate::root) fn fixture_root(
                     } else {
                         uint!(1_000_000_000_000_000_000_U256)
                     };
-                    PublicAccountBalance {
-                        account: account.clone(),
-                        observed_at: None,
-                        observed_block: None,
-                        balances: [
+                    unobserved_balance(
+                        account.clone(),
+                        [
                             PublicAssetId::Native,
                             PublicAssetId::Erc20(Address::repeat_byte(42)),
                             PublicAssetId::Erc20(Address::repeat_byte(43)),
@@ -195,7 +193,7 @@ pub(in crate::root) fn fixture_root(
                             amount: PublicBalanceAmount::Available(amount),
                         })
                         .collect(),
-                    }
+                    )
                 })
                 .collect(),
         }));
@@ -227,10 +225,35 @@ fn use_public_only_test_chains(root: &mut WalletRoot) {
     root.publish_gateway_desktop_state();
 }
 
+fn unobserved_balance(
+    account: PublicAccountMetadata,
+    balances: Vec<PublicBalanceEntry>,
+) -> PublicAccountBalance {
+    PublicAccountBalance {
+        account,
+        balances,
+        observed_at: None,
+        refreshed_at: None,
+        observed_block: None,
+    }
+}
+
+fn trx_balance(sun: u64) -> PublicBalanceEntry {
+    PublicBalanceEntry {
+        asset: PublicBalanceAsset {
+            id: PublicAssetId::Native,
+            symbol: "TRX".to_owned(),
+            decimals: 6,
+        },
+        amount: PublicBalanceAmount::Available(U256::from(sun)),
+    }
+}
+
 fn observed_native_balance(account: &PublicAccountMetadata) -> PublicAccountBalance {
     PublicAccountBalance {
         account: account.clone(),
         observed_at: Some(std::time::Instant::now()),
+        refreshed_at: None,
         observed_block: Some(10),
         balances: vec![PublicBalanceEntry {
             asset: PublicBalanceAsset {
@@ -439,7 +462,6 @@ fn open_tron_send(
     runtime: &tokio::runtime::Runtime,
     chain: &Arc<TronSendChain>,
 ) -> crate::root::public_account::TronSendIntent {
-    use wallet_ops::{PublicBalanceAmount, PublicBalanceAsset, PublicBalanceEntry};
     let (uuid, sender, operation) = root.update_in(cx, |root, window, cx| {
         let account = if let Some(account) = root.tron_public.accounts.first() {
             account.clone()
@@ -460,19 +482,7 @@ fn open_tron_send(
         root.tron_public.snapshot = Some(Arc::new(wallet_ops::PublicBalanceSnapshot {
             chain_id: wallet_ops::tron::TRON_CHAIN_ID,
             refreshed_at: std::time::SystemTime::now(),
-            accounts: vec![wallet_ops::PublicAccountBalance {
-                account: listed,
-                balances: vec![PublicBalanceEntry {
-                    asset: PublicBalanceAsset {
-                        id: PublicAssetId::Native,
-                        symbol: "TRX".to_owned(),
-                        decimals: 6,
-                    },
-                    amount: PublicBalanceAmount::Available(U256::from(10 * TRX_SUN)),
-                }],
-                observed_at: None,
-                observed_block: None,
-            }],
+            accounts: vec![unobserved_balance(listed, vec![trx_balance(10 * TRX_SUN)])],
         }));
         root.tron_public.send.backend = Some(chain.clone());
         let uuid: Arc<str> = Arc::from(account.tron_account_uuid.as_str());

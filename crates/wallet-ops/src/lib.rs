@@ -248,7 +248,7 @@ pub use public_wallet::{
     DappRpcReadClient, EvmFeeModel, HardwareTrezorPinMatrixProvider, NativeShieldContracts,
     NativeShieldPayer, NativeShieldPreparation, NativeShieldRoute, NativeShieldUnavailable,
     NativeShieldUndelivered, PUBLIC_NATIVE_UNWRAP_GAS_UNITS, PublicAccountBalance,
-    PublicActionAttemptInfo, PublicActionCommand, PublicActionCommandKind,
+    PublicAccountRefresh, PublicActionAttemptInfo, PublicActionCommand, PublicActionCommandKind,
     PublicActionCommandReceiver, PublicActionCommandSender, PublicActionFeeProjection,
     PublicActionFeeSource, PublicActionGasFeeMode, PublicActionGasFeeQuote,
     PublicActionGasFeeQuoteBundle, PublicActionGasFeeSelection, PublicActionKind,

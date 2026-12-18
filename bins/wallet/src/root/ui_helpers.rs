@@ -53,6 +53,21 @@ mod tests {
     use ui::format::{format_binary_bytes, format_decimal_byte_rate, format_decimal_bytes};
 
     #[test]
+    fn checks_distinguish_seconds_and_retain_the_date_after_midnight() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let first = day.and_hms_opt(23, 59, 52).unwrap();
+        let later = first + chrono::Duration::seconds(4);
+        assert_ne!(
+            super::check_time_on(first, day),
+            super::check_time_on(later, day)
+        );
+        assert_eq!(
+            super::check_time_on(first, day.succ_opt().unwrap()),
+            "2026-12-17 23:59:52"
+        );
+    }
+
+    #[test]
     fn byte_formatters_preserve_units_boundaries_and_max_values() {
         assert_eq!(format_decimal_byte_rate(None), "--");
         assert_eq!(format_decimal_bytes(999), "999 B");
@@ -83,6 +98,20 @@ pub(super) fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+pub(super) fn format_check_time(at: std::time::SystemTime) -> String {
+    let local = chrono::DateTime::<chrono::Local>::from(at);
+    check_time_on(local.naive_local(), chrono::Local::now().date_naive())
+}
+
+fn check_time_on(at: chrono::NaiveDateTime, today: NaiveDate) -> String {
+    let pattern = if at.date() == today {
+        "%H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    };
+    at.format(pattern).to_string()
 }
 
 /// "Today", "Yesterday", "Sep 24", or "Sep 24, 2025" in an earlier year, for a local date.

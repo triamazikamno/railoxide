@@ -77,6 +77,8 @@ pub(super) use ui_fixture::holds_delivery as ui_fixture_holds_delivery;
 #[cfg(debug_assertions)]
 pub(super) use ui_fixture::holds_send_review as ui_fixture_holds_send_review;
 pub(super) use ui_fixture::locked_sell_value as ui_fixture_locked_sell_value;
+#[cfg(debug_assertions)]
+pub(super) use ui_fixture::ppoi as ui_fixture_ppoi;
 pub(super) use ui_fixture::refund_dialog_state as ui_fixture_refund_dialog_state;
 #[cfg(debug_assertions)]
 pub(super) use ui_fixture::refund_step_inputs as ui_fixture_refund_step_inputs;
@@ -439,6 +441,31 @@ impl PendingSwapOrder {
     }
 }
 
+/// A failed read leaves the last observation available for recovery. Its stale label
+/// stays with the balance until a new read, even while a retry clears the check error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CheckedBalance {
+    order: OrderUid,
+    amount: U256,
+    block: alloy::eips::BlockNumHash,
+    stale: bool,
+}
+
+impl CheckedBalance {
+    const fn new(order: OrderUid, amount: U256, block: alloy::eips::BlockNumHash) -> Self {
+        Self {
+            order,
+            amount,
+            block,
+            stale: false,
+        }
+    }
+
+    const fn reading(&self) -> (U256, alloy::eips::BlockNumHash) {
+        (self.amount, self.block)
+    }
+}
+
 /// This session's knowledge about one swap that its record doesn't hold.
 #[derive(Default)]
 struct SwapTracking {
@@ -456,10 +483,10 @@ struct SwapTracking {
     error: Option<String>,
     /// A failed Check status's problem. It stays until the swap's next job, shown in place of
     /// `error` while the detail offers Check status. Background reads never touch it.
-    check_error: Option<String>,
+    check_error: Option<(progress::StatusCheck, String)>,
     /// The latest successful explicit status check, scoped to the order the swap followed
     /// then and its completion time.
-    status_checked: Option<(OrderUid, u64)>,
+    status_checked: Option<(progress::StatusCheck, std::time::SystemTime)>,
     /// The sell amount entered before the first order records it.
     amount: Option<U256>,
     slippage_bps: Option<u32>,
@@ -490,8 +517,9 @@ struct SwapTracking {
     fee_asked: HashSet<OrderUid>,
     /// The bought token in the stealth account, and the block it was read at, from this
     /// session's last explicit check of a Bridge swap's refund or undelivered deposit. Recovery
-    /// of a refund waits for it, and opens with it.
-    stealth_balance: Option<(U256, alloy::eips::BlockNumHash)>,
+    /// of a refund waits for it, and opens with it. The order identifies the hand-off even
+    /// after a retry or a later swap on the same account.
+    stealth_balance: Option<CheckedBalance>,
     /// The stages of the swap's own setup handed to a broadcaster in this session, kept after
     /// its job ended until a new attempt starts or the swap leaves its setup.
     setup_progress: Option<SetupProgress>,
@@ -504,7 +532,7 @@ struct SwapTracking {
     /// read at, from this session's last explicit check of held proceeds, with the order
     /// checked. Only [`PrivateSwapsView::destination_balance`] reads it. Recovery there opens
     /// with it.
-    destination_balance: Option<(OrderUid, U256, alloy::eips::BlockNumHash)>,
+    destination_balance: Option<CheckedBalance>,
     /// An early cancellation was handed to a broadcaster; the observation decides the winner.
     cancelling: bool,
     /// The user approved this swap's setup in this session: once the setup is confirmed, the
@@ -542,8 +570,10 @@ impl SwapTracking {
     /// The swap's error in a detail that `offered` Check status: a failed check's while it's
     /// offered, otherwise the last observation or submission problem.
     fn shown_error(&self, offered: Option<progress::StatusCheck>) -> Option<String> {
-        offered
-            .and_then(|_| self.check_error.clone())
+        self.check_error
+            .as_ref()
+            .filter(|(target, _)| Some(*target) == offered)
+            .map(|(_, error)| error.clone())
             .or_else(|| self.error.clone())
     }
 

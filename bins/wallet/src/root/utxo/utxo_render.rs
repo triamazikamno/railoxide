@@ -103,13 +103,6 @@ impl WalletRoot {
         let snapshot = state.and_then(ChainUtxoState::snapshot);
         let local_pending_spent_count =
             snapshot.map_or(0, |snapshot| snapshot.local_pending_spent_count);
-        let ppoi_workflow_status = state.map_or_else(
-            WalletPpoiWorkflowStatus::default,
-            ChainUtxoState::ppoi_workflow_status,
-        );
-        let owned_ppoi_retry_candidates = snapshot.map_or(0, |snapshot| {
-            recoverable_poi_candidate_count(snapshot.as_ref())
-        });
         let clear_search_input = self.tx_search_input.clone();
         let clear_search_table = self.utxo_table.clone();
         let search_input = app_input(&self.tx_search_input)
@@ -145,23 +138,6 @@ impl WalletRoot {
                     root.set_spent_visibility(checked, cx);
                 });
             });
-        let poi_refreshing = state.is_some_and(ChainUtxoState::poi_refreshing);
-        let poi_refresh_session = state.and_then(ChainUtxoState::poi_refresh_session);
-        let poi_retry_root = root.clone();
-        let poi_retry_button = app_button(
-            "wallet-retry-poi-recovery",
-            poi_retry_button_label(poi_refreshing),
-        )
-            .outline()
-            .small()
-            .disabled(poi_refresh_session.is_none())
-            .tooltip("PPOI submission is normally automatic. Retry also processes recipient and broadcaster-fee outputs created by this wallet.")
-            .on_click(move |_event, _window, cx| {
-                poi_retry_root.update(cx, |root, cx| {
-                    Self::retry_poi_submissions(root.selected_chain_session(), cx);
-                });
-            });
-
         div()
             .flex_none()
             .flex()
@@ -186,16 +162,46 @@ impl WalletRoot {
                     .child(div().w(px(280.0)).child(search_input))
                     .child(spent_toggle)
                     .child(div().flex_1())
-                    .when(
-                        global_poi_retry_available(
-                            poi_refresh_session.is_some(),
-                            poi_refreshing,
-                            ppoi_workflow_status.needs_attention,
-                            owned_ppoi_retry_candidates,
-                        ),
-                        |this| this.child(poi_retry_button),
-                    ),
+                    .children(self.utxo_retry_button(root)),
             )
+    }
+
+    fn utxo_retry_button(&self, root: &Entity<Self>) -> Option<gpui_component::button::Button> {
+        let state = self.chain_states.get(&self.last_evm_chain);
+        let snapshot = state.and_then(ChainUtxoState::snapshot);
+        let ppoi_workflow_status = state.map_or_else(
+            WalletPpoiWorkflowStatus::default,
+            ChainUtxoState::ppoi_workflow_status,
+        );
+        let owned_ppoi_retry_candidates = snapshot.map_or(0, |snapshot| {
+            recoverable_poi_candidate_count(snapshot.as_ref())
+        });
+        let (poi_refreshing, session_available) = self.poi_retry_controls();
+        #[cfg(debug_assertions)]
+        let owned_ppoi_retry_candidates = if crate::root::private_swap::ui_fixture_ppoi() {
+            1
+        } else {
+            owned_ppoi_retry_candidates
+        };
+        if !global_poi_retry_available(
+            session_available,
+            poi_refreshing,
+            ppoi_workflow_status.needs_attention,
+            owned_ppoi_retry_candidates,
+        ) {
+            return None;
+        }
+
+        let root = root.clone();
+        let id = "wallet-retry-poi-recovery";
+        Some(app_button(id, poi_retry_button_label(poi_refreshing))
+            .outline()
+            .small()
+            .debug_selector(|| id.to_owned())
+            .tooltip("PPOI submission is normally automatic. Retry also processes recipient and broadcaster-fee outputs created by this wallet.")
+            .on_click(move |_event, window, cx| {
+                root.update(cx, |root, cx| root.retry_poi_submissions(window, cx));
+            }))
     }
 
     fn render_local_pending_spent_summary(

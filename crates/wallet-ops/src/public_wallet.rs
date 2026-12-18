@@ -32,8 +32,8 @@ pub(crate) use actions::{
     query_erc20_allowance, query_erc20_balance, submit_public_action_step_with_signer,
 };
 pub use balance_cache::{
-    PublicBalanceCache, PublicBalanceRefreshCompletion, PublicBalanceRefreshTicket,
-    PublicBalanceScope,
+    PublicAccountRefresh, PublicBalanceCache, PublicBalanceRefreshCompletion,
+    PublicBalanceRefreshTicket, PublicBalanceScope,
 };
 #[cfg(test)]
 pub(crate) use balances::native_asset_for_chain;

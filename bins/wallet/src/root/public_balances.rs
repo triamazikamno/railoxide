@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use alloy::primitives::U256;
 use gpui::Context;
@@ -268,7 +268,7 @@ pub(super) fn public_account_balances_for_chain<'a>(
         .map(|account| account.balances.as_slice())
 }
 
-fn public_account_row_for_chain<'a>(
+pub(super) fn public_account_row_for_chain<'a>(
     snapshot: Option<&'a PublicBalanceSnapshot>,
     chain_id: u64,
     public_account_uuid: &str,
@@ -286,17 +286,7 @@ fn public_account_row_for_chain<'a>(
 
 /// The account's row keeps balances from an earlier read, but its latest refresh failed or
 /// was partial, which clears the observation.
-pub(super) fn public_account_stale_for_chain(
-    snapshot: Option<&PublicBalanceSnapshot>,
-    chain_id: u64,
-    public_account_uuid: &str,
-    status: PublicAccountStatus,
-) -> bool {
-    public_account_row_for_chain(snapshot, chain_id, public_account_uuid, status)
-        .is_some_and(public_row_stale)
-}
-
-const fn public_row_stale(row: &PublicAccountBalance) -> bool {
+pub(super) const fn public_row_stale(row: &PublicAccountBalance) -> bool {
     !row.balances.is_empty() && row.observed_at.is_none()
 }
 
@@ -306,6 +296,8 @@ pub(super) struct PublicSectionFreshness {
     pub(super) counted: usize,
     /// Accounts with no selected-chain row.
     pub(super) not_refreshed: usize,
+    /// Most recent complete observation among the counted accounts.
+    pub(super) refreshed_at: Option<SystemTime>,
     /// Some counted row is stale.
     pub(super) stale: bool,
     /// Some account with no selected-chain row failed its latest refresh.
@@ -328,6 +320,7 @@ pub(super) fn public_section_freshness(
             public_account_row_for_chain(snapshot, chain_id, &account.public_account_uuid, status)
         {
             freshness.counted += 1;
+            freshness.refreshed_at = freshness.refreshed_at.max(row.refreshed_at);
             freshness.stale |= public_row_stale(row);
         } else {
             freshness.not_refreshed += 1;

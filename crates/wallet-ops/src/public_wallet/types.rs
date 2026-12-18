@@ -263,8 +263,18 @@ pub struct PublicAccountBalance {
     pub balances: Vec<PublicBalanceEntry>,
     /// Monotonic start of a complete account observation; never persisted.
     pub observed_at: Option<Instant>,
+    /// Wall-clock completion of this row's last complete cache refresh, for display only.
+    pub refreshed_at: Option<SystemTime>,
     /// Block number the account's read reported it was answered at.
     pub observed_block: Option<u64>,
+}
+
+impl PublicAccountBalance {
+    pub(super) const fn invalidate_observation(&mut self) {
+        self.observed_at = None;
+        self.refreshed_at = None;
+        self.observed_block = None;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -301,3 +301,52 @@ fn tron_reads_start_once_tron_is_selected_and_skip_excluded_accounts(cx: &mut Te
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[gpui::test]
+fn inactive_tron_refresh_shows_time_even_without_funds_or_resources(cx: &mut TestAppContext) {
+    let path = temp_wallet_db_root("inactive-tron-refresh");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    let time = root.update_in(cx, |root, window, cx| {
+        let store = root.vault_store.clone().unwrap();
+        let session = root.view_session.clone().unwrap();
+        let derived = store
+            .add_derived_tron_account(TRON_TEST_PASSWORD, &session, None, None)
+            .unwrap();
+        let uuid = derived.tron_account_uuid;
+        let account = store
+            .set_derived_tron_account_active(&session, &uuid, false)
+            .unwrap();
+        root.reload_public_accounts(window, cx);
+        root.select_tron(window, cx);
+        let scope = root
+            .public_balance_scope_for_route(root.tron_public.route.clone().unwrap())
+            .unwrap();
+        let cache = &root.tron_public.balance_cache;
+        cache.set_scope(scope.clone());
+        let ticket = cache.begin_refresh(&scope, [&uuid]).unwrap();
+        let read = wallet_ops::tron::balances::TronAccountBalance {
+            account,
+            balances: vec![trx_balance(0)],
+            observed_at: std::time::Instant::now(),
+            observed_block: 100,
+            resources: None,
+        };
+        root.apply_tron_balance_refresh_result(ticket, Ok(Ok(read)), cx);
+        assert_eq!(
+            root.public_summary_status(),
+            ("Not fetched".to_owned(), false)
+        );
+        leaked_selector(format!("public-refreshed-{uuid}"))
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds(time).is_some());
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}

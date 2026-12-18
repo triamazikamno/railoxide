@@ -810,7 +810,7 @@ fn across_bridge_swaps_show_the_hand_off_and_each_outcome(cx: &mut TestAppContex
         cx.update(|_, cx| {
             swaps.update(cx, |swaps, _| {
                 swaps.tracking.entry(operation).or_default().stealth_balance =
-                    Some((U256::from(99), observed.block()));
+                    Some(CheckedBalance::new(uid, U256::from(99), observed.block()));
             });
         });
         press_swap_recover(swaps, operation, refunding, cx);

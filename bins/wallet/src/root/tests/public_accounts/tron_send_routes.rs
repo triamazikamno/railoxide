@@ -244,12 +244,7 @@ fn a_tron_balance_refresh_keeps_the_focused_asset(cx: &mut TestAppContext) {
         root.tron_public.snapshot = Some(Arc::new(wallet_ops::PublicBalanceSnapshot {
             chain_id: TRON_CHAIN_ID,
             refreshed_at: std::time::SystemTime::now(),
-            accounts: vec![wallet_ops::PublicAccountBalance {
-                account: listed,
-                balances: balances(10 * TRX_SUN),
-                observed_at: None,
-                observed_block: None,
-            }],
+            accounts: vec![unobserved_balance(listed, balances(10 * TRX_SUN))],
         }));
         // $25 of TRX sorts before $10 of USDT.
         root.public_form.focused_asset_index = Some(0);

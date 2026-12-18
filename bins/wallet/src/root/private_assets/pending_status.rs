@@ -43,7 +43,31 @@ impl WalletRoot {
         });
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn fixture_ppoi_summary() -> Option<PrivatePendingSummary> {
+        crate::root::private_swap::ui_fixture_ppoi().then(|| PrivatePendingSummary {
+            blocked_shield_rows: Vec::new(),
+            pending_poi_assets: vec![PrivatePendingAssetLine {
+                label: "USDC".into(),
+                amount: "42.50".into(),
+                shield_wait: None,
+            }],
+            pending_incoming_assets: Vec::new(),
+            pending_outgoing_assets: Vec::new(),
+            affected_asset_count: 1,
+            recoverable_poi_outputs: 1,
+            recoverable_ppoi_states: vec![UtxoPpoiState::Missing],
+            ppoi_workflow_status: WalletPpoiWorkflowStatus::default(),
+            poi_refreshing: true,
+            poi_refresh_session: None,
+        })
+    }
+
     fn current_private_pending_summary(&self) -> Option<PrivatePendingSummary> {
+        #[cfg(debug_assertions)]
+        if let Some(summary) = Self::fixture_ppoi_summary() {
+            return Some(summary);
+        }
         let snapshot = self.chain_states.get(&self.last_evm_chain)?.snapshot()?;
         let presentation = self.private_asset_presentation(snapshot);
         self.private_pending_summary_from_snapshot(snapshot, &presentation.rows)
@@ -121,21 +145,8 @@ impl WalletRoot {
         summary: &PrivatePendingSummary,
         content_width: Pixels,
     ) -> gpui::Div {
-        let retry_available = summary.poi_refresh_session.is_some();
         let close_root = root.clone();
-        let retry_root = root.clone();
-        let retrying = summary.poi_refreshing;
         let recoverable = summary.recoverable_poi_outputs;
-        let show_recovery = recoverable > 0;
-        let workflow_retry_count = usize::try_from(
-            summary
-                .ppoi_workflow_status
-                .needs_attention
-                .saturating_add(summary.ppoi_workflow_status.awaiting_recovery),
-        )
-        .unwrap_or(usize::MAX);
-        let retry_count = recoverable.saturating_add(workflow_retry_count);
-
         div()
             .w(content_width)
             .flex()
@@ -173,7 +184,7 @@ impl WalletRoot {
                     })
                     .collect(),
             ))
-            .when(show_recovery, |this| {
+            .when(recoverable > 0, |this| {
                 this.child(private_pending_retry_section(
                     recoverable,
                     &summary.recoverable_ppoi_states,
@@ -197,23 +208,39 @@ impl WalletRoot {
                                 window.close_dialog(cx);
                             }),
                     )
-                    .when(retry_count > 0, |actions| {
-                        actions.child(
-                            app_button(
-                                "wallet-private-pending-dialog-retry-poi",
-                                retry_poi_label(retry_count, retrying),
-                            )
-                            .primary()
-                            .small()
-                            .disabled(!retry_available)
-                            .on_click(move |_event, _window, cx| {
-                                retry_root.update(cx, |root, cx| {
-                                    Self::retry_poi_submissions(root.selected_chain_session(), cx);
-                                });
-                            }),
-                        )
-                    }),
+                    .children(Self::pending_retry_button(root, summary)),
             )
+    }
+
+    fn pending_retry_button(
+        root: &Entity<Self>,
+        summary: &PrivatePendingSummary,
+    ) -> Option<gpui_component::button::Button> {
+        let workflow = summary.ppoi_workflow_status;
+        let outstanding = workflow
+            .needs_attention
+            .saturating_add(workflow.awaiting_recovery);
+        let count = summary
+            .recoverable_poi_outputs
+            .saturating_add(usize::try_from(outstanding).unwrap_or(usize::MAX));
+        if count == 0 {
+            return None;
+        }
+        let retry_available = summary.poi_refresh_session.is_some();
+        #[cfg(debug_assertions)]
+        let retry_available = retry_available || crate::root::private_swap::ui_fixture_ppoi();
+        let root = root.clone();
+        let id = "wallet-private-pending-dialog-retry-poi";
+        Some(
+            app_button(id, retry_poi_label(count, summary.poi_refreshing))
+                .primary()
+                .small()
+                .debug_selector(|| id.to_owned())
+                .disabled(!retry_available)
+                .on_click(move |_event, window, cx| {
+                    root.update(cx, |root, cx| root.retry_poi_submissions(window, cx));
+                }),
+        )
     }
 }
 

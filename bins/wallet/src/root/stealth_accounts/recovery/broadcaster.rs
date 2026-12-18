@@ -308,29 +308,36 @@ impl StealthAccountsView {
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
             let _ = view.update(cx, |view, cx| {
-                if !view.recovery.open
-                    || !view.session_is_current(cx)
-                    || view.recovery.estimate_revision != revision
-                {
-                    return;
-                }
-                view.recovery.estimate_task = None;
-                view.recovery.next_estimate = Instant::now()
-                    + if result.is_ok() {
-                        Duration::from_secs(30)
-                    } else {
-                        Duration::from_secs(5)
-                    };
-                match result {
-                    Ok(RecoveryEstimate::Native(quote)) => view.recovery.gas_quote = Some(quote),
-                    Ok(RecoveryEstimate::Broadcaster(quote)) => {
-                        view.recovery.fee_estimate = Some(*quote);
-                    }
-                    Err(error) => view.recovery.fee_error = Some(error),
-                }
-                cx.notify();
+                view.finish_recovery_estimate(revision, result, cx);
             });
         }));
+        cx.notify();
+    }
+
+    fn finish_recovery_estimate(
+        &mut self,
+        revision: u64,
+        result: Result<RecoveryEstimate, String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.recovery.open
+            || !self.session_is_current(cx)
+            || self.recovery.estimate_revision != revision
+        {
+            return;
+        }
+        self.recovery.estimate_task = None;
+        self.recovery.next_estimate = Instant::now()
+            + if result.is_ok() {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_secs(5)
+            };
+        match result {
+            Ok(RecoveryEstimate::Native(quote)) => self.recovery.gas_quote = Some(quote),
+            Ok(RecoveryEstimate::Broadcaster(quote)) => self.recovery.fee_estimate = Some(*quote),
+            Err(error) => self.recovery.fee_error = Some(error),
+        }
         cx.notify();
     }
 
@@ -553,4 +560,75 @@ impl StealthAccountsView {
         }
         content
     }
+}
+
+/// Exercise the open recovery dialog before the estimate's debounce expires.
+#[cfg(test)]
+pub(in crate::root::stealth_accounts) fn exercise_native_gas_editor(
+    panel: &gpui::Entity<StealthAccountsView>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let pending = |cx: &gpui::VisualTestContext| {
+        panel.read_with(cx, |view, _| {
+            assert!(view.recovery.estimate_task.is_some());
+            view.recovery.estimate_revision
+        })
+    };
+    let quote = || RecoveryEstimate::Native(SelfBroadcastGasFeeQuote::from_rpc_gas_price(123));
+    let click_auto = |window: &mut Window, cx: &mut gpui::App| {
+        let size = window.find("stealth-gas-auto").bounds().size;
+        window.click_at(
+            "stealth-gas-auto",
+            gpui::point(size.width / 4., size.height / 2.),
+            cx,
+        );
+    };
+    let original = pending(cx);
+    cx.update(|window, cx| {
+        assert_eq!(window.find("stealth-gas-refresh").disabled(), Some(true));
+        window.click("stealth-gas-refresh", cx);
+        click_auto(window, cx);
+    });
+    assert_eq!(pending(cx), original);
+    panel.update(cx, |view, cx| {
+        view.finish_recovery_estimate(original, Ok(quote()), cx);
+        assert!(view.recovery.gas_quote.is_some());
+    });
+
+    let refresh = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_ne!(window.find("stealth-gas-refresh").disabled(), Some(true));
+            window.click("stealth-gas-refresh", cx);
+        });
+        pending(cx)
+    };
+    let retry = refresh(cx);
+    panel.update(cx, |view, cx| {
+        view.finish_recovery_estimate(retry, Err("offline".into()), cx);
+        assert!(view.recovery.fee_error.is_some());
+        assert!(view.recovery.gas_quote.is_none());
+    });
+
+    let before_edit = refresh(cx);
+    cx.update(|window, cx| {
+        let amount = panel.read(cx).recovery.amount.clone();
+        amount.update(cx, |input, cx| {
+            input.replace_all("1", window, cx);
+        });
+    });
+    let after_edit = pending(cx);
+    panel.update(cx, |view, cx| {
+        view.finish_recovery_estimate(before_edit, Ok(quote()), cx);
+        assert!(view.recovery.gas_quote.is_none());
+    });
+    cx.update(|window, cx| window.click("stealth-gas-custom", cx));
+    panel.update(cx, |view, cx| {
+        view.finish_recovery_estimate(after_edit, Ok(quote()), cx);
+        assert!(view.recovery.gas_quote.is_none());
+        assert!(view.recovery.estimate_task.is_none());
+    });
+    cx.update(click_auto);
 }

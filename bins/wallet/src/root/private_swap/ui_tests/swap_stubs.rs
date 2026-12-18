@@ -535,6 +535,11 @@ pub(super) fn stub_bridge_reply(
             "limits": {"minDeposit": "1", "maxDeposit": U256::MAX.to_string()},
             "estimatedFillTimeSec": 2
         })
+    } else if path.starts_with("/across/deposit") {
+        serde_json::json!({"deposit": {
+            "status": "filled", "fillBlockNumber": 42, "outputAmount": "99",
+            "recipient": Address::repeat_byte(0x51), "destinationChainId": 137
+        }})
     } else if path.starts_with("/near/v0/quote") {
         let response = serde_json::json!({
             "quote": {
