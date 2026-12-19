@@ -21,6 +21,7 @@ fn mixed_unshield_presentation() -> AmountPrivacyPresentation {
         own_deposits: &[],
         sender: UnshieldSender::Broadcaster,
         recipient_deposited: true,
+        native_top_up: false,
         route: NetworkRoute::Direct,
         relay: None,
         now: 0,

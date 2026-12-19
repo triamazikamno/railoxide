@@ -107,6 +107,8 @@ pub enum PrivacyFactorKind {
     Sender(UnshieldSender),
     /// Unshield: the recipient is a profile Public account that deposited into the pool.
     RecipientDeposited,
+    /// Unshield: an enabled native gas top-up, a second public output to the same recipient.
+    GasTopUp,
     Network(NetworkRoute),
     /// Sponsored self-broadcast: how the bundle reaches the block builder relays.
     Relay(NetworkRoute),
@@ -221,6 +223,8 @@ pub struct UnshieldHintInput<'a> {
     pub sender: UnshieldSender,
     /// From [`recipient_deposited`].
     pub recipient_deposited: bool,
+    /// The native gas top-up is enabled.
+    pub native_top_up: bool,
     pub route: NetworkRoute,
     /// How a sponsored self-broadcast's bundle reaches the relays; `None` without sponsorship.
     pub relay: Option<NetworkRoute>,
@@ -325,6 +329,10 @@ pub fn evaluate_unshield_hints(input: &UnshieldHintInput<'_>) -> UnshieldHints {
         input.recipient_deposited.then_some(PrivacyFactor {
             level: PrivacyLevel::Bad,
             kind: PrivacyFactorKind::RecipientDeposited,
+        }),
+        input.native_top_up.then_some(PrivacyFactor {
+            level: PrivacyLevel::Caution,
+            kind: PrivacyFactorKind::GasTopUp,
         }),
         input
             .planned

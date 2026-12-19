@@ -268,6 +268,7 @@ const fn factor_key(kind: PrivacyFactorKind) -> &'static str {
         PrivacyFactorKind::RecentDeposit { .. } => "recent-deposit",
         PrivacyFactorKind::Sender(_) => "sender",
         PrivacyFactorKind::RecipientDeposited => "recipient-deposited",
+        PrivacyFactorKind::GasTopUp => "gas-top-up",
         PrivacyFactorKind::Network(_) => "network",
         PrivacyFactorKind::Relay(_) => "relay",
     }
@@ -306,6 +307,7 @@ fn factor_text(
             "The recipient is one of your Public accounts and already deposited into the pool."
                 .to_owned()
         }
+        PrivacyFactorKind::GasTopUp => ui::private_action::NATIVE_TOP_UP_LINKAGE_WARNING.to_owned(),
         PrivacyFactorKind::Network(route) => network_text(route).to_owned(),
         PrivacyFactorKind::Relay(route) => relay_text(route).to_owned(),
     };

@@ -445,6 +445,7 @@ impl WalletRoot {
             own_deposits: &own_deposits,
             sender,
             recipient_deposited,
+            native_top_up: form.native_top_up_enabled && form.native_top_up.is_some(),
             route: self.amount_privacy_route(chain_id),
             relay,
             now: now_unix(),

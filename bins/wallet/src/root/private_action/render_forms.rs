@@ -168,9 +168,9 @@ impl WalletRoot {
             );
         }
 
-        let (card, submit_disabled) = self.render_send_inputs(&view, form, card, cx);
-        let card = self.render_submit_section(&view, card, submit_disabled);
-        let mut card = self.render_delivery_status(&view, card, cx);
+        let (card, fee_token_warning) = self.render_send_inputs(&view, form, card, cx);
+        let card = self.render_fee_details(&view, card);
+        let mut card = self.render_delivery_status(&view, card, fee_token_warning, cx);
 
         if let Some(result) = form.result.as_ref() {
             card = card.child(match result {
@@ -214,13 +214,6 @@ impl WalletRoot {
         );
         let mut card = div().w(content_width).flex().flex_col().gap_3();
 
-        if form.native_top_up_enabled {
-            card = card.child(ui::private_action::warning(
-                unshield_element_id(key, "top-up-linkage"),
-                ui::private_action::NATIVE_TOP_UP_LINKAGE_WARNING,
-            ));
-        }
-
         if form.asset.total > form.asset.max_batched {
             card = card.child(
                 ui::private_action::warning(
@@ -231,9 +224,9 @@ impl WalletRoot {
             );
         }
 
-        let (card, submit_disabled) = self.render_unshield_inputs(&view, form, card, cx);
-        let card = self.render_submit_section(&view, card, submit_disabled);
-        let mut card = self.render_delivery_status(&view, card, cx);
+        let (card, fee_token_warning) = self.render_unshield_inputs(&view, form, card, cx);
+        let card = self.render_fee_details(&view, card);
+        let mut card = self.render_delivery_status(&view, card, fee_token_warning, cx);
 
         if let Some(result) = form.result.as_ref() {
             card = card.child(match result {
@@ -261,16 +254,17 @@ impl WalletRoot {
         card
     }
 
-    /// Delivery controls, then Send's recipient and amount row and privacy hints. Also returns
-    /// whether submit is disabled.
+    /// Delivery controls, then Send's recipient and amount row, the submit button and privacy
+    /// hints. Submit sits above the hints so their height doesn't move it. Also returns the
+    /// fee-token warning.
     fn render_send_inputs(
         &self,
         view: &DeliveryFormView<'_>,
         form: &SendFormState,
         card: gpui::Div,
         cx: &App,
-    ) -> (gpui::Div, bool) {
-        let (card, submit_disabled) = self.render_delivery_controls(view, card, cx);
+    ) -> (gpui::Div, Option<&'static str>) {
+        let (card, submit_disabled, fee_token_warning) = self.render_delivery_controls(view, card);
         let card = card
             .child(
                 div()
@@ -283,6 +277,12 @@ impl WalletRoot {
                     ))
                     .child(view.amount_field(send_form_max_label(form), submit_disabled)),
             )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(view.submit_button(submit_disabled)),
+            )
             .children(
                 self.send_privacy_presentation(view.key)
                     .map(|presentation| {
@@ -294,19 +294,19 @@ impl WalletRoot {
                         )
                     }),
             );
-        (card, submit_disabled)
+        (card, fee_token_warning)
     }
 
     /// Delivery controls, then Unshield's fee-mode toggle, recipient, output and amount row,
-    /// locked-notes line, privacy hints, gas top-up and executor reason. Also returns whether
-    /// submit is disabled.
+    /// gas top-up beside the submit button, executor reason and privacy hints. Also returns the
+    /// fee-token warning.
     fn render_unshield_inputs(
         &self,
         view: &DeliveryFormView<'_>,
         form: &UnshieldFormState,
         card: gpui::Div,
         cx: &App,
-    ) -> (gpui::Div, bool) {
+    ) -> (gpui::Div, Option<&'static str>) {
         let unwrap_supported = is_effective_wrapped_native_token(
             &self.effective_chain_configs,
             form.asset.chain_id,
@@ -315,10 +315,12 @@ impl WalletRoot {
         // Without an executor route, unwrap and top-up can't be turned on. One already on stays
         // switchable off.
         let executor_unavailable = self.unshield_form_executor_unavailable(form);
+        let top_up_unavailable = self.unshield_native_top_up_unavailable_text(form, cx);
+        let top_up_supported = form.native_top_up.is_some() || top_up_unavailable.is_some();
         let executor_reason = executor_unavailable
-            .filter(|_| unwrap_supported || form.native_top_up.is_some())
+            .filter(|_| unwrap_supported || top_up_supported)
             .map(|reason| app_muted_text(reason.to_string()).whitespace_normal());
-        let (card, submit_disabled) = self.render_delivery_controls(view, card, cx);
+        let (card, submit_disabled, fee_token_warning) = self.render_delivery_controls(view, card);
         let card = card
             .child(render_fee_mode_toggle(
                 view.root.clone(),
@@ -350,17 +352,47 @@ impl WalletRoot {
                     }))
                     .child(view.amount_field(unshield_form_max_label(form), submit_disabled)),
             )
-            .children(self.render_unshield_privacy_hints(view, cx))
-            .child(render_unshield_native_top_up_control(
-                view.root.clone(),
-                view.key,
-                form.native_top_up.as_ref(),
-                form.native_top_up_enabled,
-                form.generating || (executor_unavailable.is_some() && !form.native_top_up_enabled),
-                Some(&self.effective_token_registry),
+            .child(self.render_top_up_and_submit(
+                view,
+                form,
+                top_up_unavailable,
+                executor_unavailable.is_some(),
+                submit_disabled,
             ))
-            .children(executor_reason);
-        (card, submit_disabled)
+            .children(executor_reason)
+            .children(self.render_unshield_privacy_hints(view, cx));
+        (card, fee_token_warning)
+    }
+
+    /// The gas top-up switch, where the chain offers one, beside the submit button.
+    fn render_top_up_and_submit(
+        &self,
+        view: &DeliveryFormView<'_>,
+        form: &UnshieldFormState,
+        top_up_unavailable: Option<String>,
+        executor_unavailable: bool,
+        submit_disabled: bool,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                render_unshield_native_top_up_control(
+                    view.root.clone(),
+                    view.key,
+                    form.native_top_up.as_ref(),
+                    top_up_unavailable,
+                    form.native_top_up_enabled,
+                    form.generating
+                        || form.native_top_up.is_none()
+                        || (executor_unavailable && !form.native_top_up_enabled),
+                    Some(&self.effective_token_registry),
+                )
+                .unwrap_or_else(div),
+            )
+            .child(view.submit_button(submit_disabled))
     }
 
     /// Whether the `kind` form of `key` shows its locked-notes line: the last lock read is for
@@ -464,13 +496,12 @@ impl WalletRoot {
     }
 
     /// Delivery selector, then the selected mode's settings. Also returns whether submit is
-    /// disabled.
+    /// disabled and the fee-token warning, which the status below Submit shows.
     fn render_delivery_controls(
         &self,
         view: &DeliveryFormView<'_>,
         card: gpui::Div,
-        cx: &App,
-    ) -> (gpui::Div, bool) {
+    ) -> (gpui::Div, bool, Option<&'static str>) {
         let self_broadcast_accounts = self.active_self_broadcast_gas_payer_accounts();
         let effective_chain = self.effective_chain_configs.get(view.asset.chain_id);
         let show_sponsored_funding_choice = sponsored_funding_choice_visible(effective_chain);
@@ -500,9 +531,13 @@ impl WalletRoot {
         let base_submit_disabled = !view.generation_ready || view.generating || view.submitted;
         match view.delivery_mode {
             DeliveryMode::PublicBroadcaster => {
-                let (card, broadcaster_disabled) =
-                    self.render_public_broadcaster_controls(view, card, cx);
-                (card, base_submit_disabled || broadcaster_disabled)
+                let (card, broadcaster_disabled, fee_token_warning) =
+                    self.render_public_broadcaster_controls(view, card);
+                (
+                    card,
+                    base_submit_disabled || broadcaster_disabled,
+                    fee_token_warning,
+                )
             }
             DeliveryMode::SelfBroadcast => {
                 let submit_disabled = base_submit_disabled
@@ -526,20 +561,20 @@ impl WalletRoot {
                     !submit_disabled,
                     view.generate_handler(),
                 ));
-                (card, submit_disabled)
+                (card, submit_disabled, None)
             }
-            DeliveryMode::ManualCalldata => (card, base_submit_disabled),
+            DeliveryMode::ManualCalldata => (card, base_submit_disabled, None),
         }
     }
 
-    /// Fee-token warning, broadcaster settings and fee-policy warning. Also returns whether the
-    /// broadcaster state disables submit.
+    /// Broadcaster settings and fee-policy warning. Also returns whether the broadcaster state
+    /// disables submit and the fee-token warning. That one renders below Submit, so the
+    /// controls don't move when it comes and goes.
     fn render_public_broadcaster_controls(
         &self,
         view: &DeliveryFormView<'_>,
         card: gpui::Div,
-        cx: &App,
-    ) -> (gpui::Div, bool) {
+    ) -> (gpui::Div, bool, Option<&'static str>) {
         let policy = self.public_broadcaster_fee_policy(view.allow_suspicious_broadcasters);
         let trust_filter = self.public_broadcaster_trust_filter(view.favorites_only_broadcasters);
         let fee_token_options = self.current_public_broadcaster_fee_token_options(
@@ -572,7 +607,6 @@ impl WalletRoot {
             view.allow_suspicious_broadcasters,
         );
         let card = card
-            .children(fee_token_warning.map(|warning| view.fee_token_notice(warning, cx)))
             .child(render_public_broadcaster_settings(
                 view.root.clone(),
                 view.key,
@@ -593,6 +627,7 @@ impl WalletRoot {
         (
             card,
             view.public_broadcaster_submit_disabled(&fee_token_options),
+            fee_token_warning,
         )
     }
 
@@ -619,13 +654,8 @@ impl WalletRoot {
             || !sponsored_estimate_ready
     }
 
-    /// Sponsored funding estimate, the submit button and the custom-fee row.
-    fn render_submit_section(
-        &self,
-        view: &DeliveryFormView<'_>,
-        mut card: gpui::Div,
-        submit_disabled: bool,
-    ) -> gpui::Div {
+    /// Sponsored funding estimate and the custom-fee row.
+    fn render_fee_details(&self, view: &DeliveryFormView<'_>, mut card: gpui::Div) -> gpui::Div {
         if view.delivery_mode == DeliveryMode::SelfBroadcast {
             if let Some(estimate_state) = view.sponsored_funding_estimate {
                 card = card.child(render_sponsored_funding_estimate(
@@ -642,14 +672,6 @@ impl WalletRoot {
                 ));
             }
         }
-        card = card.child(
-            div()
-                .flex()
-                .items_end()
-                .gap_3()
-                .justify_end()
-                .child(view.submit_button(submit_disabled)),
-        );
         if view.custom_fee_row_visible() {
             card = card.child(
                 div()
@@ -667,13 +689,20 @@ impl WalletRoot {
         card
     }
 
-    /// Cost preview or status, submission progress, the form error and the locked-notes warning.
+    /// Fee-token warning, cost preview or status, submission progress, the form error and the
+    /// locked-notes warning.
     fn render_delivery_status(
         &self,
         view: &DeliveryFormView<'_>,
         mut card: gpui::Div,
+        fee_token_warning: Option<&'static str>,
         cx: &App,
     ) -> gpui::Div {
+        card = card.children(
+            fee_token_warning
+                .map(|warning| view.fee_token_notice(warning, self.unshield_spinner_tick)),
+        );
+
         if should_render_public_broadcaster_cost_preview(
             view.delivery_mode,
             view.has_result,
@@ -783,23 +812,18 @@ impl DeliveryFormView<'_> {
         delivery_element_id(self.key, self.kind, action)
     }
 
-    /// The fee-token warning. A search still in progress gets a spinner at its right.
-    fn fee_token_notice(&self, warning: &'static str, cx: &App) -> gpui::AnyElement {
-        let id = self.element_id("fee-token-warning");
-        if warning != crate::root::public_broadcaster::SEARCHING_FOR_PUBLIC_BROADCASTERS {
-            return gpui::IntoElement::into_any_element(
-                ui::private_action::warning(id, warning).small(),
-            );
+    /// The fee-token warning. A search still in progress shows as a status card, like a running
+    /// estimate.
+    fn fee_token_notice(&self, warning: &'static str, spinner_tick: usize) -> gpui::AnyElement {
+        if warning == crate::root::public_broadcaster::SEARCHING_FOR_PUBLIC_BROADCASTERS {
+            return gpui::IntoElement::into_any_element(render_public_broadcaster_cost_status(
+                spinner_tick,
+                CostEstimateStatus::SearchingBroadcasters,
+            ));
         }
-        let spinner =
-            gpui::IntoElement::into_any_element(gpui_component::spinner::Spinner::new().small());
-        gpui::IntoElement::into_any_element(ui::controls::alert_frame(
-            id,
-            AlertVariant::Warning,
-            "Searching for public broadcasters. You can submit once one is found.",
-            Some(spinner),
-            cx,
-        ))
+        gpui::IntoElement::into_any_element(
+            ui::private_action::warning(self.element_id("fee-token-warning"), warning).small(),
+        )
     }
 
     /// Debug selectors the routing tests click by.
@@ -903,7 +927,7 @@ impl DeliveryFormView<'_> {
             "Submitted"
         } else {
             match self.delivery_mode {
-                DeliveryMode::PublicBroadcaster => "Submit via broadcaster",
+                DeliveryMode::PublicBroadcaster => "Submit",
                 DeliveryMode::SelfBroadcast => "Self-broadcast",
                 DeliveryMode::ManualCalldata => "Generate calldata",
             }

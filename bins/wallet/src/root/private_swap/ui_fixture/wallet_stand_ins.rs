@@ -89,6 +89,27 @@ pub(in crate::root) fn unshield_asset(
     })
 }
 
+/// The `unshield` mode's gas top-up to `recipient`, so the form's toggle shows: no snapshot
+/// holds the stand-in asset that would fund it. `None` in every other mode and on a chain
+/// without a top-up policy.
+pub(in crate::root) fn native_top_up_plan(
+    chain_id: u64,
+    recipient: Address,
+    wrapped_native: Address,
+) -> Option<wallet_ops::DesktopNativeTopUpPlan> {
+    let policy = matches!(mode()?, Mode::Unshield)
+        .then(|| wallet_ops::native_top_up_policy_for_chain(chain_id))
+        .flatten()?;
+    Some(wallet_ops::DesktopNativeTopUpPlan {
+        recipient,
+        wrapped_native_token: wrapped_native,
+        native_amount: policy.top_up_amount,
+        wrapped_native_amount: wallet_ops::native_top_up_wrapped_native_amount(
+            policy.top_up_amount,
+        ),
+    })
+}
+
 /// The stand-in asset Send offers in a `broadcaster-progress:`, `broadcaster-review`,
 /// `sponsored-progress:`, `max:`, `delivery:` or `sponsored-signers` mode, with its token's
 /// icon. `None` in every other mode.

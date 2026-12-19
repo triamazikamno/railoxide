@@ -151,15 +151,16 @@ pub(in crate::root) const fn public_broadcaster_cost_status(
 
 pub(in crate::root) const fn public_broadcaster_cost_status_text(
     status: CostEstimateStatus,
-) -> (&'static str, &'static str) {
+) -> (&'static str, Option<&'static str>) {
     match status {
+        CostEstimateStatus::SearchingBroadcasters => ("Searching for public broadcasters...", None),
         CostEstimateStatus::Estimating => (
             "Estimating public broadcaster cost...",
-            "Using current gas price, transaction fee rate, and selected private note shape.",
+            Some("Using current gas price, transaction fee rate, and selected private note shape."),
         ),
         CostEstimateStatus::EstimatingSelfBroadcast => (
             "Estimating self-broadcast cost...",
-            "Using current gas price and selected private note shape.",
+            Some("Using current gas price and selected private note shape."),
         ),
     }
 }
@@ -194,7 +195,7 @@ pub(in crate::root) fn render_public_broadcaster_cost_status(
                         .text_color(rgb(theme::TEXT))
                         .font_weight(FontWeight::MEDIUM),
                 )
-                .child(app_muted_text(detail)),
+                .children(detail.map(app_muted_text)),
         )
 }
 

@@ -32,7 +32,7 @@ pub fn asset_row(label: impl Into<SharedString>, icon: Option<gpui::ImageSource>
 #[must_use]
 pub fn broadcaster_count_label(count: usize) -> String {
     match count {
-        0 => "no broadcasters".into(),
+        0 => "no broadcasters yet".into(),
         1 => "1 broadcaster".into(),
         count => format!("{count} broadcasters"),
     }
@@ -142,14 +142,12 @@ pub fn broadcaster_settings_fields(
     on_change: impl Fn(BroadcasterSettingsEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<Div> {
     use BroadcasterSettingsEvent as Event;
-    use gpui::{InteractiveElement, StatefulInteractiveElement as _, prelude::FluentBuilder as _};
+    use gpui::{InteractiveElement, StatefulInteractiveElement as _};
     use gpui_component::tooltip::Tooltip;
     let on_change = std::rc::Rc::new(on_change);
     let policy = on_change.clone();
     let favorites = on_change.clone();
-    let random = on_change.clone();
     let disabled = settings.disabled;
-    let selector_disabled = disabled || settings.candidate_count == 0;
     div()
         .id(id)
         .min_w_0()
@@ -195,18 +193,41 @@ pub fn broadcaster_settings_fields(
                 ),
         )
         .child(fee_token)
+        .child(broadcaster_choice(settings, on_change))
+        .children(fee_mode)
+}
+
+/// Random or a specific broadcaster. Without a candidate it is disabled and a hover hint says
+/// why, so the controls below don't move when broadcasters come and go.
+fn broadcaster_choice(
+    settings: BroadcasterSettings,
+    on_change: std::rc::Rc<impl Fn(BroadcasterSettingsEvent, &mut Window, &mut App) + 'static>,
+) -> gpui::Stateful<Div> {
+    use BroadcasterSettingsEvent as Event;
+    use gpui::{InteractiveElement, StatefulInteractiveElement as _, prelude::FluentBuilder as _};
+    use gpui_component::tooltip::Tooltip;
+    let random = on_change.clone();
+    let disabled = settings.disabled || settings.candidate_count == 0;
+    div()
+        .id("choice-help")
+        .when(settings.candidate_count == 0, |this| {
+            this.tooltip(|window, cx| {
+                Tooltip::new("No eligible broadcaster currently advertises this token.")
+                    .build(window, cx)
+            })
+        })
         .child(
             ButtonGroup::new("choice")
                 .outline()
                 .compact()
                 .w_full()
-                .disabled(selector_disabled)
+                .disabled(disabled)
                 .child(
                     app_segment_button(
                         "random",
                         "Random",
                         settings.random_selected,
-                        selector_disabled,
+                        disabled,
                         None,
                     )
                     .flex_1()
@@ -218,7 +239,7 @@ pub fn broadcaster_settings_fields(
                         "specific",
                         settings.specific_label,
                         !settings.random_selected,
-                        selector_disabled,
+                        disabled,
                         None,
                     )
                     .flex_1()
@@ -228,12 +249,6 @@ pub fn broadcaster_settings_fields(
                     }),
                 ),
         )
-        .children(fee_mode)
-        .when(settings.candidate_count == 0, |this| {
-            this.child(app_muted_text(
-                "No eligible broadcaster currently advertises this token.",
-            ))
-        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

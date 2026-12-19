@@ -78,6 +78,8 @@ pub(super) use ui_fixture::holds_delivery as ui_fixture_holds_delivery;
 pub(super) use ui_fixture::holds_send_review as ui_fixture_holds_send_review;
 pub(super) use ui_fixture::locked_sell_value as ui_fixture_locked_sell_value;
 #[cfg(debug_assertions)]
+pub(super) use ui_fixture::native_top_up_plan as ui_fixture_native_top_up_plan;
+#[cfg(debug_assertions)]
 pub(super) use ui_fixture::ppoi as ui_fixture_ppoi;
 pub(super) use ui_fixture::refund_dialog_state as ui_fixture_refund_dialog_state;
 #[cfg(debug_assertions)]

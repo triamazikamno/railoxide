@@ -120,6 +120,7 @@ pub(in crate::root) mod fee_editor;
 mod form_lifecycle;
 mod generation;
 mod helpers;
+mod native_top_up;
 mod recipient_picker;
 mod render_forms;
 mod render_helpers;
@@ -133,6 +134,7 @@ pub(super) use generation::{
     sponsored_authorization_display,
 };
 pub(super) use helpers::*;
+pub(super) use native_top_up::*;
 pub(super) use recipient_picker::*;
 pub(super) use render_helpers::*;
 pub(super) use self_broadcast::*;

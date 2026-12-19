@@ -169,6 +169,36 @@ fn native_top_up_eligibility_uses_add_on_top_gross_amount() {
 }
 
 #[test]
+fn native_top_up_unavailable_reason_follows_eligibility_order() {
+    let weth = address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2");
+    let amount = uint!(1_000_000_U256);
+    let fee_mode = wallet_ops::FeeHandlingMode::AddToAmount;
+    let top_up_amount = uint!(3_000_000_000_000_000_U256);
+    let reason = |unwrap, amount| {
+        native_top_up_unavailable(weth, weth, unwrap, amount, fee_mode, top_up_amount)
+    };
+
+    assert_eq!(reason(true, None), NativeTopUpUnavailable::NativeOutput);
+    assert_eq!(
+        reason(false, None),
+        NativeTopUpUnavailable::MissingRecipientOrAmount
+    );
+    assert_eq!(
+        reason(false, Some(amount)),
+        NativeTopUpUnavailable::Balance {
+            required: wallet_ops::native_top_up_required_wrapped_native_amount_for_fee_mode(
+                weth,
+                weth,
+                amount,
+                fee_mode,
+                top_up_amount,
+            ),
+            with_amount: true,
+        }
+    );
+}
+
+#[test]
 fn native_top_up_passive_eligibility_refresh_does_not_cancel_estimate() {
     assert!(!native_top_up_refresh_invalidates_estimate(
         false, false, true

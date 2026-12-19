@@ -702,10 +702,10 @@ pub(in crate::root) use amount_hints::{
 #[cfg(feature = "hardware")]
 pub(in crate::root) use wallet_stand_ins::hardware_unlock_warning;
 pub(in crate::root) use wallet_stand_ins::{
-    fill_logs, hardware_derive, holds_delivery, holds_send_review, locked_sell_value, send_asset,
-    setup_swap_token, shows_utxos, sponsored_signer_accounts, sponsored_signers, stops_unshield,
-    tor_rotation, tron, unshield_asset, update_check, utxo_finality_context, utxo_rows,
-    walletconnect_request,
+    fill_logs, hardware_derive, holds_delivery, holds_send_review, locked_sell_value,
+    native_top_up_plan, send_asset, setup_swap_token, shows_utxos, sponsored_signer_accounts,
+    sponsored_signers, stops_unshield, tor_rotation, tron, unshield_asset, update_check,
+    utxo_finality_context, utxo_rows, walletconnect_request,
 };
 pub(super) use wallet_stand_ins::{max_asset, refund_sell_asset};
 

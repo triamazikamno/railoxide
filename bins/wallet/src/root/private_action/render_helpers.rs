@@ -323,38 +323,42 @@ pub(in crate::root) fn render_unshield_native_top_up_control(
     root: Entity<WalletRoot>,
     key: UnshieldAssetKey,
     plan: Option<&DesktopNativeTopUpPlan>,
+    unavailable_reason: Option<String>,
     enabled: bool,
     generating: bool,
     registry: Option<&EffectiveTokenRegistry>,
-) -> gpui::Div {
-    if let Some(plan) = plan {
-        let label = format!(
-            "Also send {} for gas",
-            native_token_display_label(key.chain_id)
-        );
-        let native_amount =
-            format_native_token_amount_for_display(key.chain_id, plan.native_amount);
-        let source_amount = format_token_amount_for_display(
-            key.chain_id,
-            plan.wrapped_native_token,
-            plan.wrapped_native_amount,
-            registry,
-        );
-        return ui::private_action::native_top_up_control(
-            unshield_element_id(key, "native-top-up-toggle"),
-            label,
-            format!("Recipient receives {native_amount}; funded from private {source_amount}."),
-            enabled,
-            generating,
-            move |checked, window, cx| {
-                root.update(cx, |root, cx| {
-                    root.request_unshield_native_top_up_enabled(key, *checked, window, cx);
-                });
-            },
-        );
-    }
-
-    div()
+) -> Option<gpui::Div> {
+    let enabled = enabled && plan.is_some();
+    let detail = match plan {
+        Some(plan) => {
+            let native_amount =
+                format_native_token_amount_for_display(key.chain_id, plan.native_amount);
+            let source_amount = format_token_amount_for_display(
+                key.chain_id,
+                plan.wrapped_native_token,
+                plan.wrapped_native_amount,
+                registry,
+            );
+            format!("Recipient receives {native_amount}; funded from private {source_amount}.")
+        }
+        None => unavailable_reason?,
+    };
+    let label = format!(
+        "Also send {} for gas",
+        native_token_display_label(key.chain_id)
+    );
+    Some(ui::private_action::native_top_up_control(
+        unshield_element_id(key, "native-top-up-toggle"),
+        label,
+        detail,
+        enabled,
+        generating,
+        move |checked, window, cx| {
+            root.update(cx, |root, cx| {
+                root.request_unshield_native_top_up_enabled(key, *checked, window, cx);
+            });
+        },
+    ))
 }
 
 fn render_unshield_output_row_with_optional_suffix(

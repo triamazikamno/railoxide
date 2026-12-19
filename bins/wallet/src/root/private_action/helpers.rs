@@ -491,6 +491,34 @@ impl WalletRoot {
             .is_some_and(ChainUtxoState::private_action_generation_ready)
     }
 
+    /// Debug UI fixture: no snapshot holds the `unshield` mode's stand-in asset, which would
+    /// fund the top-up, so the fixture supplies the plan `state` lacks.
+    #[cfg(debug_assertions)]
+    fn ui_fixture_native_top_up_state(
+        &self,
+        state: UnshieldNativeTopUpState,
+        chain_id: u64,
+        unwrap: bool,
+        recipient: Option<Address>,
+        amount: Option<U256>,
+    ) -> UnshieldNativeTopUpState {
+        if state.plan.is_some() {
+            return state;
+        }
+        UnshieldNativeTopUpState {
+            plan: recipient
+                .filter(|_| !unwrap && amount.is_some())
+                .zip(self.effective_wrapped_native_token(chain_id))
+                .and_then(|(recipient, wrapped_native)| {
+                    crate::root::private_swap::ui_fixture_native_top_up_plan(
+                        chain_id,
+                        recipient,
+                        wrapped_native,
+                    )
+                }),
+        }
+    }
+
     pub(in crate::root) fn refresh_unshield_native_top_up_state(
         &mut self,
         key: UnshieldAssetKey,
@@ -498,12 +526,7 @@ impl WalletRoot {
     ) {
         let Some((chain_id, token, unwrap, recipient, amount, fee_mode, generating)) =
             self.unshield_forms.get(&key).map(|form| {
-                let recipient = parse_address(form.recipient_value.trim());
-                let amount = parse_unshield_amount(
-                    form.amount_input.read(cx).value().as_ref(),
-                    form.asset.decimals,
-                )
-                .ok();
+                let (recipient, amount) = unshield_native_top_up_inputs(form, cx);
                 (
                     form.asset.chain_id,
                     form.asset.token,
@@ -528,6 +551,8 @@ impl WalletRoot {
                 )
             },
         );
+        #[cfg(debug_assertions)]
+        let state = self.ui_fixture_native_top_up_state(state, chain_id, unwrap, recipient, amount);
         let Some(form) = self.unshield_forms.get_mut(&key) else {
             return;
         };
@@ -717,6 +742,36 @@ impl WalletRoot {
             .and_then(|chain| chain.wrapped_native_token)
     }
 
+    /// Why the form's gas top-up can't be switched on; `None` when it has a plan or the chain
+    /// offers no top-up.
+    pub(in crate::root) fn unshield_native_top_up_unavailable_text(
+        &self,
+        form: &UnshieldFormState,
+        cx: &App,
+    ) -> Option<String> {
+        if form.native_top_up.is_some() {
+            return None;
+        }
+        let chain_id = form.asset.chain_id;
+        let policy = native_top_up_policy_for_chain(chain_id)?;
+        let wrapped_native = self.effective_wrapped_native_token(chain_id)?;
+        let (recipient, amount) = unshield_native_top_up_inputs(form, cx);
+        let reason = native_top_up_unavailable(
+            form.asset.token,
+            wrapped_native,
+            form.unwrap,
+            recipient.and(amount),
+            form.fee_mode,
+            policy.top_up_amount,
+        );
+        Some(native_top_up_unavailable_text(
+            reason,
+            chain_id,
+            wrapped_native,
+            Some(&self.effective_token_registry),
+        ))
+    }
+
     pub(in crate::root) fn set_unshield_native_top_up_enabled(
         &mut self,
         key: UnshieldAssetKey,
@@ -877,6 +932,20 @@ pub(in crate::root) fn unshield_native_top_up_state_from_inputs(
             wrapped_native_amount,
         }),
     }
+}
+
+/// The form's recipient and amount as top-up planning reads them.
+pub(in crate::root) fn unshield_native_top_up_inputs(
+    form: &UnshieldFormState,
+    cx: &App,
+) -> (Option<Address>, Option<U256>) {
+    let recipient = parse_address(form.recipient_value.trim());
+    let amount = parse_unshield_amount(
+        form.amount_input.read(cx).value().as_ref(),
+        form.asset.decimals,
+    )
+    .ok();
+    (recipient, amount)
 }
 
 pub(in crate::root) fn adjusted_amount_for_max_change(

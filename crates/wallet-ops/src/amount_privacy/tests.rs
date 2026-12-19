@@ -111,6 +111,7 @@ fn unshield_input<'a>(
         own_deposits: &[],
         sender: UnshieldSender::CalldataOnly,
         recipient_deposited: false,
+        native_top_up: false,
         route: NetworkRoute::Private,
         relay: None,
         now: NOW,
@@ -885,6 +886,7 @@ fn unavailable_statistics_leave_only_the_local_factors() {
         let unshield = evaluate_unshield_hints(&UnshieldHintInput {
             sender: UnshieldSender::PublicAccount,
             recipient_deposited: true,
+            native_top_up: true,
             route: NetworkRoute::Direct,
             ..unshield_input(&status, Some(&planned))
         });
@@ -899,6 +901,10 @@ fn unavailable_statistics_leave_only_the_local_factors() {
                 PrivacyFactor {
                     level: Caution,
                     kind: Kind::Sender(UnshieldSender::PublicAccount),
+                },
+                PrivacyFactor {
+                    level: Caution,
+                    kind: Kind::GasTopUp,
                 },
                 PrivacyFactor {
                     level: Caution,
