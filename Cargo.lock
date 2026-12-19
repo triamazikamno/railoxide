@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "browser-frontend"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "alloy",
  "gpui",
@@ -16252,7 +16252,7 @@ dependencies = [
 
 [[package]]
 name = "wallet"
-version = "0.3.0-rc.3"
+version = "0.3.0-rc.4"
 dependencies = [
  "alloy",
  "async-trait",
