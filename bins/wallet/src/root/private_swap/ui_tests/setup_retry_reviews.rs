@@ -848,11 +848,8 @@ fn a_setup_retry_reviews_the_broadcaster_and_fee_token_its_dialog_holds(cx: &mut
 
             // The wallet's monitor holds no broadcaster offer.
             assert!(cx.debug_bounds("swap-setup-retry-unavailable").is_some());
-            // A switch the user toggled holds the focus, and stops tracking it while the
-            // estimate disables the dialog's controls.
-            let switch = cx.debug_bounds("out-of-range").unwrap();
-            cx.simulate_click(switch.center(), gpui::Modifiers::none());
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            // Allow out-of-range fees from the filter menu.
+            click_broadcaster_filter(cx, 1);
             let proceed = cx.debug_bounds("swap-setup-retry-continue").unwrap();
             cx.simulate_click(proceed.center(), gpui::Modifiers::none());
             cx.update(|window, cx| {
@@ -918,6 +915,17 @@ fn a_setup_retry_reviews_the_broadcaster_and_fee_token_its_dialog_holds(cx: &mut
             });
         },
     );
+}
+
+/// Opens the broadcaster filter menu and clicks its item `index`.
+fn click_broadcaster_filter(cx: &mut gpui::VisualTestContext, index: usize) {
+    let filters = cx.debug_bounds("broadcaster-filters").unwrap();
+    cx.simulate_click(filters.center(), gpui::Modifiers::none());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        gpui_kit::test::TestWindowExt::within(window, "popup-menu").click(index, cx);
+        window.draw(cx).clear(cx);
+    });
 }
 
 #[gpui::test]

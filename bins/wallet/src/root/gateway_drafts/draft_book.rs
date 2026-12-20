@@ -20,6 +20,30 @@ impl DraftRecord {
             && execution.generation().is_none()
             && execution.snapshot().status == GatewayDraftStatus::Attention
     }
+
+    /// Debug UI fixture: `delivery:estimate` shows a stand-in estimate on the view only, so the
+    /// record stays Editing and can't be submitted.
+    #[cfg(debug_assertions)]
+    fn show_ui_fixture_estimate(&self, view: &mut GatewayDraftView, root: &WalletRoot) {
+        let GatewayDraftPayload::Private(input) = &self.view.input else {
+            return;
+        };
+        if input.delivery.broadcaster().is_none() || self.view.status != GatewayDraftStatus::Editing
+        {
+            return;
+        }
+        if self.prepared.is_some() || self.view.estimate.is_some() {
+            return;
+        }
+        let Some((fixture_input, estimate)) =
+            root.ui_fixture_gateway_draft_estimate(input.chain_id, &input.recipient)
+        else {
+            return;
+        };
+        view.estimate = Some(GatewayDraftEstimatePayload::Private(
+            super::private::private_estimate_display(root, &fixture_input, &estimate),
+        ));
+    }
 }
 
 impl GatewayDraftBook {
@@ -272,6 +296,8 @@ impl GatewayDraftBook {
                         root.gateway_private_draft_options(input, prepared, record.picker.as_ref())
                     });
                 }
+                #[cfg(debug_assertions)]
+                record.show_ui_fixture_estimate(&mut view, root);
                 if record.execution.is_none()
                     && let Some(PreparedDraft::Private(prepared)) = &record.prepared
                     && (!prepared.is_current(root, &record.view.input)

@@ -53,10 +53,12 @@ pub(in crate::root) fn fee_token_selector(
     let trigger_id = SharedString::from(format!("{id}-trigger"));
     ui::private_action::fee_token_control(
         Popover::new(id.clone())
+            .trigger_style(gpui::StyleRefinement::default().w_full())
             .trigger(
                 Button::new(trigger_id.clone())
                     .debug_selector(move || trigger_id.to_string())
                     .outline()
+                    .w_full()
                     .child(fee_token_selector_trigger_row(
                         selected_option.as_ref(),
                         selected_fee_token,

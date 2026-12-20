@@ -39,9 +39,12 @@ use super::{
 };
 
 mod common_amounts;
+mod fold;
 mod presentation;
 
 use common_amounts::{CommonAmountsTrigger, render_common_amounts};
+pub(in crate::root) use fold::FactorsFold;
+use fold::{foldable, render_fold, render_fold_line};
 use presentation::{
     AMOUNT_CROWD_KEY, PrivacyFactorLine, TREES_INFO_LABEL, TREES_INFO_TEXT, TREES_INFO_TITLE,
     send_presentation, shield_presentation, unshield_presentation,
@@ -58,24 +61,40 @@ const ICON_CLEARANCE: f32 = 28.0;
 /// corner; nothing to show leaves an empty element and no card. `id` names this instance; each
 /// factor row's id adds its key. The common amounts show only with `on_use_amount`: for the
 /// amount-crowd factor, behind an icon on it when it is good, otherwise behind a button under it;
-/// without that factor, behind a button at the end of the card.
+/// without that factor, behind a button at the end of the card. With `fold`, factors that are all
+/// good sit behind one line that opens them, and while folded the common amounts' button is on it.
 pub(in crate::root) fn render_amount_privacy_hints(
     id: &str,
     presentation: &AmountPrivacyPresentation,
     on_use_amount: Option<UseAmount>,
+    fold: Option<FactorsFold>,
     cx: &App,
 ) -> gpui::Div {
-    let (common_icon, common_row, common_end) =
-        common_amounts_trigger(id, presentation, on_use_amount);
+    let fold = foldable(fold, presentation);
+    let folded = fold.as_ref().is_some_and(|fold| !fold.open);
+    let (common_icon, common_row, mut common_end) =
+        common_amounts_trigger(id, presentation, on_use_amount, folded);
     let empty = presentation.lines.is_empty()
         && presentation.notice.is_none()
         && presentation.factors.is_empty()
         && common_end.is_none();
+    let fold_common = common_end.take_if(|_| folded);
     // Only the first row runs beside the corner icon, so only it keeps clear of it: the icon
     // reaches 14px into the content area, plus a 14px gap. When the factors come first, that is
     // their first row, not the whole list.
-    let factor_rows = render_factor_rows(id, presentation, common_icon, common_row, cx);
+    let factors_first =
+        fold.is_none() && presentation.lines.is_empty() && presentation.notice.is_none();
+    let factor_rows =
+        render_factor_rows(id, presentation, factors_first, common_icon, common_row, cx);
     let no_factors = factor_rows.is_empty();
+    let factor_list = div()
+        .id(SharedString::from(format!("{id}-factors")))
+        .role(Role::List)
+        .aria_label("Privacy factors")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(factor_rows);
     let first = Cell::new(true);
     let clear_icon =
         |row: gpui::Div| row.when(first.replace(false), |row| row.pr(px(ICON_CLEARANCE)));
@@ -95,32 +114,27 @@ pub(in crate::root) fn render_amount_privacy_hints(
         .when_some(presentation.notice, |this, notice| {
             this.child(clear_icon(app_muted_text(notice).whitespace_normal()))
         })
-        .when(!no_factors, |this| {
-            this.child(
-                div()
-                    .id(SharedString::from(format!("{id}-factors")))
-                    .role(Role::List)
-                    .aria_label("Privacy factors")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(factor_rows),
-            )
+        .map(|this| match fold {
+            Some(fold) => {
+                let line = render_fold_line(id, presentation.factors.len(), &fold, fold_common, cx);
+                this.child(render_fold(fold.open, clear_icon(line), factor_list))
+            }
+            None => this.when(!no_factors, |this| this.child(factor_list)),
         })
         // Keeps clear of the corner icon only as the card's first row.
         .children(common_end.map(|row| if no_factors { clear_icon(row) } else { row }))
 }
 
-/// One row per factor, the first clear of the corner icon when nothing precedes the factors,
-/// with the common amounts' icon on the amount-crowd factor or their row under it.
+/// One row per factor, the first clear of the corner icon when `factors_first`, with the common
+/// amounts' icon on the amount-crowd factor or their row under it.
 fn render_factor_rows(
     id: &str,
     presentation: &AmountPrivacyPresentation,
+    factors_first: bool,
     mut common_icon: Option<AnyElement>,
     mut common_row: Option<AnyElement>,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let factors_first = presentation.lines.is_empty() && presentation.notice.is_none();
     let mut rows = Vec::new();
     for (index, factor) in presentation.factors.iter().enumerate() {
         let clear = factors_first && index == 0;
@@ -137,11 +151,13 @@ fn render_factor_rows(
 /// The common amounts as the icon on the amount-crowd factor, the row under it, or the row at
 /// the end of the card; at most one is set, and none without `on_use` or common amounts. A good
 /// factor gets the icon, any other the row under it with the labelled button, and without the
-/// factor the labelled button goes at the end, its entered amount in the primary colour.
+/// factor the labelled button goes at the end, its entered amount in the primary colour. While
+/// `folded`, the labelled button is the last one, which the caller puts on the folded line.
 fn common_amounts_trigger(
     id: &str,
     presentation: &AmountPrivacyPresentation,
     on_use: Option<UseAmount>,
+    folded: bool,
 ) -> (Option<AnyElement>, Option<AnyElement>, Option<gpui::Div>) {
     let (Some(on_use), Some(common)) = (on_use, presentation.common_amounts.as_ref()) else {
         return (None, None, None);
@@ -151,11 +167,11 @@ fn common_amounts_trigger(
         .iter()
         .find(|factor| factor.key == AMOUNT_CROWD_KEY)
         .map(|factor| factor.level);
-    let Some(level) = level else {
+    let Some(level) = level.filter(|_| !folded) else {
         let button = render_common_amounts(
             id,
             common.clone(),
-            None,
+            level,
             on_use,
             CommonAmountsTrigger::Button,
         );

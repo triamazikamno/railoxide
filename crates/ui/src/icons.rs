@@ -20,6 +20,7 @@ const TOR_STATUS_ICON_PATH: &str = "ui/icons/tor-status.svg";
 const ARROW_RIGHT_LEFT_ICON_PATH: &str = "ui/icons/arrow-right-left.svg";
 const CIRCLE_FADING_ARROW_UP_ICON_PATH: &str = "ui/icons/circle-fading-arrow-up.svg";
 const SEND_ICON_PATH: &str = "ui/icons/send.svg";
+const LIST_FILTER_ICON_PATH: &str = "ui/icons/list-filter.svg";
 
 #[must_use]
 pub const fn logs_icon_path() -> &'static str {
@@ -129,4 +130,9 @@ pub const fn circle_fading_arrow_up_icon_path() -> &'static str {
 #[must_use]
 pub const fn send_icon_path() -> &'static str {
     SEND_ICON_PATH
+}
+
+#[must_use]
+pub const fn list_filter_icon_path() -> &'static str {
+    LIST_FILTER_ICON_PATH
 }

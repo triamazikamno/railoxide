@@ -46,13 +46,18 @@ fn mainnet() -> EffectiveChainConfig {
         .unwrap()
 }
 
-struct HintsProbe(AmountPrivacyPresentation);
+/// The hints, with a folded fold input when the flag is set.
+struct HintsProbe(AmountPrivacyPresentation, bool);
 
 impl Render for HintsProbe {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .child(render_amount_privacy_hints("probe", &self.0, None, cx))
+        let fold = self.1.then(|| FactorsFold {
+            open: false,
+            on_toggle: Rc::new(|_, _, _| {}),
+        });
+        div().size_full().child(render_amount_privacy_hints(
+            "probe", &self.0, None, fold, cx,
+        ))
     }
 }
 
@@ -60,7 +65,7 @@ impl Render for HintsProbe {
 fn factors_list_bad_first_and_name_their_level(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (_root, cx) = cx.add_window_view(|window, cx| {
-        let probe = cx.new(|_| HintsProbe(mixed_unshield_presentation()));
+        let probe = cx.new(|_| HintsProbe(mixed_unshield_presentation(), false));
         gpui_component::Root::new(probe, window, cx)
     });
     cx.update(|window, cx| {
@@ -88,6 +93,39 @@ fn factors_list_bad_first_and_name_their_level(cx: &mut TestAppContext) {
             "only a factor that names a tree explains trees"
         );
     });
+}
+
+#[gpui_kit::test]
+fn only_an_all_good_list_with_the_fold_input_folds(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut good = mixed_unshield_presentation();
+    good.factors
+        .retain(|factor| factor.level == PrivacyLevel::Good);
+    let mut caution = good.clone();
+    caution.factors[0].level = PrivacyLevel::Caution;
+    for (name, presentation, fold, folded) in [
+        ("all good with the fold input", good.clone(), true, true),
+        ("one caution with the fold input", caution, true, false),
+        ("all good without the fold input", good, false, false),
+    ] {
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let probe = cx.new(|_| HintsProbe(presentation, fold));
+            gpui_component::Root::new(probe, window, cx)
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.try_find("probe-fold").is_some(),
+                folded,
+                "{name}: the folded line"
+            );
+            assert_eq!(
+                window.try_find("probe-factor-sender").is_none(),
+                folded,
+                "{name}: the factor rows"
+            );
+        });
+    }
 }
 
 #[gpui::test]

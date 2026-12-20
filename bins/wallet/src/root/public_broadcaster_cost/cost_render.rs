@@ -7,15 +7,18 @@ fn render_transaction_fee_breakdown(
     kind: DeliveryFormKind,
     display: &PublicBroadcasterCostDisplay<'_>,
     anchor_cache: &TokenAnchorRateCache,
+    estimate: &PublicBroadcasterCostEstimate,
     open: bool,
     custom_fee: bool,
-    automatic_maximum_fee: Option<U256>,
     edit_action: Option<AnyElement>,
 ) -> impl IntoElement {
     let mut total = display.fee_amount_with_usd(anchor_cache);
     if custom_fee {
         total.push_str(" · Custom");
-    } else if let Some(maximum) = automatic_maximum_fee {
+    } else if let Some(maximum) = automatic_private_fee_bounds(estimate)
+        .ok()
+        .map(wallet_ops::PublicBroadcasterApprovalBounds::maximum_fee)
+    {
         let fees = display.fee_display();
         // Round up so the shown maximum is never below the enforced one.
         let value = format_token_amount_ceiling_for_display(
@@ -37,7 +40,10 @@ fn render_transaction_fee_breakdown(
         delivery_element_id(key, kind, "transaction-fee-breakdown"),
         total,
         display.fee_rows(anchor_cache),
-        display.gas_value(),
+        ui::private_action::FeeBreakdownNotes {
+            network_gas: display.gas_value(),
+            shape: public_broadcaster_estimate_shape(estimate),
+        },
         open,
         edit_action,
         move |open, _, cx| {
@@ -97,14 +103,11 @@ pub(in crate::root) fn render_public_broadcaster_cost_estimate(
             kind,
             &display,
             anchor_cache,
+            estimate,
             transaction_fee_breakdown_open,
             custom_fee_amount.is_some(),
-            automatic_private_fee_bounds(estimate)
-                .ok()
-                .map(wallet_ops::PublicBroadcasterApprovalBounds::maximum_fee),
             edit_action,
         ),
-        public_broadcaster_estimate_shape(estimate),
         delivery_element_id(key, kind, "refresh-estimate"),
         refreshing,
         move |_, cx| {

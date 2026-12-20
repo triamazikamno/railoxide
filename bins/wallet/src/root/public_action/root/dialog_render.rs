@@ -559,6 +559,7 @@ impl WalletRoot {
                 "wallet-public-shield-privacy",
                 &presentation,
                 (!self.public_form.shielding).then_some(use_amount),
+                None,
                 cx,
             )
         })

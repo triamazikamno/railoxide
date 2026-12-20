@@ -31,12 +31,12 @@ use super::{
     render_unshield_native_top_up_control, render_unshield_output_toggle, render_unshield_result,
     selected_broadcaster_fee_warning, self_broadcast_gas_payer_accounts_for_funding,
     send_element_id, send_form_max_label, send_form_submitted,
-    should_render_public_broadcaster_cost_preview, sponsored_estimate_allows_submission,
-    sponsored_funding_choice_visible, sponsored_funding_enabled,
-    sponsored_self_broadcast_availability_reason, unshield_element_id, unshield_form_max_label,
-    unshield_form_submitted,
+    should_render_public_broadcaster_cost_preview, should_show_fee_mode_toggle,
+    sponsored_estimate_allows_submission, sponsored_funding_choice_visible,
+    sponsored_funding_enabled, sponsored_self_broadcast_availability_reason, unshield_element_id,
+    unshield_form_max_label, unshield_form_submitted,
 };
-use crate::root::amount_privacy::{UseAmount, render_amount_privacy_hints};
+use crate::root::amount_privacy::{FactorsFold, UseAmount, render_amount_privacy_hints};
 use crate::root::locked_notes::REVIEW_LOCKED_NOTES_TOOLTIP;
 use crate::root::private_broadcaster::self_broadcast_receipt_tone;
 use crate::root::public_broadcaster_cost::CostEstimateStatus;
@@ -258,9 +258,9 @@ impl WalletRoot {
         card
     }
 
-    /// Delivery controls, then Send's recipient and amount row, the submit button and privacy
-    /// hints. Submit sits above the hints so their height doesn't move it. Also returns the
-    /// fee-token warning.
+    /// Delivery controls, then Send's recipient and amount row, the fee-mode toggle beside the
+    /// submit button, and privacy hints. Submit sits above the hints so their height doesn't
+    /// move it. Also returns the fee-token warning.
     fn render_send_inputs(
         &self,
         view: &DeliveryFormView<'_>,
@@ -273,6 +273,7 @@ impl WalletRoot {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_end()
                     .gap_3()
                     .child(view.recipient_field(
@@ -284,7 +285,28 @@ impl WalletRoot {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .items_center()
                     .justify_end()
+                    .gap_3()
+                    .children(
+                        (view.delivery_mode == DeliveryMode::PublicBroadcaster
+                            && should_show_fee_mode_toggle(
+                                view.kind,
+                                view.asset.token,
+                                view.selected_fee_token,
+                            ))
+                        .then(|| {
+                            render_fee_mode_toggle(
+                                view.root.clone(),
+                                view.key,
+                                view.kind,
+                                view.delivery_mode,
+                                view.fee_mode,
+                                view.generating,
+                            )
+                        }),
+                    )
                     .child(view.submit_button(submit_disabled)),
             )
             .children(
@@ -294,6 +316,7 @@ impl WalletRoot {
                             &send_element_id(view.key, "privacy"),
                             &presentation,
                             None,
+                            self.privacy_factors_fold(view),
                             cx,
                         )
                     }),
@@ -301,9 +324,9 @@ impl WalletRoot {
         (card, fee_token_warning)
     }
 
-    /// Delivery controls, then Unshield's fee-mode toggle, recipient, output and amount row,
-    /// gas top-up beside the submit button, executor reason and privacy hints. Also returns the
-    /// fee-token warning.
+    /// Delivery controls, then Unshield's recipient, output and amount row, gas top-up and
+    /// fee-mode toggle beside the submit button, executor reason and privacy hints. Also returns
+    /// the fee-token warning.
     fn render_unshield_inputs(
         &self,
         view: &DeliveryFormView<'_>,
@@ -326,17 +349,10 @@ impl WalletRoot {
             .map(|reason| app_muted_text(reason.to_string()).whitespace_normal());
         let (card, submit_disabled, fee_token_warning) = self.render_delivery_controls(view, card);
         let card = card
-            .child(render_fee_mode_toggle(
-                view.root.clone(),
-                view.key,
-                DeliveryFormKind::Unshield,
-                form.delivery_mode,
-                form.fee_mode,
-                form.generating,
-            ))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_end()
                     .gap_3()
                     .child(
@@ -368,7 +384,8 @@ impl WalletRoot {
         (card, fee_token_warning)
     }
 
-    /// The gas top-up switch, where the chain offers one, beside the submit button.
+    /// The gas top-up switch, where the chain offers one, then the fee-mode toggle and the submit
+    /// button at the trailing edge. The row wraps when narrow.
     fn render_top_up_and_submit(
         &self,
         view: &DeliveryFormView<'_>,
@@ -379,8 +396,9 @@ impl WalletRoot {
     ) -> gpui::Div {
         div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .justify_between()
+            .justify_end()
             .gap_3()
             .child(
                 render_unshield_native_top_up_control(
@@ -394,8 +412,17 @@ impl WalletRoot {
                         || (executor_unavailable && !form.native_top_up_enabled),
                     Some(&self.effective_token_registry),
                 )
-                .unwrap_or_else(div),
+                .unwrap_or_else(div)
+                .mr_auto(),
             )
+            .child(render_fee_mode_toggle(
+                view.root.clone(),
+                view.key,
+                DeliveryFormKind::Unshield,
+                form.delivery_mode,
+                form.fee_mode,
+                form.generating,
+            ))
             .child(view.submit_button(submit_disabled))
     }
 
@@ -494,8 +521,36 @@ impl WalletRoot {
                 &unshield_element_id(key, "privacy"),
                 &presentation,
                 (!view.generating).then_some(use_amount),
+                self.privacy_factors_fold(view),
                 cx,
             )
+        })
+    }
+
+    /// The fold of the form's privacy factors, open once the user opens it until the form
+    /// closes; `None` without the open form's state.
+    fn privacy_factors_fold(&self, view: &DeliveryFormView<'_>) -> Option<FactorsFold> {
+        let (kind, key) = (view.kind, view.key);
+        let open = self
+            .private_action_form
+            .as_ref()
+            .filter(|form| form.kind == kind && form.key == key)?
+            .privacy_factors_open;
+        let root = view.root.clone();
+        Some(FactorsFold {
+            open,
+            on_toggle: Rc::new(move |open, _window, cx| {
+                root.update(cx, |root, cx| {
+                    if let Some(form) = root
+                        .private_action_form
+                        .as_mut()
+                        .filter(|form| form.kind == kind && form.key == key)
+                    {
+                        form.privacy_factors_open = open;
+                    }
+                    cx.notify();
+                });
+            }),
         })
     }
 
@@ -617,8 +672,6 @@ impl WalletRoot {
                 view.kind,
                 view.allow_suspicious_broadcasters,
                 view.favorites_only_broadcasters,
-                view.asset.token,
-                view.fee_mode,
                 view.broadcaster_choice,
                 &visible_candidates,
                 &fee_token_options,
@@ -880,7 +933,9 @@ impl DeliveryFormView<'_> {
                 self.generating,
             ),
         )
-        .flex_1()
+        // Takes the spare width of a row it shares; the amount fills a row of its own.
+        .flex_grow(100.0)
+        .flex_basis(gpui::rems(15.0))
         .min_w(px(0.0))
     }
 
@@ -911,7 +966,9 @@ impl DeliveryFormView<'_> {
                 self.generate_handler(),
             ),
         )
-        .w(px(220.0))
+        .flex_grow_1()
+        .flex_basis(px(220.0))
+        .min_w(px(0.0))
     }
 
     /// A pin conflict keeps submit enabled: submitting is how the user reaches the override.

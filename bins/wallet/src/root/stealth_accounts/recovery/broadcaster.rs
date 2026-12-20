@@ -452,7 +452,6 @@ impl StealthAccountsView {
                         disabled: self.job.is_some(),
                     },
                     fee_token,
-                    None,
                     move |event, window, cx| {
                         view.update(cx, |view, cx| {
                             if matches!(event, BroadcasterSettingsEvent::ChooseSpecific) {
@@ -511,7 +510,10 @@ impl StealthAccountsView {
                         "stealth-recovery-fee-breakdown",
                         display.fee_amount_with_usd(cache),
                         display.fee_rows(cache),
-                        display.gas_value(),
+                        ui::private_action::FeeBreakdownNotes {
+                            network_gas: display.gas_value(),
+                            shape: "Conservative estimate including shielding, token approvals, and the private fee payment. Final gas is checked before submission.".into(),
+                        },
                         self.recovery.fee_breakdown_open,
                         None,
                         move |open, _, cx| {
@@ -521,7 +523,6 @@ impl StealthAccountsView {
                             });
                         },
                     ),
-                    "Conservative estimate including shielding, token approvals, and the private fee payment. Final gas is checked before submission.".into(),
                     "stealth-recovery-refresh-estimate",
                     self.recovery.estimate_task.is_some() || self.job.is_some() || self.pending_authorization.is_some(),
                     move |_, cx| {

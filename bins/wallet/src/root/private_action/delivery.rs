@@ -60,14 +60,12 @@ pub(in crate::root) fn render_public_broadcaster_settings(
     kind: DeliveryFormKind,
     allow_suspicious_broadcasters: bool,
     favorites_only_broadcasters: bool,
-    action_token: Address,
-    fee_mode: FeeHandlingMode,
     choice: &BroadcasterChoice,
     candidates: &[PublicBroadcasterCandidate],
     fee_token_options: &[PublicBroadcasterFeeTokenOption],
     selected_fee_token: Address,
     generating: bool,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
     use ui::private_action::{BroadcasterSettings, BroadcasterSettingsEvent};
     let fee_token = render_fee_token_selector(
         root.clone(),
@@ -77,19 +75,6 @@ pub(in crate::root) fn render_public_broadcaster_settings(
         selected_fee_token,
         generating,
     );
-    let fee_mode = (kind == DeliveryFormKind::Send
-        && should_show_fee_mode_toggle(kind, action_token, selected_fee_token))
-    .then(|| {
-        render_fee_mode_toggle(
-            root.clone(),
-            key,
-            kind,
-            DeliveryMode::PublicBroadcaster,
-            fee_mode,
-            generating,
-        )
-        .into_any_element()
-    });
     ui::private_action::broadcaster_settings(
         delivery_element_id(key, kind, "broadcaster-settings"),
         BroadcasterSettings {
@@ -101,7 +86,6 @@ pub(in crate::root) fn render_public_broadcaster_settings(
             disabled: generating,
         },
         fee_token,
-        fee_mode,
         move |event, window, cx| {
             root.update(cx, |root, cx| match event {
                 BroadcasterSettingsEvent::AllowOutOfRange(checked) => {

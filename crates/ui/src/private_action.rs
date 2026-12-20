@@ -1,12 +1,13 @@
 //! Portable private-action presentation. Callers own amounts, eligibility and commands.
 pub mod self_broadcast;
 use gpui::{
-    App, Div, ElementId, IntoElement, ParentElement, SharedString, Styled, Window, div, relative,
-    rems, rgb,
+    App, Div, ElementId, IntoElement, ParentElement, SharedString, Styled, Window, div, px,
+    relative, rems, rgb,
 };
 use gpui_component::{
     Disableable, Sizable,
     button::{ButtonGroup, ButtonVariants},
+    popover::Popover,
     switch::Switch,
 };
 
@@ -49,20 +50,12 @@ pub fn fee_token_row(label: &str, icon: Option<gpui::ImageSource>, count: usize)
 #[must_use]
 pub fn fee_token_control(control: impl IntoElement) -> Div {
     div()
+        .min_w_0()
         .flex()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(app_muted_text("Fee token").flex_none())
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .flex_1()
-                .min_w_0()
-                .max_w_56()
-                .child(control),
-        )
+        .flex_col()
+        .gap_1()
+        .child(app_muted_text("Fee token"))
+        .child(control)
 }
 
 #[must_use]
@@ -114,87 +107,126 @@ pub enum BroadcasterSettingsEvent {
     FavoritesOnly(bool),
 }
 
+/// Toggles the `Favorites only` broadcaster filter of the enclosing [`broadcaster_settings`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(namespace = private_action, no_json)]
+pub struct ToggleFavoritesOnly;
+
+/// Toggles the `Allow out-of-range fees` broadcaster filter of the enclosing
+/// [`broadcaster_settings`].
+#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
+#[action(namespace = private_action, no_json)]
+pub struct ToggleAllowOutOfRange;
+
+/// The host's `fee_token` field and the `Broadcaster` field, which share a row where both fit
+/// and stack where they don't.
 #[must_use]
 pub fn broadcaster_settings(
     id: impl Into<ElementId>,
     settings: BroadcasterSettings,
     fee_token: impl IntoElement,
-    fee_mode: Option<gpui::AnyElement>,
-    on_change: impl Fn(BroadcasterSettingsEvent, &mut Window, &mut App) + 'static,
-) -> Div {
-    div().child(
-        broadcaster_settings_fields(id, settings, fee_token, fee_mode, on_change)
-            .p_2p5()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme::BORDER)),
-    )
-}
-
-/// Broadcaster controls without a surrounding panel, for containers such as popovers that
-/// already provide padding and a border.
-#[must_use]
-pub fn broadcaster_settings_fields(
-    id: impl Into<ElementId>,
-    settings: BroadcasterSettings,
-    fee_token: impl IntoElement,
-    fee_mode: Option<gpui::AnyElement>,
     on_change: impl Fn(BroadcasterSettingsEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<Div> {
     use BroadcasterSettingsEvent as Event;
-    use gpui::{InteractiveElement, StatefulInteractiveElement as _};
-    use gpui_component::tooltip::Tooltip;
+    use gpui::InteractiveElement as _;
     let on_change = std::rc::Rc::new(on_change);
     let policy = on_change.clone();
     let favorites = on_change.clone();
-    let disabled = settings.disabled;
+    let (allow_out_of_range, favorites_only) =
+        (settings.allow_out_of_range, settings.favorites_only);
+    let filters = broadcaster_filters(&settings);
     div()
         .id(id)
         .min_w_0()
         .flex()
-        .flex_col()
-        .gap_2()
+        .flex_wrap()
+        .gap_3()
+        .on_action(move |_: &ToggleFavoritesOnly, window, cx| {
+            favorites(Event::FavoritesOnly(!favorites_only), window, cx);
+        })
+        .on_action(move |_: &ToggleAllowOutOfRange, window, cx| {
+            policy(Event::AllowOutOfRange(!allow_out_of_range), window, cx);
+        })
+        // The bases decide when the fields stack. Alone on a line, a field still shrinks to fit.
         .child(
-            // The pinned Switch stores its tooltip but does not render it.
             div()
-                .id("out-of-range-help")
-                .debug_selector(|| "out-of-range".into())
-                .tooltip(|window, cx| {
-                    Tooltip::new("Allow broadcaster fees outside the configured anchor range.")
-                        .build(window, cx)
-                })
-                .child(
-                    Switch::new("out-of-range")
-                        .small()
-                        .label("Allow out-of-range fees")
-                        .checked(settings.allow_out_of_range)
-                        .disabled(disabled)
-                        .on_click(move |checked, window, cx| {
-                            policy(Event::AllowOutOfRange(*checked), window, cx);
-                        }),
-                ),
+                .flex_grow_1()
+                .flex_basis(rems(12.5))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(fee_token),
         )
         .child(
             div()
-                .id("favorites-only-help")
-                .tooltip(|window, cx| {
-                    Tooltip::new("Only use broadcasters saved in your favorites list.")
-                        .build(window, cx)
-                })
+                .flex_grow_1()
+                // Fits both segments' labels beside the counted filter button.
+                .flex_basis(rems(26.))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(app_muted_text("Broadcaster"))
                 .child(
-                    Switch::new("favorites-only")
-                        .small()
-                        .label("Favorites only")
-                        .checked(settings.favorites_only)
-                        .disabled(disabled)
-                        .on_click(move |checked, window, cx| {
-                            favorites(Event::FavoritesOnly(*checked), window, cx);
-                        }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(broadcaster_choice(settings, on_change).flex_1().min_w_0())
+                        .child(filters),
                 ),
         )
-        .child(fee_token)
-        .child(broadcaster_choice(settings, on_change))
-        .children(fee_mode)
+}
+
+/// The filter button and its menu. While a filter is on, the button is selected and counts
+/// them, and its tooltip and accessible name list them.
+fn broadcaster_filters(settings: &BroadcasterSettings) -> impl IntoElement + use<> {
+    use gpui::{InteractiveElement as _, prelude::FluentBuilder as _};
+    use gpui_component::{Selectable as _, menu::DropdownMenu as _};
+    let (favorites, out_of_range) = (settings.favorites_only, settings.allow_out_of_range);
+    let disabled = settings.disabled;
+    let active = [
+        (favorites, "Favorites only"),
+        (out_of_range, "Allow out-of-range fees"),
+    ]
+    .into_iter()
+    .filter_map(|(on, label)| on.then_some(label))
+    .collect::<Vec<_>>();
+    let name = if active.is_empty() {
+        SharedString::from("Broadcaster filters")
+    } else {
+        format!("Broadcaster filters: {}", active.join(", ")).into()
+    };
+    crate::controls::app_button_base("broadcaster-filters")
+        .outline()
+        .compact()
+        .icon(gpui_component::Icon::empty().path(crate::icons::list_filter_icon_path()))
+        .when(!active.is_empty(), |button| {
+            button.label(active.len().to_string())
+        })
+        .selected(!active.is_empty())
+        .disabled(disabled)
+        .accessibility_label(name.clone())
+        .tooltip(name)
+        .debug_selector(|| "broadcaster-filters".into())
+        // The button sits at the trailing edge, so the menu opens toward the fields.
+        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _window, cx| {
+            // A row's action dispatches from the focused element, and Tab can leave an open menu.
+            let focus = gpui::Focusable::focus_handle(&menu, cx);
+            menu.action_context(focus)
+                .menu_with_check_and_disabled(
+                    "Favorites only",
+                    favorites,
+                    Box::new(ToggleFavoritesOnly),
+                    disabled,
+                )
+                .menu_with_check_and_disabled(
+                    "Allow out-of-range fees",
+                    out_of_range,
+                    Box::new(ToggleAllowOutOfRange),
+                    disabled,
+                )
+        })
 }
 
 /// Random or a specific broadcaster. Without a candidate it is disabled and a hover hint says
@@ -256,6 +288,14 @@ pub struct DisplayRow {
     pub label: String,
     pub value: String,
     pub suffix: Option<String>,
+}
+
+/// What follows the fee rows in [`transaction_fee_breakdown`]: the network gas value and the
+/// plan's shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeeBreakdownNotes {
+    pub network_gas: String,
+    pub shape: String,
 }
 
 #[must_use]
@@ -415,12 +455,13 @@ pub fn outcome(rows: impl IntoIterator<Item = DisplayRow>) -> impl IntoElement {
         .children(rows.into_iter().map(display_row))
 }
 
+/// The estimate card: the title, an info control with the caveat, the broadcaster and the refresh
+/// button on one header row, then the outcome rows and the fee breakdown.
 #[must_use]
 pub fn estimated_outcome(
     broadcaster: String,
     rows: Vec<DisplayRow>,
     fee_breakdown: impl IntoElement,
-    shape: String,
     refresh_id: impl Into<ElementId>,
     refreshing: bool,
     on_refresh: impl Fn(&mut Window, &mut App) + 'static,
@@ -436,59 +477,87 @@ pub fn estimated_outcome(
         .border_1()
         .border_color(rgb(theme::BORDER_STRONG))
         .bg(rgb(theme::SURFACE_ELEVATED))
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(app_strong_text("Estimated outcome"))
-                        .child(estimate_detail_text(
-                            "Proof is not generated yet; the final fee may move slightly before publish.",
-                        )),
-                )
-                .child(
-                    crate::controls::app_button_base(refresh_id)
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .icon(gpui_component::Icon::empty().path(crate::icons::refresh_ccw_icon_path()))
-                        .accessibility_label("Refresh estimate")
-                        .tooltip("Refresh estimate")
-                        .loading(refreshing)
-                        .disabled(refreshing)
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            on_refresh(window, cx);
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap_3()
-                .child(app_muted_text("Broadcaster").flex_none())
-                .child(
-                    app_strong_text(broadcaster)
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(APP_MONO_FONT_FAMILY)
-                        .text_align(gpui::TextAlign::Right)
-                        .whitespace_normal(),
-                ),
-        )
+        .child(estimated_outcome_header(
+            broadcaster,
+            refresh_id.into(),
+            refreshing,
+            on_refresh,
+        ))
         .child(outcome(rows))
         .child(fee_breakdown)
-        .child(estimate_detail_text(shape))
 }
+
+/// The estimate card's header row: the title, the caveat's info control, the broadcaster and the
+/// refresh button.
+fn estimated_outcome_header(
+    broadcaster: String,
+    refresh_id: ElementId,
+    refreshing: bool,
+    on_refresh: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let caveat_id = |name: &'static str| {
+        ElementId::NamedChild(std::sync::Arc::new(refresh_id.clone()), name.into())
+    };
+    let caveat = Popover::new(caveat_id("caveat"))
+        .trigger(
+            crate::controls::app_button_base(caveat_id("caveat-button"))
+                .ghost()
+                .small()
+                // The other info icons' 14px icon in an 18px box, in their colour.
+                .size(px(18.0))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .icon(gpui_component::IconName::Info)
+                .accessibility_label(ESTIMATE_CAVEAT_TITLE),
+        )
+        .content(|_, window, _| {
+            crate::hint::hint_card(ESTIMATE_CAVEAT_TITLE, theme::INFO, window).child(
+                div().whitespace_normal().child(
+                    "Proof is not generated yet; the final fee may move slightly before publish.",
+                ),
+            )
+        });
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(app_strong_text("Estimated outcome").flex_none())
+        // One text line high, so the info button centres on the title.
+        .child(
+            div()
+                .flex_none()
+                .h(APP_TEXT_SIZE * APP_TEXT_LINE_HEIGHT)
+                .flex()
+                .items_center()
+                .child(caveat),
+        )
+        .child(
+            app_muted_text(broadcaster)
+                .flex_1()
+                .min_w_0()
+                .font_family(APP_MONO_FONT_FAMILY)
+                .text_align(gpui::TextAlign::Right)
+                .whitespace_normal(),
+        )
+        .child(
+            crate::controls::app_button_base(refresh_id)
+                .ghost()
+                .xsmall()
+                .compact()
+                .flex_none()
+                .icon(gpui_component::Icon::empty().path(crate::icons::refresh_ccw_icon_path()))
+                .accessibility_label("Refresh estimate")
+                .tooltip("Refresh estimate")
+                .loading(refreshing)
+                .disabled(refreshing)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_refresh(window, cx);
+                }),
+        )
+}
+
+/// The info control's title and accessibility label.
+const ESTIMATE_CAVEAT_TITLE: &str = "About this estimate";
 
 fn estimate_detail_text(text: impl Into<SharedString>) -> Div {
     div()
@@ -500,12 +569,13 @@ fn estimate_detail_text(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// The transaction fee row, which opens the fee rows and `notes`.
 #[must_use]
 pub fn transaction_fee_breakdown(
     id: impl Into<ElementId>,
     total: String,
     rows: Vec<DisplayRow>,
-    network_gas: String,
+    notes: FeeBreakdownNotes,
     open: bool,
     edit_action: Option<gpui::AnyElement>,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -572,22 +642,29 @@ pub fn transaction_fee_breakdown(
                 )
                 .children(edit_action),
         )
-        .content(
-            div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .px_2()
-                .py_2()
-                .border_t_1()
-                .border_color(rgb(theme::BORDER))
-                .children(
-                    rows.into_iter()
-                        .map(|row| transaction_fee_row(row.label, row.value, false)),
-                )
-                .child(transaction_fee_row("Network gas".into(), network_gas, true)),
+        .content(transaction_fee_breakdown_content(rows, notes))
+}
+
+fn transaction_fee_breakdown_content(rows: Vec<DisplayRow>, notes: FeeBreakdownNotes) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_2()
+        .py_2()
+        .border_t_1()
+        .border_color(rgb(theme::BORDER))
+        .children(
+            rows.into_iter()
+                .map(|row| transaction_fee_row(row.label, row.value, false)),
         )
+        .child(transaction_fee_row(
+            "Network gas".into(),
+            notes.network_gas,
+            true,
+        ))
+        .child(estimate_detail_text(notes.shape))
 }
 
 fn transaction_fee_row(label: String, value: String, muted: bool) -> Div {

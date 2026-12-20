@@ -1264,20 +1264,7 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
             cx.update(WindowExt::has_active_dialog),
             "closing the picker retains recovery"
         );
-        let switch = cx.debug_bounds("out-of-range").unwrap();
-        let track = gpui::point(switch.left() + gpui::px(8.), switch.center().y);
-        cx.simulate_click(track, gpui::Modifiers::none());
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let out_of_range = |panel: &StealthAccountsView| {
-            panel.recovery_picker_context().unwrap().allow_out_of_range
-        };
-        assert!(panel.read_with(cx, |panel, _| out_of_range(panel)));
-        press(cx, "enter");
-        assert!(
-            panel.read_with(cx, |panel, _| !out_of_range(panel)
-                && panel.pending_authorization.is_none()),
-            "Enter on the focused switch toggles it"
-        );
+        check_recovery_broadcaster_filters(panel, cx, press);
         // Authorized preparation opens progress over the form. Dismissing it
         // must not let an asynchronous failure reopen progress or review.
         let begin_preparation =
@@ -1514,6 +1501,61 @@ const fn refund_info(eligible: bool) -> BlockedShieldRescueInfo {
         public_account_uuid: None,
         public_account_label: None,
     }
+}
+
+/// The recovery's broadcaster filter menu, driven by keyboard with `press`, reports each filter's
+/// state while open, and choosing a checked filter turns it off.
+fn check_recovery_broadcaster_filters(
+    panel: &Entity<StealthAccountsView>,
+    cx: &mut VisualTestContext,
+    press: impl Fn(&mut VisualTestContext, &'static str),
+) {
+    let open_filters = |cx: &mut VisualTestContext| {
+        let filters = cx.debug_bounds("broadcaster-filters").unwrap();
+        cx.simulate_click(filters.center(), gpui::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let filter_states = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let menu = window.within("popup-menu");
+            (menu.find(0_usize).checked(), menu.find(1_usize).checked())
+        })
+    };
+    let out_of_range =
+        |panel: &StealthAccountsView| panel.recovery_picker_context().unwrap().allow_out_of_range;
+    let favorites_only =
+        |panel: &StealthAccountsView| panel.recovery_picker_context().unwrap().favorites_only;
+    open_filters(cx);
+    assert_eq!(filter_states(cx), (Some(false), Some(false)));
+    press(cx, "down");
+    press(cx, "down");
+    press(cx, "enter");
+    assert!(panel.read_with(cx, |panel, _| out_of_range(panel)));
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find("broadcaster-filters").label(),
+            Some("Broadcaster filters: Allow out-of-range fees")
+        );
+    });
+    open_filters(cx);
+    assert_eq!(filter_states(cx), (Some(false), Some(true)));
+    press(cx, "down");
+    press(cx, "enter");
+    assert!(panel.read_with(cx, |panel, _| favorites_only(panel)));
+    open_filters(cx);
+    assert_eq!(filter_states(cx), (Some(true), Some(true)));
+    press(cx, "down");
+    press(cx, "enter");
+    open_filters(cx);
+    press(cx, "down");
+    press(cx, "down");
+    press(cx, "enter");
+    assert!(
+        panel.read_with(cx, |panel, _| !out_of_range(panel)
+            && !favorites_only(panel)
+            && panel.pending_authorization.is_none()),
+        "choosing a checked filter turns it off"
+    );
 }
 
 /// The row state of a blocked Shield whose origin lookup found `blocker`.

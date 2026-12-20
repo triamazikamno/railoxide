@@ -60,6 +60,8 @@ pub(in crate::root) struct PrivateActionFormState {
     pub(in crate::root) review_locked_notes_focus: gpui::FocusHandle,
     pub(in crate::root) kind: DeliveryFormKind,
     pub(in crate::root) key: UnshieldAssetKey,
+    /// The user opened the folded list of only good privacy factors.
+    pub(in crate::root) privacy_factors_open: bool,
 }
 
 #[derive(Clone)]

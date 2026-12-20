@@ -393,9 +393,12 @@
 //!   attempt, where Retry is hidden and Submit opens the pinned-notes prompt. `estimate` and
 //!   `pin-conflict` offer the fee's USDC as a fee token with one eligible broadcaster, so their
 //!   Submit is enabled; the other broadcaster states keep the wallet's own fee tokens, so on an
-//!   unfunded wallet their Submit stays disabled and the fee-token warning shows. In `estimate` and
-//!   `pin-conflict` a paired Gateway client's private broadcaster drafts get the same stand-in USDC
-//!   option, 1,000 spendable with one eligible broadcaster, in place of the wallet's own fee
+//!   unfunded wallet their Submit stays disabled and the fee-token warning shows. `estimate` also
+//!   offers the network's wrapped native token, the stand-in asset's, 1.0 spendable with one
+//!   eligible broadcaster, so choosing it shows Send's fee mode; the form still opens with USDC
+//!   selected. In `estimate` and `pin-conflict` a paired Gateway client's private broadcaster
+//!   drafts get the same options, the stand-in USDC 1,000 spendable and in `estimate` the wrapped
+//!   native token too, each with one eligible broadcaster, in place of the wallet's own fee
 //!   tokens. The fee is paid in the network's USDC, or Ethereum's where the network lists none,
 //!   which then shows in raw units. Both forms show the same Send-shaped estimate, with no public
 //!   output and no Unshield protocol fee, so the withdrawal fee row isn't covered. `sponsored` is
@@ -413,9 +416,11 @@
 //!   Submit. Reopening the form restores the state. Other estimates stay live: the broadcaster picker and
 //!   the fee editor can estimate on a Ready chain with a live broadcaster for the fee token, and
 //!   show the result only in that picker or editor. A paired Gateway client's draft estimates and
-//!   Self-broadcast gas quotes remain live. Whatever asset the form holds, an approved Send or
-//!   Unshield stops with the fixture's error before executor account preparation, proof
-//!   generation or submission, so no record of that action is written.
+//!   Self-broadcast gas quotes remain live, but in `estimate` an Editing private broadcaster draft
+//!   with no estimate of its own shows the stand-in estimate card for 0.5 of the stand-in asset,
+//!   on its view only, and stays Editing, so it can't be submitted. Whatever asset the form
+//!   holds, an approved Send or Unshield stops with the fixture's error before executor account
+//!   preparation, proof generation or submission, so no record of that action is written.
 //! - `sponsored-signers` lets the Private tab's Send offer the same stand-in 1.0 as
 //!   `delivery:`, so the signer picker of Self-broadcast funded by Block builder sponsorship
 //!   can be looked at on an unfunded wallet. The network's private session must be started.

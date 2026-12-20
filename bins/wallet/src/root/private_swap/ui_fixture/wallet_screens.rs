@@ -499,13 +499,17 @@ impl WalletRoot {
     }
 
     /// The fee tokens Send and Unshield offer on `chain_id` in a `delivery:estimate`,
-    /// `delivery:pin-conflict` or `hints:` mode: only the stand-in estimate's, 1000 of it
-    /// spendable, with one eligible broadcaster, so the form's Submit is enabled. A paired Gateway
-    /// client's private broadcaster drafts get the same option in place of the wallet's own fee
-    /// tokens. `None` in every other mode.
+    /// `delivery:pin-conflict` or `hints:` mode: the stand-in estimate's, 1000 of it spendable,
+    /// with one eligible broadcaster, so the form's Submit is enabled. `delivery:estimate` also
+    /// offers the network's wrapped native token, the stand-in Send asset's, 1.0 of it spendable,
+    /// with one eligible broadcaster, so choosing it shows Send's fee mode. A form opens with the
+    /// stand-in USDC selected. A paired Gateway client's private broadcaster drafts get the same
+    /// options in place of the wallet's own fee tokens. `None` in every other mode.
     pub(in crate::root) fn ui_fixture_fee_token_options(
+        &self,
         chain_id: u64,
     ) -> Option<Vec<crate::root::public_broadcaster::PublicBroadcasterFeeTokenOption>> {
+        use crate::root::public_broadcaster::PublicBroadcasterFeeTokenOption;
         if !matches!(
             mode(),
             Some(Mode::Delivery(Delivery::Estimate | Delivery::PinConflict) | Mode::Hints(_))
@@ -513,18 +517,73 @@ impl WalletRoot {
             return None;
         }
         let fee_token = stand_in_fee_token(chain_id);
-        Some(vec![
-            crate::root::public_broadcaster::PublicBroadcasterFeeTokenOption {
-                token: fee_token.token,
-                label: fee_token.symbol.to_owned(),
-                decimals: Some(fee_token.decimals),
-                max_spendable: U256::from(1000)
-                    * U256::from(10).pow(U256::from(fee_token.decimals)),
+        let mut options = vec![PublicBroadcasterFeeTokenOption {
+            token: fee_token.token,
+            label: fee_token.symbol.to_owned(),
+            decimals: Some(fee_token.decimals),
+            max_spendable: U256::from(1000) * U256::from(10).pow(U256::from(fee_token.decimals)),
+            eligible_broadcaster_count: 1,
+            icon_path: token_icon_asset_path(fee_token.chain_id, &fee_token.token)
+                .map(WalletIconSource::embedded),
+        }];
+        let wrapped_native = self
+            .effective_chain_configs
+            .get(chain_id)
+            .and_then(|chain| chain.wrapped_native_token)
+            .filter(|_| matches!(mode(), Some(Mode::Delivery(Delivery::Estimate))));
+        options.extend(wrapped_native.map(|token| {
+            let asset = super::wallet_stand_ins::stand_in_asset(chain_id, token);
+            PublicBroadcasterFeeTokenOption {
+                token,
+                label: asset.label,
+                decimals: asset.decimals,
+                max_spendable: asset.total,
                 eligible_broadcaster_count: 1,
-                icon_path: token_icon_asset_path(fee_token.chain_id, &fee_token.token)
-                    .map(WalletIconSource::embedded),
-            },
-        ])
+                icon_path: token_icon_asset_path(chain_id, &token).map(WalletIconSource::embedded),
+            }
+        }));
+        Some(options)
+    }
+
+    /// The stand-in estimate that a paired Gateway client's private broadcaster draft on
+    /// `chain_id` shows in `delivery:estimate` while it is Editing without an estimate of its own:
+    /// the stand-in broadcaster estimate for 0.5 of the stand-in asset, with an input that carries
+    /// that asset and `recipient`, the only fields the draft's estimate display reads. `None` in
+    /// every other mode, or where the network has no wrapped native token.
+    pub(in crate::root) fn ui_fixture_gateway_draft_estimate(
+        &self,
+        chain_id: u64,
+        recipient: &str,
+    ) -> Option<(
+        crate::root::private_action::PrivateEstimateInput,
+        wallet_ops::PublicBroadcasterCostEstimate,
+    )> {
+        if !matches!(mode(), Some(Mode::Delivery(Delivery::Estimate))) {
+            return None;
+        }
+        let wrapped_native = self
+            .effective_chain_configs
+            .get(chain_id)?
+            .wrapped_native_token?;
+        let asset = super::wallet_stand_ins::stand_in_asset(chain_id, wrapped_native);
+        let (fee_token, estimate) = stand_in_cost_estimate(&asset);
+        let input = crate::root::private_action::PrivateEstimateInput {
+            custom_fee_amount: None,
+            asset,
+            recipient: recipient.to_owned(),
+            amount: String::new(),
+            broadcaster: crate::root::broadcaster_picker::BroadcasterChoice::Random,
+            shown_broadcaster: None,
+            refused_broadcasters: Vec::new(),
+            input_pin: None,
+            executor_operation: None,
+            fee_token,
+            fee_mode: estimate.fee_mode,
+            allow_out_of_range: false,
+            favorites_only: false,
+            output: crate::root::private_action::PrivateEstimateOutput::Send,
+        };
+        Some((input, estimate))
     }
 }
 

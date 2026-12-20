@@ -302,12 +302,18 @@ fn review_focus_moves_to_the_form_when_the_line_hides(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| {
         amount.focus(window, cx);
-        window.focus_next(cx);
+        // The Submit row's fee mode toggle comes before Review.
+        for _ in 0..4 {
+            if review.is_focused(window) {
+                break;
+            }
+            window.focus_next(cx);
+        }
         window.draw(cx).clear(cx);
     });
     assert!(
         cx.update(|window, _| review.is_focused(window)),
-        "Tab moves from the amount to Review"
+        "Tab reaches Review from the amount"
     );
 
     cx.update(|_, cx| {

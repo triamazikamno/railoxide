@@ -805,7 +805,6 @@ impl GatewayView {
                 ui::private_action::fee_token_control(
                     Select::new(&private.fee).disabled(private.fee_choices.is_empty()),
                 ),
-                None,
                 {
                     let root = cx.entity();
                     move |event, window, cx| {
@@ -868,7 +867,10 @@ impl GatewayView {
                         "private-fee-breakdown",
                         text(estimate, "transaction_fee"),
                         rows(&estimate["fee_breakdown"]),
-                        text(estimate, "network_gas"),
+                        ui::private_action::FeeBreakdownNotes {
+                            network_gas: text(estimate, "network_gas"),
+                            shape: text(estimate, "shape"),
+                        },
                         private.breakdown_open,
                         None,
                         {
@@ -887,7 +889,6 @@ impl GatewayView {
                             }
                         },
                     ),
-                    text(estimate, "shape"),
                     "private-refresh-estimate",
                     current.is_none_or(|draft| draft.status == "estimating"),
                     {

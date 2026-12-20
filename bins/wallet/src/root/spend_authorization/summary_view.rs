@@ -179,7 +179,7 @@ fn render_spend_authorization_privacy_hints(
     hints: &AmountPrivacyPresentation,
     cx: &App,
 ) -> gpui::Div {
-    render_amount_privacy_hints("wallet-spend-auth-privacy", hints, None, cx)
+    render_amount_privacy_hints("wallet-spend-auth-privacy", hints, None, None, cx)
 }
 
 /// A change's text at the small size: in the danger colour when adverse, else the success

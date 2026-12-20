@@ -120,7 +120,7 @@ impl WalletRoot {
         // Debug UI fixture: `delivery:estimate` and `pin-conflict` offer the stand-in fee token.
         #[cfg(debug_assertions)]
         {
-            if let Some(options) = Self::ui_fixture_fee_token_options(chain_id) {
+            if let Some(options) = self.ui_fixture_fee_token_options(chain_id) {
                 return options;
             }
         }

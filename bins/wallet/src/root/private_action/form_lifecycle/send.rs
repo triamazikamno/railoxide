@@ -54,6 +54,7 @@ impl WalletRoot {
             review_locked_notes_focus: cx.focus_handle(),
             kind: DeliveryFormKind::Send,
             key,
+            privacy_factors_open: false,
         });
         self.refresh_public_broadcaster_anchor(DeliveryFormKind::Send, key, cx);
         self.schedule_public_broadcaster_cost_estimate(DeliveryFormKind::Send, key, cx);
@@ -265,7 +266,7 @@ impl WalletRoot {
                 fee_mode: FeeHandlingMode::DeductFromAmount,
                 allow_suspicious_broadcasters: self.default_allow_suspicious_broadcasters,
                 favorites_only_broadcasters: false,
-                transaction_fee_breakdown_open: true,
+                transaction_fee_breakdown_open: false,
                 pending_programmatic_amount_input: None,
                 cost_estimate_pending: false,
                 estimating_cost: false,

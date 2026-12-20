@@ -61,7 +61,7 @@ pub(super) fn setup_route_settings(
             });
         },
     );
-    ui::private_action::broadcaster_settings_fields(
+    ui::private_action::broadcaster_settings(
         settings_id,
         ui::private_action::BroadcasterSettings {
             allow_out_of_range: route.allow_out_of_range,
@@ -72,7 +72,6 @@ pub(super) fn setup_route_settings(
             disabled: route.busy,
         },
         fee_token,
-        None,
         move |event, window, cx| {
             view.update(cx, |view, cx| {
                 if matches!(event, Event::ChooseSpecific) {

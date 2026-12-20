@@ -203,7 +203,7 @@ pub(super) fn resolve_private_draft_contact(
     Ok(address)
 }
 
-fn private_estimate_display(
+pub(super) fn private_estimate_display(
     root: &WalletRoot,
     input: &PrivateEstimateInput,
     estimate: &PublicBroadcasterCostEstimate,

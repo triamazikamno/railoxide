@@ -940,3 +940,99 @@ fn first_fee_row_starts_an_idle_public_broadcaster_estimate(cx: &mut gpui::TestA
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+type FilterEvents =
+    std::rc::Rc<std::cell::RefCell<Vec<(usize, ui::private_action::BroadcasterSettingsEvent)>>>;
+
+/// Two `broadcaster_settings` in one window, each recording its own events.
+struct TwoBroadcasterSettings {
+    fee_token_focus: [gpui::FocusHandle; 2],
+    events: FilterEvents,
+}
+
+impl gpui::Render for TwoBroadcasterSettings {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        use gpui_kit::TestSupportExt as _;
+        gpui::div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children((0..2).map(|index| {
+                let events = self.events.clone();
+                ui::private_action::broadcaster_settings(
+                    ["first-settings", "second-settings"][index],
+                    ui::private_action::BroadcasterSettings {
+                        allow_out_of_range: false,
+                        favorites_only: false,
+                        random_selected: true,
+                        specific_label: String::new(),
+                        candidate_count: 1,
+                        disabled: false,
+                    },
+                    gpui::div()
+                        .id("fee-token")
+                        .test_support()
+                        .track_focus(&self.fee_token_focus[index])
+                        .h_8(),
+                    move |event, _, _| events.borrow_mut().push((index, event)),
+                )
+            }))
+    }
+}
+
+/// The swap setup popover shows an Origin and a Destination `broadcaster_settings` side by side.
+/// A row of one's filter menu must toggle that one's filter even after focus moved into the
+/// other, since Tab can leave an open menu.
+#[gpui_kit::test]
+fn filter_menu_row_toggles_its_own_broadcaster_settings(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use ui::private_action::BroadcasterSettingsEvent;
+
+    cx.update(gpui_kit::init);
+    let events = FilterEvents::default();
+    let mut focus = None;
+    let (_root, cx) = cx.add_window_view(|window, cx| {
+        let probe = cx.new(|cx| TwoBroadcasterSettings {
+            fee_token_focus: [cx.focus_handle(), cx.focus_handle()],
+            events: events.clone(),
+        });
+        focus = Some(probe.read(cx).fee_token_focus[1].clone());
+        gpui_component::Root::new(probe, window, cx)
+    });
+    let second_fee_token = focus.unwrap();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("first-settings")
+            .click("broadcaster-filters", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some(), "the menu opened");
+        second_fee_token.focus(window, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.within("second-settings").find("fee-token").focused(),
+            Some(true),
+            "focus is inside the second instance"
+        );
+        assert!(
+            window.try_find("popup-menu").is_some(),
+            "the menu stays open"
+        );
+        window.within("popup-menu").click(0_usize, cx);
+    });
+    let events = events.borrow();
+    assert!(
+        matches!(
+            events[..],
+            [(0, BroadcasterSettingsEvent::FavoritesOnly(true))]
+        ),
+        "only the first instance turns Favorites only on; instances fired: {:?}",
+        events.iter().map(|(index, _)| index).collect::<Vec<_>>()
+    );
+}
