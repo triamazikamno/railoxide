@@ -77,10 +77,7 @@ impl WalletRoot {
         let (amount_input, custom_fee_amount, input) = match kind {
             DeliveryFormKind::Send => {
                 let form = self.send_forms.get(&key)?;
-                if form.generating
-                    || form.gateway_execution.is_some()
-                    || form.delivery_mode != DeliveryMode::PublicBroadcaster
-                {
+                if !form.can_edit_broadcaster_fee() {
                     return None;
                 }
                 (
@@ -106,10 +103,7 @@ impl WalletRoot {
             }
             DeliveryFormKind::Unshield => {
                 let form = self.unshield_forms.get(&key)?;
-                if form.generating
-                    || form.gateway_execution.is_some()
-                    || form.delivery_mode != DeliveryMode::PublicBroadcaster
-                {
+                if !form.can_edit_broadcaster_fee() {
                     return None;
                 }
                 (
@@ -200,11 +194,11 @@ impl WalletRoot {
             DeliveryFormKind::Send => self
                 .send_forms
                 .get(&key)
-                .and_then(|form| form.cost_estimate.as_ref()),
+                .and_then(SendFormState::preview_estimate),
             DeliveryFormKind::Unshield => self
                 .unshield_forms
                 .get(&key)
-                .and_then(|form| form.cost_estimate.as_ref()),
+                .and_then(UnshieldFormState::preview_estimate),
         }
         .map(|estimate| estimate.fee_amount);
         let initial = retry

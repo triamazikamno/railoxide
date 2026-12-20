@@ -37,8 +37,8 @@ fn gateway_private_estimate_is_ready(
     })
 }
 
-/// Invalidating re-estimates clear the shown estimate, so one still shown during a refresh is
-/// the retained background kind and stays submittable; the review bounds any newer quote.
+/// Only a background refresh retains a submittable estimate. Manual refresh keeps the
+/// previous estimate separately for display until its replacement arrives.
 pub(in crate::root) const fn broadcaster_estimate_allows_submission(
     estimate: Option<&PublicBroadcasterCostEstimate>,
     _refreshing: bool,

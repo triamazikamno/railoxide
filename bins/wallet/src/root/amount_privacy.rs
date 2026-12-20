@@ -22,10 +22,9 @@ use ui::hint::hint_card;
 use ui::theme::{self, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 use wallet_ops::{
     AmountStatisticsStatus, FeeHandlingMode, NetworkRoute, OwnDeposit, PrivacyLevel, PublicAssetId,
-    PublicBroadcasterCostEstimate, RAILGUN_PROTOCOL_FEE_BPS, RpcTransport, SendHintInput,
-    ShieldHintInput, UnshieldHintInput, UnshieldSender, WalletNetworkMode,
-    amount_statistics_status_for_chain, evaluate_send_hints, evaluate_shield_hints,
-    evaluate_unshield_hints, parse_send_amount, recipient_deposited,
+    RAILGUN_PROTOCOL_FEE_BPS, RpcTransport, SendHintInput, ShieldHintInput, UnshieldHintInput,
+    UnshieldSender, WalletNetworkMode, amount_statistics_status_for_chain, evaluate_send_hints,
+    evaluate_shield_hints, evaluate_unshield_hints, parse_send_amount, recipient_deposited,
     settings::EffectiveChainConfig,
 };
 
@@ -34,9 +33,9 @@ use crate::assets::RailgunActionIcon;
 use super::private_action::{SelfBroadcastFundingMode, effective_delivery_funding_mode};
 use super::ui_helpers::now_unix;
 use super::{
-    ChainUtxoState, DeliveryMode, PublicActionMode, UnshieldAsset, UnshieldAssetKey,
-    UnshieldFormState, WalletRoot, format_send_amount_input, format_unshield_amount_input,
-    public_asset_decimals, public_asset_label, unshield_form_max_label,
+    ChainUtxoState, DeliveryMode, PublicActionMode, UnshieldAsset, UnshieldAssetKey, WalletRoot,
+    format_send_amount_input, format_unshield_amount_input, public_asset_decimals,
+    public_asset_label, unshield_form_max_label,
 };
 
 mod common_amounts;
@@ -402,7 +401,9 @@ impl WalletRoot {
         let chain_id = form.asset.chain_id;
         // A private balance of the base token is already its wrapped token.
         let token = form.asset.token;
-        let estimate = hint_estimate(form);
+        let estimate = form
+            .preview_estimate()
+            .filter(|_| form.delivery_mode == DeliveryMode::PublicBroadcaster);
         // The estimate's own amount and fee choice, which its plan follows.
         let entered_amount_with_deducted_fee = estimate
             .filter(|estimate| {
@@ -545,19 +546,6 @@ impl WalletRoot {
             self.http.network_mode(),
         )
     }
-}
-
-/// The broadcaster estimate whose plan the Unshield hints follow in broadcaster delivery: the
-/// current one, or while a refresh is computed, the one it replaced, so the card keeps its lines.
-fn hint_estimate(form: &UnshieldFormState) -> Option<&PublicBroadcasterCostEstimate> {
-    form.cost_estimate
-        .as_ref()
-        .or_else(|| {
-            form.replaced_estimate
-                .as_ref()
-                .filter(|_| form.estimating_cost)
-        })
-        .filter(|_| form.delivery_mode == DeliveryMode::PublicBroadcaster)
 }
 
 /// The token whose statistics a Shield of `asset` reads: the pool holds a base-token shield as

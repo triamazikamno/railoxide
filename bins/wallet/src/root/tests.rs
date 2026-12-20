@@ -58,6 +58,52 @@ use helpers::*;
 pub(super) use helpers::{fee_row, unshield_utxo_output, wallet_view_root};
 pub(super) use pool::start_ready_session;
 
+pub(super) fn test_broadcaster_estimate(
+    token: Address,
+) -> wallet_ops::PublicBroadcasterCostEstimate {
+    let candidate = wallet_ops::public_broadcaster_candidates(
+        &[fee_row(1, token, "quote")],
+        1,
+        token,
+        SystemTime::now(),
+        wallet_ops::BroadcasterFeePolicy::default(),
+        None,
+    )
+    .pop()
+    .unwrap();
+    public_broadcaster_cost_estimate(candidate)
+}
+
+pub(super) fn test_broadcaster_submission(
+    estimate: &PublicBroadcasterCostEstimate,
+    result: PublicBroadcasterResultKind,
+) -> PublicBroadcasterSubmissionResult {
+    PublicBroadcasterSubmissionResult {
+        broadcaster: estimate.broadcaster.clone(),
+        action_token: estimate.action_token,
+        fee_token: estimate.fee_token,
+        entered_amount: estimate.entered_amount,
+        receiver_amount: estimate.receiver_amount,
+        recipient_amount: estimate.recipient_amount,
+        total_private_spend: estimate.total_private_spend,
+        fee_amount: estimate.fee_amount,
+        protocol_fee_amount: estimate.protocol_fee_amount,
+        protocol_fee_bps: estimate.protocol_fee_bps,
+        fee_mode: estimate.fee_mode,
+        gas_limit: estimate.gas_limit,
+        min_gas_price: estimate.min_gas_price,
+        transaction_count: estimate.transaction_count,
+        input_count: estimate.input_count,
+        private_output_count: estimate.private_output_count,
+        public_output_count: estimate.public_output_count,
+        relay_call_count: estimate.relay_call_count,
+        uses_relay_adapt: estimate.uses_relay_adapt,
+        result,
+        native_top_up: estimate.native_top_up.clone(),
+        payload_inputs: None,
+    }
+}
+
 #[gpui_kit::test]
 fn global_shortcuts_use_secondary_modifier(cx: &mut gpui::TestAppContext) {
     use std::{cell::Cell, rc::Rc};

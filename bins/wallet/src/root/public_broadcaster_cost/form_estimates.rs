@@ -75,11 +75,9 @@ impl WalletRoot {
                 let Some(form) = root.send_forms.get_mut(&key) else {
                     return;
                 };
-                if form.estimate_id != estimate_id {
+                if !form.finish_broadcaster_estimate(estimate_id) {
                     return;
                 }
-                form.cost_estimate_pending = false;
-                form.estimating_cost = false;
                 form.input_pin_conflict = input_pin_conflict(&result);
                 let picker_context = match result {
                     Ok(estimate) => {
@@ -202,11 +200,9 @@ impl WalletRoot {
                 let Some(form) = root.unshield_forms.get_mut(&key) else {
                     return;
                 };
-                if form.estimate_id != estimate_id {
+                if !form.finish_broadcaster_estimate(estimate_id) {
                     return;
                 }
-                form.cost_estimate_pending = false;
-                form.estimating_cost = false;
                 form.input_pin_conflict = input_pin_conflict(&result);
                 let picker_context = match result {
                     Ok(estimate) => {

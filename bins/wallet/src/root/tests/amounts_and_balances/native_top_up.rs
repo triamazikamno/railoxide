@@ -40,32 +40,12 @@ fn native_top_up_plan_display_and_request_use_fixed_native_amount() {
         Some(wallet_ops::DesktopNativeTopUpRequest)
     );
 
-    let result = PublicBroadcasterSubmissionResult {
-        broadcaster: estimate.broadcaster.clone(),
-        action_token: estimate.action_token,
-        fee_token: estimate.fee_token,
-        entered_amount: estimate.entered_amount,
-        receiver_amount: estimate.receiver_amount,
-        recipient_amount: estimate.recipient_amount,
-        total_private_spend: estimate.total_private_spend,
-        fee_amount: estimate.fee_amount,
-        protocol_fee_amount: estimate.protocol_fee_amount,
-        protocol_fee_bps: estimate.protocol_fee_bps,
-        fee_mode: estimate.fee_mode,
-        gas_limit: estimate.gas_limit,
-        min_gas_price: estimate.min_gas_price,
-        transaction_count: estimate.transaction_count,
-        input_count: estimate.input_count,
-        private_output_count: estimate.private_output_count,
-        public_output_count: estimate.public_output_count,
-        relay_call_count: estimate.relay_call_count,
-        uses_relay_adapt: estimate.uses_relay_adapt,
-        result: PublicBroadcasterResultKind::Submitted {
+    let result = test_broadcaster_submission(
+        &estimate,
+        PublicBroadcasterResultKind::Submitted {
             tx_hash: alloy::primitives::B256::repeat_byte(0xab),
         },
-        native_top_up: estimate.native_top_up.clone(),
-        payload_inputs: None,
-    };
+    );
     let display = PublicBroadcasterCostDisplay::from_result(&result, None, None);
     assert_eq!(
         display.native_top_up_recipient_suffix(),

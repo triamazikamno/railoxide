@@ -13,14 +13,13 @@ pub(super) use ui::broadcaster_picker::{
     broadcaster_picker_group_element_id, render_broadcaster_picker_row,
 };
 
-use crate::assets::CHEVRONS_DOWN_ICON_PATH;
 use alloy::primitives::U256;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Pixels, Render,
     SharedString, Size, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
-    Icon, IndexPath, WindowExt,
+    IndexPath, WindowExt,
     input::{InputEvent, InputState},
     list::{ListDelegate, ListItem, ListState},
     separator::Separator,
@@ -44,7 +43,7 @@ use wallet_ops::{
 use super::retry::retry_backoff_delay;
 use super::{
     DeliveryFormKind, DeliveryMode, PRIVATE_ASSET_LIST_WIDTH, UnshieldAssetKey, WalletRoot,
-    dialogs::render_broadcaster_picker_dialog_content,
+    dialogs::{render_broadcaster_picker_dialog_content, scroll_for_more_hint},
     private_action::{PrivateEstimateInput, PrivateEstimateOutput, PrivateEstimateRequest},
     token_display_label, token_display_metadata,
 };
@@ -155,17 +154,11 @@ impl Render for BroadcasterPickerScrollIndicator {
             .left(px(12.0))
             .bottom(px(10.0))
             .when(visible, |this| {
-                this.flex()
-                    .items_center()
-                    .gap_1()
-                    .px(px(7.0))
+                this.px(px(7.0))
                     .py(px(4.0))
                     .rounded_md()
                     .bg(rgb(theme::SURFACE_ELEVATED))
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child(Icon::empty().path(CHEVRONS_DOWN_ICON_PATH).size(px(15.0)))
-                    .child("Scroll for more")
+                    .child(scroll_for_more_hint())
             })
     }
 }

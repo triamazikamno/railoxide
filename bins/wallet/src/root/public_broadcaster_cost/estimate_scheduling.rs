@@ -9,28 +9,32 @@ impl WalletRoot {
         key: UnshieldAssetKey,
         cx: &mut Context<'_, Self>,
     ) {
-        match kind {
-            DeliveryFormKind::Send => {
-                if let Some(form) = self.send_forms.get_mut(&key) {
-                    form.shown_broadcaster = None;
-                }
-                self.schedule_public_broadcaster_cost_estimate(kind, key, cx);
-            }
-            DeliveryFormKind::Unshield => {
-                let replaced = self.unshield_forms.get_mut(&key).and_then(|form| {
-                    form.shown_broadcaster = None;
-                    form.cost_estimate.clone()
-                });
-                self.schedule_public_broadcaster_cost_estimate(kind, key, cx);
-                // While the new estimate is computed, the privacy hints keep the old plan.
-                if let Some(form) = self
-                    .unshield_forms
+        // Keep the full card in the scrollable form without leaving a submittable quote.
+        macro_rules! reroll {
+            ($forms:ident) => {{
+                let Some(replaced) = self
+                    .$forms
                     .get_mut(&key)
-                    .filter(|form| form.estimating_cost)
-                {
-                    form.replaced_estimate = replaced;
+                    .and_then(|form| form.take_estimate_for_refresh())
+                else {
+                    return;
+                };
+                self.schedule_public_broadcaster_cost_estimate(kind, key, cx);
+                if let Some(form) = self.$forms.get_mut(&key) {
+                    #[cfg(debug_assertions)]
+                    if crate::root::private_swap::ui_fixture_holds_delivery() {
+                        form.estimating_cost = true;
+                        cx.notify();
+                    }
+                    if form.estimating_cost {
+                        form.replaced_estimate = Some(replaced);
+                    }
                 }
-            }
+            }};
+        }
+        match kind {
+            DeliveryFormKind::Send => reroll!(send_forms),
+            DeliveryFormKind::Unshield => reroll!(unshield_forms),
         }
     }
 
@@ -76,6 +80,7 @@ impl WalletRoot {
                     if !retain_shown {
                         form.cost_estimate = None;
                     }
+                    form.replaced_estimate = None;
                     form.cost_estimate_pending = false;
                     form.estimating_cost = false;
                     form.error = None;
@@ -142,6 +147,7 @@ impl WalletRoot {
                 if let Some(form) = self.send_forms.get_mut(&key) {
                     form.estimate_id = estimate_id;
                     form.cost_estimate = None;
+                    form.replaced_estimate = None;
                     form.cost_estimate_pending = true;
                     form.estimating_cost = false;
                     form.error = None;

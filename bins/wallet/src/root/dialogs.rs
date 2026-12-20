@@ -1,4 +1,6 @@
-use gpui::{App, Entity, IntoElement, ParentElement, Pixels, Styled, div, px, rgb};
+use gpui::{
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, div, px, rgb,
+};
 use gpui_component::{
     Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonGroup},
@@ -9,7 +11,7 @@ use gpui_component::{
 use ui::controls::app_input;
 use ui::theme;
 
-use crate::assets::{GROUP_ICON_PATH, LIST_ICON_PATH};
+use crate::assets::{CHEVRONS_DOWN_ICON_PATH, GROUP_ICON_PATH, LIST_ICON_PATH};
 
 use super::WalletRoot;
 use super::broadcaster_picker::{
@@ -35,6 +37,19 @@ impl PublicAccountDialogKind {
             Self::EditLabel => "Edit account label",
         }
     }
+}
+
+pub(super) fn scroll_for_more_hint() -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .opacity(0.85)
+        .text_size(px(11.0))
+        .text_color(rgb(theme::TEXT_MUTED))
+        .debug_selector(|| "scroll-for-more".into())
+        .child(Icon::empty().path(CHEVRONS_DOWN_ICON_PATH).size(px(15.0)))
+        .child("Scroll for more")
 }
 
 pub(super) fn render_broadcaster_picker_dialog_content(

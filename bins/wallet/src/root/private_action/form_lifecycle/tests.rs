@@ -246,6 +246,8 @@ fn form_controls_reach_their_own_form(kind: DeliveryFormKind, cx: &mut gpui::Tes
         DeliveryFormKind::Unshield => root.open_unshield_form(asset, window, cx),
     });
     assert_controls_reach_form(kind, key, &root, cx);
+    assert_dialog_stays_put_on_estimate_failure(kind, key, &root, cx);
+    assert_refresh_preserves_scroll(kind, key, &root, cx);
 
     cx.update(|window, _| window.remove_window());
     runtime.block_on(async {
@@ -257,6 +259,255 @@ fn form_controls_reach_their_own_form(kind: DeliveryFormKind, cx: &mut gpui::Tes
     drop(entered);
     drop(runtime);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+/// A tall estimate error should scroll within the form instead of pushing it up under the pointer.
+fn assert_dialog_stays_put_on_estimate_failure(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let draw_dialog = |cx: &mut gpui::VisualTestContext| {
+        // The first frame measures overflow, the next shows or hides the hint.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.debug_bounds("dialog-0").unwrap()
+    };
+    let before = draw_dialog(cx);
+    assert!(cx.debug_bounds("scroll-for-more").is_none());
+    root.update(cx, |root, cx| {
+        let error = Some("Estimate failed\n".repeat(100).into());
+        match kind {
+            DeliveryFormKind::Send => root.send_forms.get_mut(&key).unwrap().error = error,
+            DeliveryFormKind::Unshield => root.unshield_forms.get_mut(&key).unwrap().error = error,
+        }
+        cx.notify();
+    });
+    let after = draw_dialog(cx);
+    assert!(after.size.height > before.size.height);
+    // GPUI can round a fractional origin differently as the surface changes height.
+    assert!((after.top() - before.top()).abs() <= px(1.0));
+
+    assert!(cx.debug_bounds("scroll-for-more").is_some());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: after.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-5_000.0))),
+        ..Default::default()
+    });
+    draw_dialog(cx);
+    assert!(cx.debug_bounds("scroll-for-more").is_none());
+}
+
+macro_rules! with_form {
+    ($root:expr, $kind:expr, $key:expr, |$form:ident| $body:expr) => {
+        match $kind {
+            DeliveryFormKind::Send => {
+                let $form = $root.send_forms.get_mut(&$key).unwrap();
+                $body
+            }
+            DeliveryFormKind::Unshield => {
+                let $form = $root.unshield_forms.get_mut(&$key).unwrap();
+                $body
+            }
+        }
+    };
+}
+
+/// A shorter loading card would clamp the scroll offset and push Submit down the screen.
+fn assert_refresh_preserves_scroll(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.simulate_resize(gpui::size(px(1000.), px(620.)));
+    root.update_in(cx, |root, window, cx| {
+        let recipient = match kind {
+            DeliveryFormKind::Send => root
+                .view_session
+                .as_ref()
+                .unwrap()
+                .receive_address()
+                .unwrap(),
+            DeliveryFormKind::Unshield => Address::repeat_byte(0x33).to_string(),
+        };
+        seed_refresh_broadcasters(root, key);
+        with_form!(root, kind, key, |form| {
+            form.recipient_input
+                .update(cx, |input, cx| input.set_value(recipient, window, cx));
+            form.amount_input.update(cx, |input, cx| {
+                input.set_value("0.0000000000000001", window, cx);
+            });
+            form.error = None;
+            form.selected_fee_token = key.token;
+            form.transaction_fee_breakdown_open = true;
+            form.cost_estimate = Some(crate::root::tests::test_broadcaster_estimate(key.token));
+        });
+        cx.notify();
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.debug_bounds(match kind {
+            DeliveryFormKind::Send => "send-generate",
+            DeliveryFormKind::Unshield => "unshield-generate",
+        })
+        .unwrap()
+        .top()
+    };
+    draw(cx);
+    let position = cx.debug_bounds("dialog-0").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-5_000.0))),
+        ..Default::default()
+    });
+    let before = draw(cx);
+    root.update(cx, |root, cx| {
+        root.reroll_public_broadcaster_cost_estimate(kind, key, cx);
+        with_form!(root, kind, key, |form| {
+            assert!(form.estimating_cost);
+            assert!(!broadcaster_estimate_allows_submission(
+                form.cost_estimate.as_ref(),
+                form.estimating_cost
+            ));
+        });
+    });
+    assert_eq!(draw(cx), before);
+    assert_fee_editor_waits_for_random_refresh(kind, key, root, cx);
+}
+
+fn seed_refresh_broadcasters(root: &WalletRoot, key: UnshieldAssetKey) {
+    const OTHER: &str = "0zk1qykzjxctynyz4z43pukckpv43jyzhyvy0ehrd5wuc54l5enqf9qfrrv7j6fe3z53la7enqphqvxys9aqyp9xx0km95ehqslx8apmu8l7anc7emau4tvsultrkvd";
+    let mut other = crate::root::tests::fee_row(key.chain_id, key.token, "other");
+    other.railgun_address = Arc::from(OTHER);
+    other.fee = U256::from(20);
+    let mut monitor = root.monitor_state.write();
+    monitor.upsert_fee(crate::root::tests::fee_row(
+        key.chain_id,
+        key.token,
+        "quote",
+    ));
+    monitor.upsert_fee(other);
+}
+
+/// The two rates make an independent Random pick in the editor unsafe. Even a click queued
+/// before the pencil was disabled must wait for the refreshed broadcaster.
+fn assert_fee_editor_waits_for_random_refresh(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let open_editor = |cx: &mut gpui::VisualTestContext| {
+        root.update_in(cx, |root, window, cx| {
+            root.open_broadcaster_fee_editor(kind, key, None, window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("apply-broadcaster-fee").is_some()
+    };
+    assert!(!open_editor(cx));
+    root.update(cx, |root, cx| {
+        let policy = root.public_broadcaster_fee_policy(false);
+        let candidates = root.current_public_broadcaster_candidates(
+            key.chain_id,
+            key.token,
+            false,
+            false,
+            false,
+            policy,
+        );
+        let eligible = fee_policy_eligible_public_broadcasters(&candidates, policy);
+        assert_eq!(eligible.len(), 2);
+        assert_ne!(eligible[0].fee, eligible[1].fee);
+        let mut refreshed = crate::root::tests::test_broadcaster_estimate(key.token);
+        refreshed.broadcaster = eligible
+            .into_iter()
+            .find(|candidate| candidate.railgun_address != refreshed.broadcaster.railgun_address)
+            .unwrap();
+        with_form!(root, kind, key, |form| {
+            assert!(form.finish_broadcaster_estimate(form.estimate_id));
+            form.shown_broadcaster = Some(refreshed.broadcaster.railgun_address.clone());
+            form.cost_estimate = Some(refreshed);
+        });
+        cx.notify();
+    });
+    assert!(open_editor(cx));
+    cx.simulate_keystrokes("escape");
+    assert_refused_retry_drops_preview(kind, key, root, cx);
+}
+
+/// The current-thread runtime stays parked while the progress dialog closes, so the retry
+/// has claimed the form but cannot have returned its estimate.
+fn assert_refused_retry_drops_preview(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    root.update_in(cx, |root, window, cx| {
+        let (generation, estimate, recipient) = with_form!(root, kind, key, |form| (
+            form.generation_id,
+            form.cost_estimate.clone().unwrap(),
+            form.recipient_input.read(cx).value().to_string(),
+        ));
+        let result = crate::root::tests::test_broadcaster_submission(
+            &estimate,
+            PublicBroadcasterResultKind::Failed {
+                error: "Fee too low".into(),
+            },
+        );
+        root.start_private_broadcaster_progress(
+            kind,
+            key,
+            generation,
+            "TEST".into(),
+            None,
+            recipient,
+            Some(estimate),
+            Duration::from_mins(2),
+            cx,
+        );
+        root.finish_private_broadcaster_progress(
+            kind,
+            key,
+            generation,
+            TransactionGenerationStage::WaitingForBroadcasterResponse,
+            result,
+            cx,
+        );
+        root.show_private_broadcaster_progress_dialog(window, cx);
+    });
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+    };
+    cx.simulate_resize(gpui::size(px(1000.), px(1100.)));
+    click(cx, "progress-retry-custom-fee");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("3");
+    click(cx, "apply-broadcaster-fee");
+    root.update_in(cx, |root, window, cx| {
+        assert!(
+            root.private_broadcaster_progress
+                .as_ref()
+                .unwrap()
+                .refusal_retry_pending
+        );
+        root.close_private_broadcaster_progress_dialog(window, cx);
+        with_form!(root, kind, key, |form| {
+            assert_eq!(form.custom_fee_amount, Some(U256::from(3)));
+            assert!(form.estimating_cost);
+            assert!(
+                form.preview_estimate().is_none(),
+                "old quote exposed as the custom payment"
+            );
+        });
+    });
 }
 
 /// Starts chain 1's session against a closed RPC port and marks the chain ready, which enables
@@ -332,20 +583,6 @@ fn assert_controls_reach_form(
 ) {
     // Only the `kind` form exists, so a control routed to the other kind's handler finds no
     // form, changes nothing, and fails its assertion.
-    macro_rules! form {
-        ($root:expr, |$form:ident| $body:expr) => {
-            match kind {
-                DeliveryFormKind::Send => {
-                    let $form = $root.send_forms.get_mut(&key).unwrap();
-                    $body
-                }
-                DeliveryFormKind::Unshield => {
-                    let $form = $root.unshield_forms.get_mut(&key).unwrap();
-                    $body
-                }
-            }
-        };
-    }
     let (generate, retry) = match kind {
         DeliveryFormKind::Send => ("send-generate", "send-estimate-retry"),
         DeliveryFormKind::Unshield => ("unshield-generate", "unshield-estimate-retry"),
@@ -357,10 +594,12 @@ fn assert_controls_reach_form(
         cx.run_until_parked();
     };
     let has_error = |cx: &mut gpui::VisualTestContext| {
-        root.update(cx, |root, _| form!(root, |form| form.error.is_some()))
+        root.update(cx, |root, _| {
+            with_form!(root, kind, key, |form| form.error.is_some())
+        })
     };
     root.update(cx, |root, cx| {
-        form!(root, |form| form.delivery_mode =
+        with_form!(root, kind, key, |form| form.delivery_mode =
             DeliveryMode::ManualCalldata);
         cx.notify();
     });
@@ -372,7 +611,7 @@ fn assert_controls_reach_form(
     assert!(has_error(cx), "Generate reaches its form");
 
     root.update_in(cx, |root, window, cx| {
-        let amount = form!(root, |form| {
+        let amount = with_form!(root, kind, key, |form| {
             form.error = None;
             form.amount_input.clone()
         });
@@ -384,7 +623,7 @@ fn assert_controls_reach_form(
     assert!(has_error(cx), "amount Enter reaches its form");
 
     root.update(cx, |root, cx| {
-        form!(root, |form| {
+        with_form!(root, kind, key, |form| {
             form.delivery_mode = DeliveryMode::PublicBroadcaster;
             form.cost_estimate = None;
             form.cost_estimate_pending = false;

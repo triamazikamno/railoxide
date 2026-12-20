@@ -84,7 +84,7 @@ pub(in crate::root) fn render_public_broadcaster_cost_estimate(
     transaction_fee_breakdown_open: bool,
     refreshing: bool,
     custom_fee_amount: Option<U256>,
-    fee_editable: bool,
+    edit_action: Option<AnyElement>,
 ) -> gpui::Div {
     let display =
         PublicBroadcasterCostDisplay::from_estimate(asset, estimate, fee_anchor_rate, registry);
@@ -102,10 +102,7 @@ pub(in crate::root) fn render_public_broadcaster_cost_estimate(
             automatic_private_fee_bounds(estimate)
                 .ok()
                 .map(wallet_ops::PublicBroadcasterApprovalBounds::maximum_fee),
-            fee_editable.then(|| {
-                crate::root::private_action::fee_editor::fee_edit_button(root.clone(), kind, key)
-                    .into_any_element()
-            }),
+            edit_action,
         ),
         public_broadcaster_estimate_shape(estimate),
         delivery_element_id(key, kind, "refresh-estimate"),

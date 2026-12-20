@@ -500,8 +500,7 @@ pub(in crate::root) struct UnshieldFormState {
     /// The latest estimate that succeeded. The Max label keeps its maximum until a newer one
     /// succeeds, also while the form re-estimates or after an attempt fails.
     pub(in crate::root) latest_estimate: Option<PublicBroadcasterCostEstimate>,
-    /// The estimate a refresh replaced. While the new one is computed, the privacy hints keep
-    /// its plan instead of dropping the lines that need one.
+    /// Display only during a manual refresh. Submission requires `cost_estimate`.
     pub(in crate::root) replaced_estimate: Option<PublicBroadcasterCostEstimate>,
     /// The Random broadcaster the estimate card showed; re-estimates keep it until a re-roll.
     pub(in crate::root) shown_broadcaster: Option<String>,
@@ -561,6 +560,8 @@ pub(in crate::root) struct SendFormState {
     /// The latest estimate that succeeded. The Max label keeps its maximum until a newer one
     /// succeeds, also while the form re-estimates or after an attempt fails.
     pub(in crate::root) latest_estimate: Option<PublicBroadcasterCostEstimate>,
+    /// Display only during a manual refresh. Submission requires `cost_estimate`.
+    pub(in crate::root) replaced_estimate: Option<PublicBroadcasterCostEstimate>,
     /// The Random broadcaster the estimate card showed; re-estimates keep it until a re-roll.
     pub(in crate::root) shown_broadcaster: Option<String>,
     /// Broadcasters that refused this form's submission; Random estimates skip them.
@@ -578,3 +579,69 @@ pub(in crate::root) struct SendFormState {
     pub(in crate::root) error: Option<Arc<str>>,
     pub(in crate::root) result: Option<SendResult>,
 }
+
+macro_rules! impl_estimate_preview {
+    ($form:ty) => {
+        impl $form {
+            /// Both the shortcut and the card button refresh only a visible, idle estimate.
+            pub(in crate::root) fn take_estimate_for_refresh(
+                &mut self,
+            ) -> Option<PublicBroadcasterCostEstimate> {
+                if self.generating
+                    || self.estimating_cost
+                    || !super::should_render_public_broadcaster_cost_preview(
+                        self.delivery_mode,
+                        self.result.is_some(),
+                        self.error.is_some(),
+                    )
+                {
+                    return None;
+                }
+                let estimate = self.cost_estimate.take()?;
+                self.shown_broadcaster = None;
+                Some(estimate)
+            }
+
+            /// Only the matching request may retire the preview. A later retry also sets
+            /// `estimating_cost`, but must never bring back the quote this refresh replaced.
+            pub(in crate::root) fn finish_broadcaster_estimate(
+                &mut self,
+                estimate_id: u64,
+            ) -> bool {
+                if self.estimate_id != estimate_id {
+                    return false;
+                }
+                self.cost_estimate_pending = false;
+                self.estimating_cost = false;
+                self.replaced_estimate = None;
+                true
+            }
+
+            /// During a manual Random refresh the preview belongs to the previous broadcaster.
+            /// A separate editor estimate would make its own random choice.
+            pub(super) fn can_edit_broadcaster_fee(&self) -> bool {
+                let rerolling = self.broadcaster_choice == BroadcasterChoice::Random
+                    && self.estimating_cost
+                    && self.replaced_estimate.is_some();
+                self.delivery_mode == DeliveryMode::PublicBroadcaster
+                    && !self.generating
+                    && self.gateway_execution.is_none()
+                    && !rerolling
+            }
+
+            /// The card, fee editor and privacy hints follow the same displayed estimate.
+            pub(in crate::root) fn preview_estimate(
+                &self,
+            ) -> Option<&PublicBroadcasterCostEstimate> {
+                self.cost_estimate.as_ref().or_else(|| {
+                    self.replaced_estimate
+                        .as_ref()
+                        .filter(|_| self.estimating_cost)
+                })
+            }
+        }
+    };
+}
+
+impl_estimate_preview!(SendFormState);
+impl_estimate_preview!(UnshieldFormState);

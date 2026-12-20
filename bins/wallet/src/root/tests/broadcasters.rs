@@ -819,17 +819,7 @@ fn broadcaster_submission_accepts_a_shown_estimate_during_background_refresh() {
         broadcaster_estimate_allows_submission, broadcaster_input_pin_conflict_awaits_choice,
     };
     let token = Address::repeat_byte(1);
-    let candidate = wallet_ops::public_broadcaster_candidates(
-        &[fee_row(1, token, "quote")],
-        1,
-        token,
-        SystemTime::now(),
-        wallet_ops::BroadcasterFeePolicy::default(),
-        None,
-    )
-    .pop()
-    .unwrap();
-    let estimate = public_broadcaster_cost_estimate(candidate);
+    let estimate = test_broadcaster_estimate(token);
 
     assert!(!broadcaster_estimate_allows_submission(None, false));
     assert!(broadcaster_estimate_allows_submission(

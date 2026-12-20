@@ -271,6 +271,7 @@ impl WalletRoot {
                 estimating_cost: false,
                 cost_estimate: None,
                 latest_estimate: None,
+                replaced_estimate: None,
                 shown_broadcaster: None,
                 refused_broadcasters: Vec::new(),
                 input_pin: None,

@@ -124,6 +124,7 @@ fn render_refused_broadcaster_step_action(
                 delivery_element_id(key, kind, "progress-retry-custom-fee"),
                 "Retry with custom fee…",
             )
+            .debug_selector(|| "progress-retry-custom-fee".into())
             .small()
             .outline()
             .disabled(pending)

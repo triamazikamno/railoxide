@@ -408,9 +408,9 @@
 //!   The forms' scheduled broadcaster and sponsorship estimates don't run, and sync snapshots
 //!   leave the forms alone, so Retry changes nothing.
 //!   Editing an input still clears the estimate, error, result or sponsored card, as on any form,
-//!   and Max, the broadcaster filters, Random or Specific, favoriting or blocking a broadcaster and
-//!   the estimate's refresh or F5 drop the stand-in estimate too, with nothing in its place;
-//!   reopening the form restores the state. Other estimates stay live: the broadcaster picker and
+//!   and Max, the broadcaster filters, Random or Specific and favoriting or blocking a broadcaster
+//!   drop the stand-in estimate too. Manual refresh holds the card with its spinner and disables
+//!   Submit. Reopening the form restores the state. Other estimates stay live: the broadcaster picker and
 //!   the fee editor can estimate on a Ready chain with a live broadcaster for the fee token, and
 //!   show the result only in that picker or editor. A paired Gateway client's draft estimates and
 //!   Self-broadcast gas quotes remain live. Whatever asset the form holds, an approved Send or

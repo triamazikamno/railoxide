@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{prelude::FluentBuilder as _, rgb};
+use gpui::{IntoElement, prelude::FluentBuilder as _, rgb};
 use gpui_component::alert::AlertVariant;
 use ui::theme;
 
@@ -65,8 +65,10 @@ struct DeliveryFormView<'a> {
     broadcaster_choice: &'a BroadcasterChoice,
     selected_fee_token: Address,
     cost_estimate: Option<&'a PublicBroadcasterCostEstimate>,
+    preview_estimate: Option<&'a PublicBroadcasterCostEstimate>,
     cost_estimate_pending: bool,
     estimating_cost: bool,
+    can_edit_broadcaster_fee: bool,
     custom_fee_amount: Option<U256>,
     transaction_fee_breakdown_open: bool,
     pin_conflict_awaits_choice: bool,
@@ -111,8 +113,10 @@ macro_rules! delivery_form_view {
             broadcaster_choice: &$form.broadcaster_choice,
             selected_fee_token: $form.selected_fee_token,
             cost_estimate: $form.cost_estimate.as_ref(),
+            preview_estimate: $form.preview_estimate(),
             cost_estimate_pending: $form.cost_estimate_pending,
             estimating_cost: $form.estimating_cost,
+            can_edit_broadcaster_fee: $form.can_edit_broadcaster_fee(),
             custom_fee_amount: $form.custom_fee_amount,
             transaction_fee_breakdown_open: $form.transaction_fee_breakdown_open,
             pin_conflict_awaits_choice: broadcaster_input_pin_conflict_awaits_choice(
@@ -742,7 +746,7 @@ impl WalletRoot {
     }
 
     fn render_cost_preview(&self, view: &DeliveryFormView<'_>) -> Option<gpui::Div> {
-        if let Some(estimate) = view.cost_estimate {
+        if let Some(estimate) = view.preview_estimate {
             let anchor_rate = self
                 .public_broadcaster_anchor_cache
                 .cached_rate(view.asset.chain_id, estimate.fee_token);
@@ -758,7 +762,11 @@ impl WalletRoot {
                 view.transaction_fee_breakdown_open,
                 view.estimating_cost,
                 view.custom_fee_amount,
-                !view.generating && !view.gateway_executing,
+                (!view.generating && !view.gateway_executing).then(|| {
+                    super::fee_editor::fee_edit_button(view.root.clone(), view.kind, view.key)
+                        .disabled(!view.can_edit_broadcaster_fee)
+                        .into_any_element()
+                }),
             ))
         } else {
             public_broadcaster_cost_status(view.cost_estimate_pending, view.estimating_cost).map(
@@ -953,7 +961,7 @@ impl DeliveryFormView<'_> {
     fn custom_fee_row_visible(&self) -> bool {
         self.delivery_mode == DeliveryMode::PublicBroadcaster
             && self.custom_fee_amount.is_some()
-            && (self.cost_estimate.is_none() || self.error.is_some())
+            && (self.preview_estimate.is_none() || self.error.is_some())
             && !self.generating
             && !self.gateway_executing
             && !self.has_result

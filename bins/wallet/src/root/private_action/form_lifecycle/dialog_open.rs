@@ -1,5 +1,10 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::root::dialogs::scroll_for_more_hint;
+use gpui_component::{
+    ActiveTheme as _, dialog::DialogTitle, scroll::ScrollableElement as _, window_paddings,
+};
+use std::cell::Cell;
 
 impl WalletRoot {
     pub(in crate::root) fn open_private_action_dialog(
@@ -10,90 +15,93 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let root = cx.entity();
+        let show_hint = Rc::new(Cell::new(false));
         window.open_wallet_dialog(cx, move |dialog, window, cx| {
             let dialog_width = (window.viewport_size().width * 0.92).min(PRIVATE_ASSET_LIST_WIDTH);
             let content_width = secondary_dialog_content_width(dialog_width);
-            let max_height = window.viewport_size().height * 0.88;
             let close_root = root.clone();
-            let content_root = root.clone();
-            let refresh_root = root.clone();
+            let show_hint = show_hint.clone();
             root.update(cx, |root, cx| {
                 root.sync_private_action_asset_select_for_dialog(kind, key, window, cx);
                 root.focus_form_after_locked_notes_line_hides(kind, key, window, cx);
             });
-            let content = content_root.read(cx);
-            let (asset_label, icon_path) =
-                content.private_action_dialog_asset(kind, key).map_or_else(
-                    || ("asset".to_string(), None),
-                    |asset| (asset.label.clone(), asset.icon_path.clone()),
-                );
-            let (asset_select, asset_select_disabled) =
-                content.private_action_dialog_asset_select(kind, key);
-            let child = match kind {
-                DeliveryFormKind::Send => {
-                    content.render_send_form(content_root.clone(), key, content_width, cx)
-                }
-                DeliveryFormKind::Unshield => {
-                    content.render_unshield_form(content_root.clone(), key, content_width, cx)
-                }
-            };
+            let root = root.clone();
             dialog
                 .w(dialog_width)
+                // Keep the bottom padding inside the content for the floating hint.
+                .pb_0()
                 .on_ok(crate::root::ui_helpers::confirm_focused_control)
-                .max_h(max_height)
-                .title(private_action_title_row(
-                    title_action,
-                    &asset_label,
-                    icon_path,
-                    asset_select,
-                    asset_select_disabled,
-                ))
                 .on_close(move |_event, _window, cx| {
                     close_root.update(cx, |root, cx| match kind {
                         DeliveryFormKind::Send => root.close_send_form(key, cx),
                         DeliveryFormKind::Unshield => root.close_unshield_form(key, cx),
                     });
                 })
-                .child(
-                    div()
-                        .key_context(PRIVATE_ACTION_FORM_KEY_CONTEXT)
-                        .on_action(move |_: &RefreshBroadcasterEstimate, _, cx| {
-                            refresh_root.update(cx, |root, cx| {
-                                let can_refresh = match kind {
-                                    DeliveryFormKind::Send => {
-                                        root.send_forms.get(&key).is_some_and(|form| {
-                                            form.cost_estimate.is_some()
-                                                && !form.estimating_cost
-                                                && should_render_public_broadcaster_cost_preview(
-                                                    form.delivery_mode,
-                                                    form.result.is_some(),
-                                                    form.error.is_some(),
-                                                )
-                                        })
-                                    }
-                                    DeliveryFormKind::Unshield => {
-                                        root.unshield_forms.get(&key).is_some_and(|form| {
-                                            form.cost_estimate.is_some()
-                                                && !form.estimating_cost
-                                                && should_render_public_broadcaster_cost_preview(
-                                                    form.delivery_mode,
-                                                    form.result.is_some(),
-                                                    form.error.is_some(),
-                                                )
-                                        })
-                                    }
-                                };
-                                if can_refresh {
-                                    root.reroll_public_broadcaster_cost_estimate(kind, key, cx);
-                                }
-                            });
+                .content(move |content, window, cx| {
+                    let insets = window_paddings(window);
+                    let height = window.viewport_size().height - insets.top - insets.bottom;
+                    let padding = cx.theme().spacing_tokens().lg;
+                    // Dialog replaces its own max_h. Bound the title and scrolling body
+                    // together, leaving the default 10% margin above and below the surface.
+                    let max_height = height * 0.8 - padding - px(2.0);
+                    let wallet = root.read(cx);
+                    let (asset_label, icon_path) =
+                        wallet.private_action_dialog_asset(kind, key).map_or_else(
+                            || ("asset".to_string(), None),
+                            |asset| (asset.label.clone(), asset.icon_path.clone()),
+                        );
+                    let (asset_select, asset_select_disabled) =
+                        wallet.private_action_dialog_asset_select(kind, key);
+                    let title = private_action_title_row(
+                        title_action,
+                        &asset_label,
+                        icon_path,
+                        asset_select,
+                        asset_select_disabled,
+                    );
+                    let body = wallet
+                        .private_action_dialog_body(root.clone(), kind, key, content_width, cx)
+                        .px(padding)
+                        .py_1();
+                    content
+                        .px_0()
+                        .pb(padding)
+                        .gap_1()
+                        .max_h(max_height)
+                        .child(DialogTitle::new().flex_none().px(padding).child(title))
+                        .child(scrollable_form(body, show_hint.clone()))
+                        .when(show_hint.get(), |this| {
+                            this.child(scroll_for_more_hint().absolute().left(padding).bottom_0())
                         })
-                        .when_some(content.private_action_form.as_ref(), |this, form| {
-                            this.track_focus(&form.focus)
-                        })
-                        .child(child),
-                )
+                })
         });
+    }
+
+    fn private_action_dialog_body(
+        &self,
+        root: Entity<Self>,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        content_width: Pixels,
+        cx: &App,
+    ) -> gpui::Div {
+        let child = match kind {
+            DeliveryFormKind::Send => self.render_send_form(root.clone(), key, content_width, cx),
+            DeliveryFormKind::Unshield => {
+                self.render_unshield_form(root.clone(), key, content_width, cx)
+            }
+        };
+        div()
+            .key_context(PRIVATE_ACTION_FORM_KEY_CONTEXT)
+            .on_action(move |_: &RefreshBroadcasterEstimate, _, cx| {
+                root.update(cx, |root, cx| {
+                    root.reroll_public_broadcaster_cost_estimate(kind, key, cx);
+                });
+            })
+            .when_some(self.private_action_form.as_ref(), |this, form| {
+                this.track_focus(&form.focus)
+            })
+            .child(child)
     }
 
     /// Move focus left on the `kind` form's Review button to the form once its locked-notes line
@@ -163,4 +171,18 @@ impl WalletRoot {
             }
         }
     }
+}
+
+fn scrollable_form(body: gpui::Div, show_hint: Rc<Cell<bool>>) -> impl IntoElement {
+    // The form's bounds include the scroll offset and the mask is the visible area.
+    body.on_children_prepainted(move |children, window, _| {
+        let bottom = window.content_mask().bounds.bottom();
+        let more = children
+            .iter()
+            .any(|child| child.bottom() > bottom + px(1.0));
+        if show_hint.replace(more) != more {
+            window.request_animation_frame();
+        }
+    })
+    .overflow_y_scrollbar()
 }
