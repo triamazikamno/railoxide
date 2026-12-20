@@ -128,14 +128,7 @@ impl DappProvider {
             local => {
                 let outcome = match local {
                     ReadWork::Accounts => Ok(json!(self.disclosure(&read.owner.origin).accounts)),
-                    ReadWork::Chain => read
-                        .owner
-                        .permission
-                        .as_ref()
-                        .map(|permission| permission.chain_id)
-                        .or(read.owner.unconnected_chain)
-                        .map(|chain| json!(chain_hex(chain)))
-                        .ok_or(4901),
+                    ReadWork::Chain { decimal } => read.owner.chain_result(decimal),
                     ReadWork::Remote { .. } => unreachable!(),
                 };
                 read.phase = ReadPhase::Delivery;

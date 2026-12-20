@@ -84,10 +84,7 @@ impl DappProvider {
             || self.reads.values().any(|read| matches!(read.response, ReadResponse::Provider) && read.owner.session == session && read.owner.document == document && read.owner.request_id == request_id)
             || self.outbox.iter().any(|(owner, message)| *owner == session && matches!(&message.message, GatewayServerMessage::ProviderResponse { document: target, request_id: id, .. } if target == &document && id == &request_id))
         { return Err(GatewayError::Unavailable); }
-        let local = matches!(
-            method,
-            "eth_accounts" | "eth_chainId" | "eth_requestAccounts"
-        );
+        let local = ReadWork::local(method).is_some();
         if matches!(
             method,
             "personal_sign"
@@ -150,30 +147,29 @@ impl DappProvider {
             return;
         };
         let origin = doc.origin.clone();
-        let permission = match self.resolve(&origin) {
-            Ok((permission, _)) => Some(permission),
-            Err(_) if matches!(method, "eth_accounts" | "eth_chainId") => None,
+        let local = ReadWork::local(method);
+        let (permission, unconnected_chain) = match self.resolve(&origin) {
+            Ok((permission, _)) => (Some(permission), None),
+            Err(_) if method == "eth_accounts" => (None, None),
+            Err(_) if matches!(local, Some(ReadWork::Chain { .. })) => {
+                if self.wallet.view.is_none() {
+                    self.respond(session, &document, &request_id, Err(4100));
+                    return;
+                }
+                let Some(chain_id) = self
+                    .wallet
+                    .default_chain_id
+                    .filter(|chain| self.wallet.chain_ids.contains(chain))
+                else {
+                    self.respond(session, &document, &request_id, Err(4901));
+                    return;
+                };
+                (None, Some(chain_id))
+            }
             Err(code) => {
                 self.respond(session, &document, &request_id, Err(code));
                 return;
             }
-        };
-        let unconnected_chain = if method == "eth_chainId" && permission.is_none() {
-            if self.wallet.view.is_none() {
-                self.respond(session, &document, &request_id, Err(4100));
-                return;
-            }
-            let Some(chain_id) = self
-                .wallet
-                .default_chain_id
-                .filter(|chain| self.wallet.chain_ids.contains(chain))
-            else {
-                self.respond(session, &document, &request_id, Err(4901));
-                return;
-            };
-            Some(chain_id)
-        } else {
-            None
         };
         if permission
             .as_ref()
@@ -182,32 +178,30 @@ impl DappProvider {
             self.respond(session, &document, &request_id, Err(4901));
             return;
         }
-        let work = match method {
-            "eth_accounts" | "eth_requestAccounts" => ReadWork::Accounts,
-            "eth_chainId" => ReadWork::Chain,
-            _ => {
-                let chain = permission
-                    .as_ref()
-                    .expect("authorized remote read")
-                    .chain_id;
-                if !self.wallet.routes.contains_key(&chain) {
-                    self.respond(session, &document, &request_id, Err(4901));
+        let work = if let Some(work) = local {
+            work
+        } else {
+            let chain = permission
+                .as_ref()
+                .expect("authorized remote read")
+                .chain_id;
+            if !self.wallet.routes.contains_key(&chain) {
+                self.respond(session, &document, &request_id, Err(4901));
+                return;
+            }
+            if self.wallet.http.is_none() {
+                self.respond(session, &document, &request_id, Err(4900));
+                return;
+            }
+            let balance_shortcut = permits_balance_shortcut(method, &params);
+            match crate::gateway::reads::parse_read(method, params, chain) {
+                Ok(rpc) => ReadWork::Remote {
+                    rpc,
+                    balance_shortcut,
+                },
+                Err(error) => {
+                    self.respond_error(session, &document, &request_id, error);
                     return;
-                }
-                if self.wallet.http.is_none() {
-                    self.respond(session, &document, &request_id, Err(4900));
-                    return;
-                }
-                let balance_shortcut = permits_balance_shortcut(method, &params);
-                match crate::gateway::reads::parse_read(method, params, chain) {
-                    Ok(rpc) => ReadWork::Remote {
-                        rpc,
-                        balance_shortcut,
-                    },
-                    Err(error) => {
-                        self.respond_error(session, &document, &request_id, error);
-                        return;
-                    }
                 }
             }
         };

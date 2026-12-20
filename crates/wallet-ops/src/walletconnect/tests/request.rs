@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alloy::primitives::{U256, address};
+use alloy::primitives::{Address, U256, address};
 use serde_json::json;
 
 use crate::hardware::HardwareTypedDataSigningMode;
@@ -698,6 +698,26 @@ fn rejects_session_request_expiry_when_expired_or_too_far_future() {
     )
     .unwrap();
     assert!(validation.approval_item.is_some());
+}
+
+#[test]
+fn contract_write_leaves_null_fee_caps_to_the_wallet_but_rejects_malformed_fees() {
+    // Arbiscan's Write Contract form explicitly sends null for both fee caps.
+    let parse = |fee| {
+        let params = json!([{
+            "from": Address::repeat_byte(1), "to": Address::repeat_byte(2),
+            "value": "0xb1a2bc2ec50000",
+            "data": "0xcb991efe0000000000000000000000000000000000000000000000000000000000000000",
+            "maxFeePerGas": fee, "maxPriorityFeePerGas": null,
+        }]);
+        parse_walletconnect_session_request(1, "eth_sendTransaction", &params)
+    };
+    assert!(matches!(
+        parse(json!(null)),
+        Ok(WalletConnectParsedRequest::EthSendTransaction { transaction })
+            if transaction.max_fee_per_gas.is_none() && transaction.max_priority_fee_per_gas.is_none()
+    ));
+    assert!(parse(json!("0xzz")).is_err());
 }
 
 #[test]

@@ -12,8 +12,8 @@
   const approval = new Set(['eth_requestAccounts', 'personal_sign', 'eth_signTypedData',
     'eth_signTypedData_v4', 'eth_sendTransaction', 'wallet_switchEthereumChain',
     'wallet_addEthereumChain', 'wallet_watchAsset']);
-  const supported = method => remote.has(method) || approval.has(method) ||
-    method === 'eth_accounts' || method === 'eth_chainId';
+  const local = new Set(['eth_accounts', 'eth_chainId', 'net_version']);
+  const supported = method => remote.has(method) || approval.has(method) || local.has(method);
   const listeners = new Map();
   const pending = new Map();
   let sequence = 0;

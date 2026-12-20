@@ -839,8 +839,8 @@ fn parse_send_transaction(params: &Value) -> Result<WalletConnectParsedRequest> 
         access_list: parse_optional_access_list_field(tx)?,
         gas: parse_optional_u256_field(tx, "gas")?,
         gas_price: parse_optional_u256_field(tx, "gasPrice")?,
-        max_fee_per_gas: parse_optional_u256_field(tx, "maxFeePerGas")?,
-        max_priority_fee_per_gas: parse_optional_u256_field(tx, "maxPriorityFeePerGas")?,
+        max_fee_per_gas: parse_fee_cap(tx, "maxFeePerGas")?,
+        max_priority_fee_per_gas: parse_fee_cap(tx, "maxPriorityFeePerGas")?,
         chain_id: parse_optional_u64_field(tx, "chainId")?,
         nonce: parse_optional_u256_field(tx, "nonce")?,
         transaction_type: parse_optional_transaction_type(tx)?,
@@ -1010,6 +1010,14 @@ fn parse_optional_address_field(value: &Value, field: &str) -> Result<Option<Add
 
 fn parse_address_value(value: Option<&Value>) -> Option<Address> {
     Address::from_str(value?.as_str()?).ok()
+}
+
+fn parse_fee_cap(tx: &Value, field: &str) -> Result<Option<U256>> {
+    // Match Alloy's optional fee caps while retaining the existing U256 quantity parser.
+    if tx.get(field).is_some_and(Value::is_null) {
+        return Ok(None);
+    }
+    parse_optional_u256_field(tx, field)
 }
 
 fn parse_optional_u256_field(value: &Value, field: &str) -> Result<Option<U256>> {

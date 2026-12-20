@@ -10,8 +10,8 @@ const remote = new Set([
 const approval = new Set(['eth_requestAccounts', 'personal_sign', 'eth_signTypedData',
   'eth_signTypedData_v4', 'eth_sendTransaction', 'wallet_switchEthereumChain',
   'wallet_addEthereumChain', 'wallet_watchAsset']);
-const supported = method => remote.has(method) || approval.has(method) ||
-  method === 'eth_accounts' || method === 'eth_chainId';
+const local = new Set(['eth_accounts', 'eth_chainId', 'net_version']);
+const supported = method => remote.has(method) || approval.has(method) || local.has(method);
 const failure = code => ({ code, message: ({ 4100: 'Wallet access unavailable.',
   4200: 'Unsupported provider method.', 4900: 'Desktop provider disconnected.',
   4901: 'Requested chain unavailable.',

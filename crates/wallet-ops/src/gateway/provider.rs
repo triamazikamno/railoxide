@@ -276,9 +276,26 @@ struct ReadOwner {
     wallet: GatewayWalletState,
     permission: Option<GatewayPermission>,
     local_balance: Option<LocalBalanceAnswer>,
-    /// Selected-chain snapshot for an accountless `eth_chainId` query.
+    /// Selected-chain snapshot for an accountless chain query.
     unconnected_chain: Option<u64>,
 }
+impl ReadOwner {
+    fn chain_result(&self, decimal: bool) -> Result<Value, i32> {
+        let chain = self
+            .permission
+            .as_ref()
+            .map(|permission| permission.chain_id)
+            .or(self.unconnected_chain)
+            .ok_or(4901)?;
+        // The wallet uses the selected chain ID as the legacy net_version network ID.
+        Ok(Value::String(if decimal {
+            chain.to_string()
+        } else {
+            chain_hex(chain)
+        }))
+    }
+}
+
 /// One origin's own client and read route, for the context and grant it was opened for.
 #[derive(Clone)]
 struct OriginRoute {
@@ -326,11 +343,23 @@ impl OriginRoute {
 }
 enum ReadWork {
     Accounts,
-    Chain,
+    Chain {
+        decimal: bool,
+    },
     Remote {
         rpc: RpcRead,
         balance_shortcut: bool,
     },
+}
+impl ReadWork {
+    fn local(method: &str) -> Option<Self> {
+        match method {
+            "eth_accounts" | "eth_requestAccounts" => Some(Self::Accounts),
+            "eth_chainId" => Some(Self::Chain { decimal: false }),
+            "net_version" => Some(Self::Chain { decimal: true }),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadPhase {

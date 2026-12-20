@@ -433,9 +433,30 @@ async fn unsealed_remote_outcomes_revalidate_live_authority_before_actor_update(
     }
 }
 
+fn assert_chain_queries(provider: &mut DappProvider, expected: Result<(&str, &str), i32>) {
+    let [chain, network] = ["eth_chainId", "net_version"].map(|method| {
+        let reply = request(provider, 1, "doc", method, method, Instant::now());
+        result(&reply).clone()
+    });
+    match expected {
+        Ok((hex, decimal)) => {
+            assert_eq!(chain["result"], hex);
+            assert_eq!(network["result"], decimal);
+        }
+        Err(code) => {
+            assert_eq!(chain["error"]["code"], code);
+            assert_eq!(network["error"]["code"], code);
+        }
+    }
+}
+
 #[tokio::test]
 async fn unconnected_chain_query_revalidates_selection_and_lock_before_delivery() {
-    for change in ["selection", "disabled", "locked"] {
+    for (change, expected) in [
+        ("selection", Ok(("0xa", "10"))),
+        ("disabled", Err(4901)),
+        ("locked", Err(4100)),
+    ] {
         let (path, mut provider, view) = fixture();
         provider
             .register(
@@ -487,22 +508,7 @@ async fn unconnected_chain_query_revalidates_selection_and_lock_before_delivery(
         provider.delivered(delivery.ticket_id().unwrap());
         provider.update_wallet(wallet, provider.generation + 1);
         messages(&mut provider);
-        let latest = request(
-            &mut provider,
-            1,
-            "doc",
-            "latest-chain",
-            "eth_chainId",
-            Instant::now(),
-        );
-        if change == "selection" {
-            assert_eq!(result(&latest)["result"], "0xa");
-        } else {
-            assert_eq!(
-                result(&latest)["error"]["code"],
-                if change == "locked" { 4100 } else { 4901 }
-            );
-        }
+        assert_chain_queries(&mut provider, expected);
         assert!(provider.permissions.is_empty());
         assert!(provider.jobs.is_empty());
         drop(delivery);
@@ -799,17 +805,7 @@ async fn proposed_chain_requires_current_approval_and_runtime_before_add_then_sw
                 let output = messages(&mut provider);
                 assert!(result(&output).get("error").is_none());
                 assert_eq!(provider.permissions[0].chain_id, ID);
-                assert_eq!(
-                    result(&request(
-                        &mut provider,
-                        1,
-                        "doc",
-                        "chain",
-                        "eth_chainId",
-                        Instant::now()
-                    ))["result"],
-                    "0x20000000000001"
-                );
+                assert_chain_queries(&mut provider, Ok(("0x20000000000001", "9007199254740993")));
             }
         }
         if outcome != "added" {

@@ -207,6 +207,25 @@ function page(preferences, ethereum) {
   return { window, announcements, outbound, deliver, provider: announcements[0].provider };
 }
 
+test('net_version reaches the desktop through both provider allowlists', async () => {
+  const h = bridgeHarness();
+  const port = h.port();
+  await flush();
+  h.state(h.sent.at(-1).document);
+  const client = page();
+  client.deliver(port.messages.at(-1));
+  const pending = client.provider.request({ method: 'net_version', params: [] });
+  pending.catch(() => {});
+  port.onMessage.fire(client.outbound.at(-1));
+  await flush();
+  const request = h.sent.at(-1);
+  assert.equal(request.method, 'net_version');
+  h.bridge.receive(h.owner, { type: 'provider_response', document: request.document, request_id: request.request_id,
+    generation: 1, document_generation: 0, result: '42161' });
+  client.deliver(port.messages.at(-1));
+  assert.equal(await pending, '42161');
+});
+
 test('EIP-6963 discovery coexists with another wallet and opt-ins are independent', () => {
   for (const takeover of [false, true]) for (const metamask of [false, true]) {
     const existing = { otherWallet: true };
