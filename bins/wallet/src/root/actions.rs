@@ -11,7 +11,6 @@ use ui::logs::{
     LOGS_PANE_KEY_CONTEXT, SelectAllShownLines, SelectNextLine, SelectPreviousLine,
 };
 
-use super::TABLE_KEY_CONTEXT;
 use super::startup::WalletStartupRoot;
 
 pub(super) const PRIVATE_ACTION_FORM_KEY_CONTEXT: &str = "PrivateActionForm";
@@ -104,22 +103,6 @@ pub(super) const TREZOR_PASSPHRASE_MODE_KEY_CONTEXT: &str = "TrezorPassphraseMod
 #[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
 #[action(no_json)]
 pub(super) struct CycleTrezorPassphraseMode;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-pub(crate) struct UtxoPageUp;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-pub(crate) struct UtxoPageDown;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-pub(crate) struct UtxoHome;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-pub(crate) struct UtxoEnd;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
 #[action(no_json)]
@@ -393,15 +376,6 @@ fn dispatch_wallet_shortcut(action: WalletShortcutAction, cx: &mut App) {
             });
         });
     });
-}
-
-pub(crate) fn install_utxo_navigation_bindings(app: &mut App) {
-    app.bind_keys([
-        KeyBinding::new("pageup", UtxoPageUp, Some(TABLE_KEY_CONTEXT)),
-        KeyBinding::new("pagedown", UtxoPageDown, Some(TABLE_KEY_CONTEXT)),
-        KeyBinding::new("home", UtxoHome, Some(TABLE_KEY_CONTEXT)),
-        KeyBinding::new("end", UtxoEnd, Some(TABLE_KEY_CONTEXT)),
-    ]);
 }
 
 #[cfg(all(test, feature = "hardware"))]

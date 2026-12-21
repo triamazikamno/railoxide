@@ -125,7 +125,7 @@ impl WalletRoot {
             for (address, label) in suggestions {
                 let suggestion_root = root.clone();
                 let suggestion_identity = identity.clone();
-                let button = ui::dialog::enter_activates(Button::new(SharedString::from(format!("gateway-address-{address}"))))
+                let button = Button::new(SharedString::from(format!("gateway-address-{address}")))
                     .small().compact().outline().min_w_0().max_w_full()
                     .label(label)
                     .map(|button| {

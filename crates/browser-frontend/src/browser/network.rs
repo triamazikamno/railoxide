@@ -3,9 +3,8 @@ use super::*;
 use gpui_component::popover::Popover;
 use std::{collections::BTreeMap, net::IpAddr, sync::Arc, time::Duration};
 use ui::network_status::{
-    NetworkActivity, NetworkStatus, NetworkStatusIntent, NetworkStatusKind, NetworkStatusTrigger,
-    TorExitIpQueryState, network_status_pill, network_status_popover_content,
-    network_status_scroll,
+    NetworkActivity, NetworkStatus, NetworkStatusIntent, NetworkStatusKind, TorExitIpQueryState,
+    network_status_pill, network_status_popover_content, network_status_scroll,
 };
 
 pub(super) struct NetworkControl {
@@ -247,11 +246,7 @@ impl GatewayView {
             .anchor(Anchor::TopRight)
             .p_0()
             .open(self.network.open)
-            .trigger(NetworkStatusTrigger::new(
-                trigger,
-                &self.network.focus,
-                &status,
-            ))
+            .trigger(trigger.track_focus(&self.network.focus))
             .on_open_change(move |open, window, cx| {
                 root.update(cx, |root, cx| root.set_network_open(*open, window, cx));
             })

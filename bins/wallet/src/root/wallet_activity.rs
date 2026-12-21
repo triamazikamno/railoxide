@@ -1837,7 +1837,7 @@ impl WalletRoot {
                 .title(app_strong_text("Clear history"))
                 // Enter in a filter or on Close must not clear. Only the Clear button does, whose
                 // Confirm the footer handles.
-                .child(ui::dialog::enter_activates(content))
+                .child(content)
                 .footer(
                     div()
                         .on_action(move |_: &gpui_component::dialog::Confirm, window, cx| {

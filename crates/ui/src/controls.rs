@@ -15,7 +15,6 @@ use gpui_component::{
 };
 use gpui_kit::base::input::{InputBaseState, InputModeKind};
 
-use crate::dialog::enter_activates;
 use crate::menu_overlay::MenuOverlay;
 use crate::theme::{self, AMOUNT_PANEL_TEXT_SIZE, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 
@@ -262,10 +261,9 @@ pub fn amount_max_button(id: impl Into<ElementId>, amount: Option<String>) -> Bu
     .compact()
 }
 
-/// Enter on it clicks it, also inside a dialog, where Enter otherwise runs the dialog's Confirm.
 #[must_use]
 pub fn app_button_base(id: impl Into<ElementId>) -> Button {
-    enter_activates(Button::new(id).secondary())
+    Button::new(id).secondary()
 }
 
 /// Shared Public action mode control. The caller owns the selected mode.

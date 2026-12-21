@@ -1,6 +1,6 @@
 use super::*;
-use gpui::VisualTestContext;
 use gpui::{AppContext as _, Context, Entity, Render, TestAppContext};
+use gpui::{FocusHandle, VisualTestContext};
 
 struct NetworkProbe {
     open: bool,
@@ -28,12 +28,11 @@ impl Render for NetworkProbe {
         gpui_component::popover::Popover::new("network-probe")
             .p_0()
             .open(self.open)
-            .trigger(NetworkStatusTrigger::new(
+            .trigger(
                 network_status_pill("network-probe-trigger", true, &status, None, None)
-                    .debug_selector(|| "network-probe-trigger".into()),
-                &self.focus,
-                &status,
-            ))
+                    .debug_selector(|| "network-probe-trigger".into())
+                    .track_focus(&self.focus),
+            )
             .on_open_change(move |open, window, cx| {
                 opening_owner.update(cx, |probe, cx| {
                     probe.open = *open;

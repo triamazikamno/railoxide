@@ -8,12 +8,12 @@ use crate::format::{
 };
 use crate::theme::{self, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    rgb,
 };
 use gpui_component::{
-    Disableable, Icon, IconName, Selectable, Sizable, ThemeStyled,
+    Disableable, Icon, IconName, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     spinner::Spinner,
@@ -147,53 +147,6 @@ pub fn network_status_pill(
             status.kind.is_tor(),
             status.kind == NetworkStatusKind::TorReconnecting,
         ))
-}
-
-/// GPUI Component 0.6's Button replaces externally supplied focus handles during render.
-/// This wrapper owns a stable focus target while keeping the shared button's appearance.
-#[derive(IntoElement)]
-pub struct NetworkStatusTrigger {
-    button: Button,
-    focus: FocusHandle,
-    label: SharedString,
-}
-
-impl NetworkStatusTrigger {
-    #[must_use]
-    pub fn new(button: Button, focus: &FocusHandle, status: &NetworkStatus) -> Self {
-        Self {
-            button,
-            focus: focus.clone(),
-            label: format!("Desktop network: {}", status.kind.label()).into(),
-        }
-    }
-}
-
-impl Selectable for NetworkStatusTrigger {
-    fn selected(mut self, selected: bool) -> Self {
-        self.button = self.button.selected(selected);
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.button.is_selected()
-    }
-}
-
-impl RenderOnce for NetworkStatusTrigger {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .id("network-status-trigger-focus")
-            .track_focus(&self.focus)
-            .tab_stop(true)
-            .role(gpui::accesskit::Role::Button)
-            .aria_label(self.label)
-            .rounded_md()
-            .when(self.focus.is_focused(window), |this| {
-                this.focus_ring_style(window, cx)
-            })
-            .child(self.button.tab_stop(false).role(None))
-    }
 }
 
 /// The overlay owns the viewport and scrolls the full content, including confirmation controls.

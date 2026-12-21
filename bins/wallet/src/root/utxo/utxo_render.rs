@@ -28,11 +28,7 @@ impl WalletRoot {
         self.focus_utxo_table_on_render = false;
     }
 
-    pub(in crate::root) fn render_utxo_body(
-        &self,
-        root: &Entity<Self>,
-        window: &Window,
-    ) -> gpui::Div {
+    pub(in crate::root) fn render_utxo_body(&self, root: &Entity<Self>) -> gpui::Div {
         if self.view_session.is_none() {
             return centered_message("Choose a wallet to view UTXOs");
         }
@@ -87,10 +83,6 @@ impl WalletRoot {
                                 });
                             }
                         })
-                        .on_action(window.listener_for(root, Self::on_action_utxo_page_up))
-                        .on_action(window.listener_for(root, Self::on_action_utxo_page_down))
-                        .on_action(window.listener_for(root, Self::on_action_utxo_home))
-                        .on_action(window.listener_for(root, Self::on_action_utxo_end))
                         .child(DataTable::new(&self.utxo_table).large()),
                 ),
             _ => centered_message("Select a chain to load UTXOs"),
@@ -232,66 +224,5 @@ impl WalletRoot {
                 });
             },
         )
-    }
-
-    fn on_action_utxo_page_up(
-        &mut self,
-        _: &UtxoPageUp,
-        _: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.navigate_utxo_table(UtxoNavigation::PageUp, cx);
-    }
-
-    fn on_action_utxo_page_down(
-        &mut self,
-        _: &UtxoPageDown,
-        _: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.navigate_utxo_table(UtxoNavigation::PageDown, cx);
-    }
-
-    fn on_action_utxo_home(&mut self, _: &UtxoHome, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.navigate_utxo_table(UtxoNavigation::Home, cx);
-    }
-
-    fn on_action_utxo_end(&mut self, _: &UtxoEnd, _: &mut Window, cx: &mut Context<'_, Self>) {
-        self.navigate_utxo_table(UtxoNavigation::End, cx);
-    }
-
-    fn navigate_utxo_table(&self, navigation: UtxoNavigation, cx: &mut Context<'_, Self>) {
-        if !should_focus_utxo_table(
-            self.active_activity,
-            self.active_wallet_tab,
-            self.chain_states.get(&self.last_evm_chain),
-        ) {
-            return;
-        }
-
-        self.utxo_table.update(cx, |table, cx| {
-            let rows_count = table.delegate().rows_count(cx);
-            if rows_count == 0 {
-                return;
-            }
-
-            let visible_rows = table.visible_range().rows().clone();
-            let page_size = visible_rows.len().saturating_sub(1).max(1);
-            let last_row = rows_count.saturating_sub(1);
-            let selected_row = table.selected_row();
-            let target_row = match navigation {
-                UtxoNavigation::Home => 0,
-                UtxoNavigation::End => last_row,
-                UtxoNavigation::PageUp => selected_row
-                    .unwrap_or(visible_rows.start)
-                    .saturating_sub(page_size),
-                UtxoNavigation::PageDown => selected_row
-                    .unwrap_or_else(|| visible_rows.end.saturating_sub(1))
-                    .saturating_add(page_size)
-                    .min(last_row),
-            };
-
-            table.set_selected_row(target_row, cx);
-        });
     }
 }

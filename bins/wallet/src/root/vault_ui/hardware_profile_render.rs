@@ -414,7 +414,7 @@ fn openable_hardware_account_row(
 ) -> gpui::Stateful<gpui::Div> {
     let root = root.clone();
     let wallet_id = Arc::clone(&row.wallet_id);
-    ui::dialog::enter_activates(row_element)
+    row_element
         .id(SharedString::from(format!(
             "hardware-profile-open-{wallet_id}"
         )))

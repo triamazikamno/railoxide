@@ -143,7 +143,7 @@ impl WalletRoot {
             WalletTab::Public => self.render_public_wallet_body(root, window, cx),
             WalletTab::Activity => self.render_wallet_activity_body(root, cx),
             WalletTab::UTXOs => self
-                .render_utxo_body(root, window)
+                .render_utxo_body(root)
                 .debug_selector(|| "wallet-utxos-body".to_owned())
                 .into_any_element(),
             WalletTab::Pool => self.render_pool_body(root, window, cx),

@@ -109,7 +109,7 @@ mod wiring;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use actions::{install_utxo_navigation_bindings, install_wallet_action_bindings};
+pub(crate) use actions::install_wallet_action_bindings;
 pub(crate) use shell::{WalletAppOptions, open_wallet_window};
 
 use address_book::AddressBookState;
@@ -377,7 +377,6 @@ const UTXO_AGE_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const COST_ESTIMATE_DEBOUNCE: Duration = Duration::from_secs(1);
 const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 60 * SECONDS_PER_MINUTE;
-const TABLE_KEY_CONTEXT: &str = "Table";
 
 pub(super) const fn should_apply_background_focus(has_active_dialog: bool) -> bool {
     !has_active_dialog

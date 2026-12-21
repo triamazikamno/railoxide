@@ -1330,7 +1330,7 @@ fn wallet_management_icon_button(
     tooltip: impl Into<SharedString>,
 ) -> Button {
     let tooltip: SharedString = tooltip.into();
-    ui::dialog::enter_activates(Button::new(id))
+    Button::new(id)
         .icon(icon)
         .ghost()
         .small()

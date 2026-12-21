@@ -31,10 +31,7 @@ use ui::logs::{DEFAULT_LOG_CAPACITY, LogStore, UiLogLayer, compact_log_value, re
 
 use crate::assets::WalletAssets;
 use crate::cli::Options;
-use crate::root::{
-    WalletAppOptions, install_utxo_navigation_bindings, install_wallet_action_bindings,
-    open_wallet_window,
-};
+use crate::root::{WalletAppOptions, install_wallet_action_bindings, open_wallet_window};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
 #[action(no_json)]
@@ -108,7 +105,6 @@ fn main() -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "heap-profiling"))]
         install_heap_profile_behavior(app);
         install_wallet_action_bindings(app);
-        install_utxo_navigation_bindings(app);
         open_wallet_window(
             app,
             wallet_options.clone(),

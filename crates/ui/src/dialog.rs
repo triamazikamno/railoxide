@@ -2,8 +2,8 @@
 
 use gpui::{
     Action, App, AppContext as _, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyBinding, NoAction, ParentElement, RenderOnce, Stateful, Styled, WeakEntity,
-    Window, WindowId, div, prelude::FluentBuilder as _,
+    IntoElement, ParentElement, RenderOnce, Stateful, Styled, WeakEntity, Window, WindowId, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::{
     WindowExt,
@@ -12,34 +12,6 @@ use gpui_component::{
 };
 
 use crate::menu_overlay::MenuOverlay;
-
-const ENTER_ACTIVATES_KEY_CONTEXT: &str = "WalletEnterActivates";
-
-/// Popover triggers open through their own Enter binding, so it stays in force there.
-const ENTER_ACTIVATES_PREDICATE: &str = "(Dialog > WalletEnterActivates) && !Popover";
-
-/// Marks that [`enter_activates`]'s key binding is installed in this app.
-struct EnterActivatesBinding;
-
-impl gpui::Global for EnterActivatesBinding {}
-
-fn ensure_enter_activates_binding(cx: &mut App) {
-    if !cx.has_global::<EnterActivatesBinding>() {
-        cx.bind_keys([KeyBinding::new(
-            "enter",
-            NoAction,
-            Some(ENTER_ACTIVATES_PREDICATE),
-        )]);
-        cx.set_global(EnterActivatesBinding);
-    }
-}
-
-/// Enter goes to the focused control in `element` instead of running the dialog's Confirm.
-/// [`app_button_base`](crate::controls::app_button_base) buttons already have this.
-#[must_use]
-pub fn enter_activates<E: InteractiveElement>(element: E) -> E {
-    element.key_context(ENTER_ACTIVATES_KEY_CONTEXT)
-}
 
 /// A focus handle kept while `key` stays on screen, and the handle that locates it: `anchored`
 /// gives a separate one for [`focus_anchor`], otherwise the handle itself. With `focus`, the
@@ -178,7 +150,7 @@ fn confirm_action_button(ok: Button, focus: bool) -> DialogActionButton {
 fn cancel_action_button(cancel: Button, focus: bool) -> DialogActionButton {
     DialogActionButton {
         key: "wallet-dialog-cancel",
-        button: enter_activates(cancel),
+        button: cancel,
         action: Box::new(Cancel),
         focus,
     }
@@ -299,7 +271,6 @@ impl WalletDialogExt for Window {
     where
         F: Fn(Dialog, &mut Self, &mut App) -> Dialog + 'static,
     {
-        ensure_enter_activates_binding(cx);
         let layer = track_dialog(self, cx);
         self.open_dialog(cx, move |dialog, window, cx| {
             let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
@@ -312,7 +283,6 @@ impl WalletDialogExt for Window {
     where
         F: Fn(AlertDialog, &mut Self, &mut App) -> AlertDialog + 'static,
     {
-        ensure_enter_activates_binding(cx);
         let layer = track_dialog(self, cx);
         self.open_alert_dialog(cx, move |dialog, window, cx| {
             let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);

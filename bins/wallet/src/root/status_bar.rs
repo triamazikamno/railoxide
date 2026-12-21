@@ -20,8 +20,7 @@ use ui::controls::{app_button_base, app_muted_text};
 use ui::icons;
 use ui::logs::{ClearLineSelection, LogsPane, LogsPaneEvent, format_count};
 use ui::network_status::{
-    NetworkStatusTrigger, TorExitIpQueryState, network_status_pill, network_status_popover_content,
-    network_status_scroll,
+    TorExitIpQueryState, network_status_pill, network_status_popover_content, network_status_scroll,
 };
 use ui::theme::{self, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 use wallet_ops::ProverCacheBuildProgress;
@@ -521,11 +520,7 @@ impl WalletRoot {
                     root.set_network_status_popover_open(*open, cx);
                 });
             })
-            .trigger(NetworkStatusTrigger::new(
-                trigger,
-                &self.network_status.focus,
-                &status,
-            ))
+            .trigger(trigger.track_focus(&self.network_status.focus))
             .content(move |_state, window, cx| {
                 let root = content_root.clone();
                 let dismiss_root = content_root.clone();

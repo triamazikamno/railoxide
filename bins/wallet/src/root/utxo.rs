@@ -39,7 +39,6 @@ use wallet_ops::{
     vault::{ExecutorOperationId, PublicAccountSource, PublicAccountStatus},
 };
 
-use super::actions::{UtxoEnd, UtxoHome, UtxoPageDown, UtxoPageUp};
 use super::chain_load::ChainUtxoState;
 use super::private_swap::SwapUseWait;
 use super::public_action::{
@@ -95,14 +94,6 @@ pub(super) use table_delegate::*;
 
 /// Keeps the tracing target of the moved methods at this module's path.
 const LOG_TARGET: &str = module_path!();
-
-#[derive(Clone, Copy)]
-enum UtxoNavigation {
-    PageUp,
-    PageDown,
-    Home,
-    End,
-}
 
 const POI_COLUMN_WIDTH: f32 = 190.0;
 const BLOCKED_SHIELD_RESCUE_RESOLVING_REASON: &str = "Resolving source transaction origin...";
