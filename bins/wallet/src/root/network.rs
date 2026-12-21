@@ -557,7 +557,9 @@ impl WalletRoot {
         if self.network_status.popover_open {
             self.dismiss_network_status_popover(window, cx);
         } else {
-            // The next render opens the popover, which remembers the focused field.
+            // The popover must remember the field or log pane, since the menu
+            // unmounts as soon as the popover takes focus.
+            ui::dismiss_focused_menu_overlay(window, cx);
             self.set_network_status_popover_open(true, cx);
         }
     }

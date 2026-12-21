@@ -1,5 +1,67 @@
 use super::*;
 
+#[gpui::test]
+fn logs_take_clicks_above_setup_fee_tokens(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use ui::logs::{LogEntry, LogStore, LogsPane};
+
+    with_swap_view(cx, |root, swaps, _, _, _, cx| {
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.update(|window, cx| {
+            swaps.update(cx, |view, cx| {
+                view.open_new_form(STUB_USDC, window, cx);
+                let form = view.form.as_mut().unwrap();
+                form.settings_open = true;
+                form.route.fee_token = Some(STUB_USDC);
+                form.route.fee_options = vec![PublicBroadcasterFeeTokenOption {
+                    token: STUB_USDT,
+                    label: "USDT".into(),
+                    decimals: Some(6),
+                    max_spendable: U256::from(1_000_000),
+                    eligible_broadcaster_count: 1,
+                    icon_path: None,
+                }];
+            });
+            // Let the settings popover measure its trigger before opening the selector.
+            window.render_frame(cx);
+            window.click("swap-setup-fee-token-trigger", cx);
+        });
+        cx.run_until_parked();
+        // Cover the open selector with enough lines to hit a row anywhere in the list.
+        let row = cx.update(|window, cx| {
+            let logs = LogStore::new(40);
+            for i in 0..40 {
+                logs.push(LogEntry {
+                    seq: 0,
+                    unix_ms: i,
+                    level: tracing::Level::INFO,
+                    target: "test".into(),
+                    message: format!("line {i}").into(),
+                });
+            }
+            root.update(cx, |root, cx| {
+                root.logs_panel.logs = cx.new(|cx| LogsPane::new(logs, window, cx));
+                root.logs_panel.height = px(600.);
+                root.logs_panel.open = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window
+                .find(format!("swap-setup-fee-token-{STUB_USDT}"))
+                .bounds()
+                .center()
+        });
+        assert!(cx.debug_bounds("wallet-logs-panel").unwrap().contains(&row));
+        cx.simulate_click(row, gpui::Modifiers::none());
+        cx.update(|_, cx| {
+            let route = &swaps.read(cx).form.as_ref().unwrap().route;
+            assert_eq!(route.fee_token, Some(STUB_USDC));
+            assert!(!route.fee_token_chosen);
+            assert_eq!(root.read(cx).logs_panel.logs.read(cx).selected_count(), 1);
+        });
+    });
+}
+
 /// A new swap of 1 USDC with the stub providers on its route and Polygon enabled with the
 /// stub's RPC. Polygon's session is still loading, at 62% of indexing its UTXOs and 92% of the
 /// whole sync, so opening the picker for Private balance starts no session.

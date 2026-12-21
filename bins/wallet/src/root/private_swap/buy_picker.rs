@@ -19,15 +19,15 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
     button::ButtonGroup,
-    list::{List, ListDelegate, ListItem, ListState},
+    list::{ListDelegate, ListItem, ListState},
     select::SelectItem as _,
     spinner::Spinner,
     tag::Tag,
     tooltip::Tooltip,
 };
 use ui::controls::{
-    app_muted_shimmer_text, app_muted_text, app_segment_button, app_shimmer, app_strong_text,
-    app_text,
+    app_muted_shimmer_text, app_muted_text, app_searchable_list, app_segment_button, app_shimmer,
+    app_strong_text, app_text,
 };
 use ui::dialog::WalletDialogExt as _;
 use ui::theme;
@@ -1700,15 +1700,10 @@ fn token_pane(content: &BuyPickerContent) -> gpui::Div {
         .gap_1()
         .p_2()
         .child(
-            div()
+            app_searchable_list(&content.token_list, "Search token name or paste address")
                 .debug_selector(|| "swap-buy-picker-tokens".into())
                 .flex_1()
-                .min_h_0()
-                .child(
-                    List::new(&content.token_list)
-                        .small()
-                        .search_placeholder("Search token name or paste address"),
-                ),
+                .min_h_0(),
         )
 }
 
@@ -1787,14 +1782,9 @@ fn network_pane(view: &Entity<PrivateSwapsView>, content: &BuyPickerContent) -> 
             ),
         )
         .child(
-            div()
+            app_searchable_list(&content.network_list, "Search networks")
                 .debug_selector(|| "swap-buy-picker-networks".into())
                 .flex_1()
-                .min_h_0()
-                .child(
-                    List::new(&content.network_list)
-                        .small()
-                        .search_placeholder("Search networks"),
-                ),
+                .min_h_0(),
         )
 }

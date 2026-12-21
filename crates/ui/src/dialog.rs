@@ -1,17 +1,17 @@
 //! Wallet dialog openers.
 
-use std::rc::{Rc, Weak};
-
 use gpui::{
-    Action, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
-    NoAction, ParentElement as _, RenderOnce, Stateful, Styled as _, Window, WindowId, div,
-    prelude::FluentBuilder as _,
+    Action, App, AppContext as _, Div, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyBinding, NoAction, ParentElement, RenderOnce, Stateful, Styled, WeakEntity,
+    Window, WindowId, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
     WindowExt,
     button::Button,
     dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance, DialogFooter, DialogId},
 };
+
+use crate::menu_overlay::MenuOverlay;
 
 const ENTER_ACTIVATES_KEY_CONTEXT: &str = "WalletEnterActivates";
 
@@ -235,27 +235,45 @@ pub fn focused_action_footer(cancel: Button, ok: Button) -> DialogFooter {
     ))
 }
 
+/// GPUI registers hitboxes one deferred round at a time, but paints by global priority.
+/// From the dialog layer, match both a popover and its nested selector before taking
+/// priority over them. This also keeps these controls above earlier top-priority toasts.
+pub fn above_dialog_popovers(child: impl IntoElement) -> impl IntoElement {
+    gpui::deferred(gpui::deferred(child).with_priority(gpui_kit::base::TOP_PRIORITY))
+}
+
 /// The wallet dialogs open in each window, oldest first. Closing a dialog drops its builder, and
-/// the marker with it.
+/// its menu with it.
 #[derive(Default)]
-struct OpenDialogs(Vec<(WindowId, Weak<()>)>);
+struct OpenDialogs(Vec<(WindowId, WeakEntity<Option<MenuOverlay>>)>);
 
 impl gpui::Global for OpenDialogs {}
 
-/// Registers a dialog about to open. Its builder asks the result whether a later dialog covers it.
-fn track_dialog(window: &Window, cx: &mut App) -> impl Fn(&App) -> bool + use<> {
-    let window_id = window.window_handle().window_id();
-    let marker = Rc::new(());
+pub(crate) fn active_dialog_menu(window: &Window, cx: &App) -> Option<Entity<Option<MenuOverlay>>> {
+    let id = window.window_handle().window_id();
+    cx.try_global::<OpenDialogs>()?
+        .0
+        .iter()
+        .rev()
+        .filter(|(window, _)| *window == id)
+        .find_map(|(_, menu)| menu.upgrade())
+}
+
+/// The builder owns its menu slot. Its lifetime also tells us which dialog is on top.
+fn track_dialog<D: Styled + ParentElement>(
+    window: &Window,
+    cx: &mut App,
+) -> impl Fn(D, &Window, &App) -> D + use<D> {
+    let menu = cx.new(|_| None);
     let open = &mut cx.default_global::<OpenDialogs>().0;
-    open.retain(|(_, marker)| marker.strong_count() > 0);
-    open.push((window_id, Rc::downgrade(&marker)));
-    move |cx| {
-        cx.global::<OpenDialogs>()
-            .0
-            .iter()
-            .rev()
-            .take_while(|(_, other)| other.as_ptr() != Rc::as_ptr(&marker))
-            .any(|(id, other)| *id == window_id && other.strong_count() > 0)
+    open.retain(|(_, marker)| marker.upgrade().is_some());
+    open.push((window.window_handle().window_id(), menu.downgrade()));
+    move |dialog, window, cx| {
+        if active_dialog_menu(window, cx).as_ref() == Some(&menu) {
+            dialog.children(menu.read(cx).clone())
+        } else {
+            dialog.invisible()
+        }
     }
 }
 
@@ -282,14 +300,10 @@ impl WalletDialogExt for Window {
         F: Fn(Dialog, &mut Self, &mut App) -> Dialog + 'static,
     {
         ensure_enter_activates_binding(cx);
-        let covered = track_dialog(self, cx);
+        let layer = track_dialog(self, cx);
         self.open_dialog(cx, move |dialog, window, cx| {
             let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
-            if covered(cx) {
-                dialog.invisible()
-            } else {
-                dialog
-            }
+            layer(dialog, window, cx)
         })
     }
 
@@ -299,24 +313,17 @@ impl WalletDialogExt for Window {
         F: Fn(AlertDialog, &mut Self, &mut App) -> AlertDialog + 'static,
     {
         ensure_enter_activates_binding(cx);
-        let covered = track_dialog(self, cx);
+        let layer = track_dialog(self, cx);
         self.open_alert_dialog(cx, move |dialog, window, cx| {
             let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
-            if covered(cx) {
-                dialog.invisible()
-            } else {
-                dialog
-            }
+            layer(dialog, window, cx)
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{
-        AppContext as _, Context, Focusable as _, Hsla, Render, TestAppContext, VisualTestContext,
-        px, rgb,
-    };
+    use gpui::{Context, Focusable as _, Hsla, Render, TestAppContext, VisualTestContext, px, rgb};
     use gpui_component::input::{Input, InputState};
 
     use super::*;
@@ -347,6 +354,49 @@ mod tests {
             };
             (has(LOWER), has(UPPER))
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn paste_from_the_text_menu_over_a_dialog(cx: &mut TestAppContext) {
+        use gpui::{ClipboardItem, Modifiers, MouseButton, point};
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_component::init);
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|_| Page);
+            gpui_component::Root::new(page, window, cx)
+        });
+        let cx = VisualTestContext::from_window(*window, cx).into_mut();
+        let input = cx.update(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let field = input.clone();
+            window.open_wallet_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .w(px(480.))
+                    .child(crate::controls::app_input(&field))
+                    .child(div().h(px(180.)))
+            });
+            input
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("127.0.0.2".into()));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        let bounds = cx.update(|_, cx| input.read(cx).input_bounds());
+        let at = point(bounds.left() + px(12.), bounds.center().y);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        draw(cx);
+        cx.update(|window, cx| window.within("popup-menu").click(2, cx));
+        draw(cx);
+        cx.update(|window, cx| {
+            assert_eq!(input.read(cx).value(), "127.0.0.2");
+            assert!(input.focus_handle(cx).is_focused(window));
+            assert!(window.has_active_dialog(cx));
+        });
     }
 
     #[gpui::test]

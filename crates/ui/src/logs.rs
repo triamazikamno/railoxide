@@ -15,7 +15,7 @@ use gpui::{
     rgb,
 };
 use gpui_component::{
-    Sizable as _,
+    Sizable as _, WindowExt as _,
     button::ButtonVariants as _,
     empty::{Empty, EmptyContent, EmptyHeader, EmptyTitle},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -1356,7 +1356,7 @@ impl LogsPane {
             )
     }
 
-    fn render_row(&self, ix: usize, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let Some(entry) = self.rows.get(ix) else {
             return div().into_any_element();
         };
@@ -1375,7 +1375,7 @@ impl LogsPane {
         let pane = cx.weak_entity();
         let target = entry.target.clone();
 
-        div()
+        let row = div()
             .id(("log-row", seq))
             .relative()
             .w_full()
@@ -1432,10 +1432,36 @@ impl LogsPane {
                 cx.listener(move |this, _event, window, cx| {
                     this.right_press_row(seq, window, cx);
                 }),
-            )
-            .context_menu(move |menu, _window, cx| row_menu(&pane, &target, menu, cx))
-            .into_any_element()
+            );
+        with_row_menu(row, seq, pane, target, window, cx)
     }
+}
+
+/// The status bar sits above dialogs, but Kit places a window context menu below them.
+/// Keep Kit's trigger and popup, lifting just the menu surface while a dialog is open.
+fn with_row_menu(
+    row: gpui::Stateful<gpui::Div>,
+    seq: u64,
+    pane: WeakEntity<LogsPane>,
+    target: Arc<str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    if window.root::<gpui_component::Root>().flatten().is_none() || !window.has_active_dialog(cx) {
+        return row
+            .context_menu(move |menu, _, cx| row_menu(&pane, &target, menu, cx))
+            .into_any_element();
+    }
+
+    let open = window.use_keyed_state(("log-menu", seq), cx, |_, _| None);
+    row.children(open.read(cx).clone())
+        .context_menu(move |empty, window, cx| {
+            let menu =
+                PopupMenu::build(window, cx, |menu, _, cx| row_menu(&pane, &target, menu, cx));
+            crate::menu_overlay::MenuOverlay::show(&open, menu, window, cx);
+            empty
+        })
+        .into_any_element()
 }
 
 /// The row context menu. The right press already selected the row if it was outside the

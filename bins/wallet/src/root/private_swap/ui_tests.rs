@@ -20,6 +20,16 @@ impl Render for WalletWindow {
     }
 }
 
+/// Move from Cancel to the confirmation button and activate it on key release.
+fn confirm_cancel_preparation(cx: &mut gpui::VisualTestContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|window, cx| {
+        window.press("tab", cx);
+        window.press("enter", cx);
+    });
+    cx.run_until_parked();
+}
+
 // The address of `setup_broadcaster`.
 use crate::root::private_swap::setup_progress::STAND_IN_SETUP_BROADCASTER as SETUP_BROADCASTER;
 

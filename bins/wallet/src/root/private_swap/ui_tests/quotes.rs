@@ -147,6 +147,28 @@ fn swap_max_starts_a_quote_for_the_exact_available_amount(cx: &mut TestAppContex
     });
 }
 
+fn search_buy_picker_by_address(cx: &mut gpui::VisualTestContext, address: Address) {
+    #[cfg(target_os = "linux")]
+    {
+        use gpui::{ClipboardItem, Modifiers, MouseButton, point, px};
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.write_to_clipboard(ClipboardItem::new_string(address.to_string()));
+        // The editor accepts a right press on the first pixel row, above the text line.
+        let tokens = cx.debug_bounds("swap-buy-picker-tokens").unwrap();
+        let at = point(tokens.center().x, tokens.top() + px(0.5));
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.within("popup-menu").click(2, cx);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    cx.simulate_input(&address.to_string());
+}
+
 #[gpui::test]
 fn buy_asset_picker_searches_and_keeps_selection_in_sync(cx: &mut TestAppContext) {
     use alloy::primitives::address;
@@ -194,11 +216,11 @@ fn buy_asset_picker_searches_and_keeps_selection_in_sync(cx: &mut TestAppContext
                 assert!(pane.left() >= picker.left() && pane.right() <= picker.right());
             }
         }
-        cx.simulate_input("DAI");
+        search_buy_picker_by_address(cx, dai);
         cx.run_until_parked();
         swaps.read_with(cx, |swaps, cx| {
             let tokens = swaps.form.as_ref().unwrap().picker.tokens.read(cx);
-            assert_eq!(tokens.delegate().listed().next(), Some(dai));
+            assert_eq!(tokens.delegate().listed().collect::<Vec<_>>(), [dai]);
             assert_eq!(
                 tokens.selected_index(),
                 Some(gpui_component::IndexPath::default()),

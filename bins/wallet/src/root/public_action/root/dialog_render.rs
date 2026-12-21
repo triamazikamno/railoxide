@@ -316,12 +316,9 @@ impl WalletRoot {
                             .child(
                                 labeled_field(
                                     data_label,
-                                    gpui_component::input::Textarea::new(
+                                    ui::controls::app_textarea(
                                         &self.public_form.advanced_send_data_input,
                                     )
-                                    .bg(rgb(theme::SURFACE))
-                                    .px(px(8.0))
-                                    .w_full()
                                     .min_w(px(0.0))
                                     .font_family(APP_MONO_FONT_FAMILY)
                                     .text_size(APP_TEXT_SIZE)

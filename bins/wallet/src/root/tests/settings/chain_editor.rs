@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::test::TestWindowExt as _;
 
 #[gpui::test]
 fn shared_chain_editor_commits_discards_resets_and_preserves_stale_settings(
@@ -103,7 +104,7 @@ fn shared_chain_editor_commits_discards_resets_and_preserves_stale_settings(
         cx.debug_bounds("dialog-layer").is_some(),
         "reset opens a confirmation dialog before changing anything"
     );
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(stored(), saved);
@@ -127,7 +128,7 @@ fn shared_chain_editor_commits_discards_resets_and_preserves_stale_settings(
         saved
     );
     click(cx, "chain-save");
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(stored(), saved);
@@ -192,7 +193,7 @@ fn shared_chain_editor_commits_discards_resets_and_preserves_stale_settings(
     });
     // Confirming the now-stale direct draft must not overwrite that concurrent commit.
     let concurrent = wallet_ops::settings::load_wallet_settings(store.db().as_ref()).unwrap();
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("chain-submit-direct-confirm").is_none());

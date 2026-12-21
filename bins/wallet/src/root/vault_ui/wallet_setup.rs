@@ -213,12 +213,9 @@ impl WalletRoot {
                 matches!(self.vault_state, VaultState::ViewUnlocked),
                 |this| this.child(self.render_add_wallet_password(password_root, false)),
             )
-            .child(
-                gpui_component::input::Textarea::new(&self.vault_inputs.import_mnemonic_input)
-                    .bg(rgb(theme::SURFACE))
-                    .w_full()
-                    .px(px(8.0)),
-            )
+            .child(ui::controls::app_textarea(
+                &self.vault_inputs.import_mnemonic_input,
+            ))
             .child(
                 app_button("store-imported-wallet", "Import wallet")
                     .primary()

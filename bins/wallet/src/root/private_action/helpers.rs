@@ -3,7 +3,7 @@ use super::*;
 const SELF_BROADCAST_PLAN_DEBOUNCE: Duration = Duration::from_millis(200);
 
 pub(in crate::root) fn private_action_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
+    ui::controls::app_input_base(state)
         .px(px(12.0))
         .py(px(8.0))
         .bg(rgb(theme::SURFACE))

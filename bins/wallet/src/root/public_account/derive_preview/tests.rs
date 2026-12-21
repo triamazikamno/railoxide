@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use alloy::primitives::Address;
 use gpui::{Render, TestAppContext, VisualTestContext};
 use gpui_component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
 use wallet_ops::vault::{WalletSource, WalletViewBundle, wallet_keys_from_mnemonic};
 use wallet_ops::{RpcChainRoute, RpcEndpointRoles, RpcTransport};
@@ -195,7 +196,7 @@ fn derive_preview_pages_selects_and_adds_with_enter(cx: &mut TestAppContext) {
                 .update(cx, |input, cx| input.set_value(PASSWORD, window, cx));
         });
     });
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     wait_for_authorization(&root, &runtime, cx);
     assert!(cx.debug_bounds("public-derive-preview").is_some());
     root.read_with(cx, |root, _| {
@@ -207,7 +208,7 @@ fn derive_preview_pages_selects_and_adds_with_enter(cx: &mut TestAppContext) {
         assert_eq!(statuses.get(&14), Some(&PublicAccountStatus::Inactive));
         assert_eq!(statuses.get(&15), None);
     });
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     cx.run_until_parked();
     assert_eq!(
         root.read_with(cx, |root, _| account_count(root)),
@@ -269,7 +270,7 @@ fn derive_preview_pages_selects_and_adds_with_enter(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     cx.run_until_parked();
     root.read_with(cx, |root, _| {
         assert_eq!(
@@ -656,7 +657,7 @@ fn derive_balance_check_sends_only_selected_indexes_on_confirm(cx: &mut TestAppC
         window.draw(cx).clear(cx);
     });
     assert!(cx.debug_bounds("public-derive-check-summary").is_some());
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
             assert!(preview(root).checking.is_some());
@@ -993,7 +994,7 @@ fn hardware_derive_reads_the_device_without_a_password_and_ignores_late_reads(
             .is_none()
     );
     // Enter performs Show addresses, and a failed read stays in authorize with its error.
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     wait_for_authorization(&root, &runtime, cx);
     root.read_with(cx, |root, _| {
         assert!(root.public_form.derive_preview.preview.is_none());

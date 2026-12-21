@@ -19,7 +19,7 @@ use gpui_component::{
     separator::Separator,
 };
 use gpui_kit::base::{Align, Placement, Positioner};
-use ui::controls::{app_input, app_muted_text, app_text};
+use ui::controls::{app_muted_text, app_text, search_input};
 use ui::theme::{self, APP_TEXT_LINE_HEIGHT};
 
 use crate::assets::WalletIconSource;
@@ -49,6 +49,7 @@ pub(in crate::root) trait SearchSource: 'static {
     type Chip: Clone + Eq + Debug + 'static;
     /// Starts the field's element ids, such as `<prefix>-suggestions`.
     const ID_PREFIX: &'static str;
+    const SUGGESTIONS_PRIORITY: usize = gpui_kit::base::POPUP_PRIORITY;
     const PLACEHOLDER: &'static str;
     /// Every filter, in the order the empty field lists them.
     const FACETS: &'static [Self::Facet];
@@ -855,13 +856,9 @@ impl<S: SearchSource> SearchField<S> {
     pub(in crate::root) fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.read(cx).focus_handle(cx).focus(window, cx);
     }
-}
 
-/// The search field, with its chips in the input's prefix, and the suggestions open below it, or
-/// above it when there is no room below, while it is focused. Up, Down, Enter, Escape and Backspace are taken in the capture
-/// phase, before the input's own bindings, only when they act on the suggestions or chips.
-impl<S: SearchSource> Render for SearchField<S> {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// Keep the editing menu in the same focus trap as the field it edits.
+    fn render_input(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> gpui::Div {
         let view = cx.entity();
         let chips = div()
             .flex()
@@ -897,7 +894,6 @@ impl<S: SearchSource> Render for SearchField<S> {
                     .map(|facet| render_chip(S::keyword(facet), None)),
             );
         let has_chips = !self.filter.chips.is_empty() || self.pending.is_some();
-        let clear_view = view.clone();
         let clear = div()
             // Keeps the press from toggling the suggestions.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -908,14 +904,30 @@ impl<S: SearchSource> Render for SearchField<S> {
                     .xsmall()
                     .tab_stop(false)
                     .on_click(move |_, _, cx| {
-                        clear_view.update(cx, Self::clear);
+                        view.update(cx, Self::clear);
                     }),
             );
-        let field = app_input(&self.input)
+        let (field, menu) = search_input(&self.input, window, cx);
+        let field = field
             .when(has_chips, |this| this.prefix(chips))
             .when(has_chips || !self.text.is_empty(), |this| {
                 this.suffix(clear)
             });
+        div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(field)
+            .children(menu)
+    }
+}
+
+/// The search field, with its chips in the input's prefix, and the suggestions open below it, or
+/// above it when there is no room below, while it is focused. Up, Down, Enter, Escape and Backspace are taken in the capture
+/// phase, before the input's own bindings, only when they act on the suggestions or chips.
+impl<S: SearchSource> Render for SearchField<S> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let view = cx.entity();
         let measured = self.bounds.clone();
         let bounds = *self.bounds.read(cx);
         // Takes a key from the input only when `handle` acted on it.
@@ -934,10 +946,7 @@ impl<S: SearchSource> Render for SearchField<S> {
             key(Self::dismiss_suggestions),
             key(Self::backspace),
         );
-        div()
-            .relative()
-            .flex_1()
-            .min_w(px(0.0))
+        self.render_input(window, cx)
             .capture_action(move |_: &MoveUp, _, cx| up(cx))
             .capture_action(move |_: &MoveDown, _, cx| down(cx))
             .capture_action(move |_: &Enter, _, cx| enter(cx))
@@ -962,7 +971,6 @@ impl<S: SearchSource> Render for SearchField<S> {
                     });
                 }
             })
-            .child(field)
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -991,7 +999,7 @@ impl<S: SearchSource> Render for SearchField<S> {
                                 .margin(px(8.0))
                                 .child(self.render_suggestions(&view, bounds.size.width)),
                         )
-                        .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                        .with_priority(S::SUGGESTIONS_PRIORITY),
                     )
                 },
             )

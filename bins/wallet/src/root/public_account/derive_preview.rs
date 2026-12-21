@@ -24,7 +24,6 @@ use gpui_component::{
     button::ButtonVariants,
     checkbox::Checkbox,
     description_list::{DescriptionItem, DescriptionList},
-    dialog::Confirm,
     input::InputState,
     select::{SelectEvent, SelectState},
 };
@@ -1367,18 +1366,12 @@ impl WalletRoot {
                 });
             }
         };
-        let show_on_enter = show.clone();
         div()
             .w(content_width)
             .flex()
             .flex_col()
             .gap_3()
             .debug_selector(|| "public-derive-hardware-authorize".into())
-            .track_focus(&state.focus)
-            .on_action(move |_: &Confirm, window, cx| {
-                cx.stop_propagation();
-                show_on_enter(window, cx);
-            })
             .child(app_muted_text(hardware_public_account_setup_copy(
                 device_kind,
             )))
@@ -1414,6 +1407,7 @@ impl WalletRoot {
                 .small()
                 .loading(state.authorizing)
                 .disabled(state.authorizing)
+                .track_focus(&state.focus)
                 .on_click(move |_event, window, cx| show(window, cx)),
             )
     }
@@ -1509,7 +1503,6 @@ impl WalletRoot {
                 });
             }
         };
-        let add_on_enter = add.clone();
         let go_to = {
             let root = root.clone();
             move |window: &mut Window, cx: &mut App| {
@@ -1537,18 +1530,12 @@ impl WalletRoot {
         if let (true, Some(chain)) = (preview.reviewing_check, chain) {
             let (summary, warning) =
                 balance_check_summary(chain, self.http.network_mode(), &preview.selected);
-            let check_on_enter = check.clone();
             return div()
                 .w(content_width)
                 .flex()
                 .flex_col()
                 .gap_3()
                 .debug_selector(|| "public-derive-check-summary".into())
-                .track_focus(&state.focus)
-                .on_action(move |_: &Confirm, window, cx| {
-                    cx.stop_propagation();
-                    check_on_enter(window, cx);
-                })
                 .child(app_muted_text(
                     "Checks the native balance of each selected address. Nothing is added or saved.",
                 ))
@@ -1577,6 +1564,7 @@ impl WalletRoot {
                             app_button("wallet-public-derive-check-confirm", "Check balances")
                                 .primary()
                                 .small()
+                                .track_focus(&state.focus)
                                 .on_click(move |_event, window, cx| check(window, cx)),
                         ),
                 );
@@ -1622,13 +1610,6 @@ impl WalletRoot {
             .flex_col()
             .gap_3()
             .debug_selector(|| "public-derive-preview".into())
-            .track_focus(&state.focus)
-            .on_action(move |_: &Confirm, window, cx| {
-                cx.stop_propagation();
-                if can_add {
-                    add_on_enter(window, cx);
-                }
-            })
             .child(app_muted_text(
                 "Select the addresses to add as Public accounts.",
             ))
@@ -1874,6 +1855,7 @@ impl WalletRoot {
                         .small()
                         .loading(busy)
                         .disabled(!can_add)
+                        .track_focus(&state.focus)
                         .on_click(move |_event, window, cx| add(window, cx)),
                     ),
             )

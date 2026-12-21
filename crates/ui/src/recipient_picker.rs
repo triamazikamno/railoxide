@@ -10,9 +10,11 @@ use gpui::{
 use gpui_component::{
     Disableable, Icon, Selectable as _, Sizable,
     button::Button,
-    input::{Escape, InputEvent, InputState},
+    input::{Enter, Escape, InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
+
+use gpui_kit::base::{POPUP_PRIORITY, layer_priority};
 
 use crate::{
     controls::{app_muted_text, app_strong_text, recipient_book_button, recipient_input},
@@ -320,12 +322,13 @@ impl RenderOnce for RecipientPicker {
             .on_mouse_down_out(move |_, window, cx| {
                 outside(&RecipientPickerEvent::Dismiss, window, cx);
             })
-            .on_action(move |_: &Escape, window, cx| {
-                if open {
-                    escape(&RecipientPickerEvent::Dismiss, window, cx);
-                } else {
-                    cx.propagate();
-                }
+            .when(open, |this| {
+                // The input already emitted PressEnter to pick a suggestion. Don't let
+                // the same action bubble to the dialog and confirm the form as well.
+                this.on_action(|_: &Enter, _, cx| cx.stop_propagation())
+                    .on_action(move |_: &Escape, window, cx| {
+                        escape(&RecipientPickerEvent::Dismiss, window, cx);
+                    })
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 let event = match event.keystroke.key.as_str() {
@@ -378,7 +381,7 @@ impl RenderOnce for RecipientPicker {
                         .snap_to_window_with_margin(px(8.0))
                         .child(div().w(bounds.size.width).child(menu)),
                 )
-                .with_priority(gpui_kit::base::POPUP_PRIORITY)
+                .with_priority(layer_priority(POPUP_PRIORITY))
             }))
     }
 }

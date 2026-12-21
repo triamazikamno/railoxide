@@ -72,7 +72,7 @@ pub(in crate::root) fn settings_warning_banner(
 }
 
 pub(in crate::root) fn settings_text_input(input: &Entity<InputState>) -> Input {
-    Input::new(input)
+    ui::controls::app_input_base(input)
         .w_full()
         .rounded_md()
         .bg(rgb(theme::SETTINGS_INPUT_SURFACE))

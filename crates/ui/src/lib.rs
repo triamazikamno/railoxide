@@ -13,6 +13,8 @@ pub mod gas_fee;
 pub mod hint;
 pub mod icons;
 pub mod logs;
+mod menu_overlay;
+pub use menu_overlay::dismiss_focused_menu_overlay;
 pub mod network_status;
 pub mod recipient_picker;
 pub mod style;

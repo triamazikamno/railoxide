@@ -57,8 +57,7 @@ fn cancel_preparation_after_replacement(cx: &mut TestAppContext, followed: bool)
                 .unwrap();
             cx.run_until_parked();
         }
-        cx.simulate_keystrokes("tab enter");
-        cx.run_until_parked();
+        confirm_cancel_preparation(cx);
 
         // The job is stopped and its completion no longer applies.
         assert!(

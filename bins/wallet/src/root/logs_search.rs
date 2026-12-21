@@ -46,6 +46,8 @@ impl SearchSource for LogsSearchSource {
     type Facet = LogFacet;
     type Chip = LogChip;
     const ID_PREFIX: &'static str = "wallet-logs";
+    // The logs panel stays interactive above modal dialogs.
+    const SUGGESTIONS_PRIORITY: usize = gpui_kit::base::TOP_PRIORITY;
     const PLACEHOLDER: &'static str = "Search logs";
     const FACETS: &'static [LogFacet] = &[LogFacet::Level, LogFacet::Target, LogFacet::Hide];
 

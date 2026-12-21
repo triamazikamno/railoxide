@@ -52,9 +52,11 @@ class ExtensionPackagingTests(unittest.TestCase):
             wasm_directory.mkdir(parents=True)
             for crate in ('browser_frontend', 'dapp_gateway_protocol'):
                 (wasm_directory / f'{crate}.wasm').write_bytes(b'\0asm\1\0\0\0')
+            # Use a future version so a hard-coded workspace pin fails this test.
+            kit_version = '99.0.0'
             metadata = {
                 'packages': [
-                    {'id': 'kit', 'name': 'gpui-kit-assets', 'version': '1.0.0',
+                    {'id': 'kit', 'name': 'gpui-kit-assets', 'version': kit_version,
                      'manifest_path': str(kit / 'Cargo.toml')},
                     {'id': 'protocol', 'name': 'dapp-gateway-protocol', 'version': '0.1.0',
                      'manifest_path': str(root / 'Cargo.toml'), 'license': 'MIT'},
@@ -94,7 +96,9 @@ class ExtensionPackagingTests(unittest.TestCase):
                 self.assertEqual(archive.read('gateway-presentation.js'),
                                  (ROOT / 'extensions/railoxide/gateway-presentation.js').read_bytes())
                 self.assertEqual(archive.read(f'assets/icons/{icon_name}'), icon)
-                self.assertIn(icon_name, archive.read('assets/COMPONENT-SOURCES.md').decode('utf-8'))
+                sources = archive.read('assets/COMPONENT-SOURCES.md').decode('utf-8')
+                self.assertIn(icon_name, sources)
+                self.assertIn(f'gpui-kit-assets {kit_version}', sources)
                 wallet_assets = json.loads(archive.read('assets/WALLET-ASSETS.json'))
                 self.assertIn('ui/icons/arrow-big-right-dash.svg', wallet_assets)
                 for path in wallet_assets:

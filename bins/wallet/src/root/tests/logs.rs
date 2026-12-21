@@ -115,6 +115,88 @@ fn logs_keyboard_selects_and_copies_shown_lines(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+fn open_logs_menu(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    // GPUI delivers focus changes only for the active window.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+    draw(cx);
+    assert!(cx.update(|window, _| window.try_find("popup-menu").is_some()));
+}
+
+fn copy_from_log_menu(cx: &mut VisualTestContext, row: gpui::Point<gpui::Pixels>) {
+    open_logs_menu(cx, row);
+    cx.update(|window, cx| {
+        use gpui_kit::test::TestWindowExt as _;
+        window.within("popup-menu").click(0, cx);
+    });
+    draw(cx);
+    assert!(
+        cx.read_from_clipboard()
+            .unwrap()
+            .text()
+            .unwrap()
+            .contains("line 4")
+    );
+}
+
+#[gpui::test]
+fn logs_take_clicks_above_recipient_suggestions(cx: &mut TestAppContext) {
+    use ui::recipient_picker::{RecipientPicker, RecipientPickerEvent, RecipientSuggestion};
+
+    let path = temp_wallet_db_root("logs-recipient");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (host, root, _, cx) = open_logs(cx, &path, &runtime);
+    let panel = cx.debug_bounds("wallet-logs-panel").unwrap();
+    let row = point(panel.center().x, panel.bottom() - px(10.));
+    let selected = Rc::new(Cell::new(false));
+    cx.update(|window, cx| {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let selected = selected.clone();
+        window.open_wallet_dialog(cx, move |dialog, _, _| {
+            let selected = selected.clone();
+            let picker = RecipientPicker::new(
+                "recipient",
+                &input,
+                vec![RecipientSuggestion::new("friend", "Friend", "0x1234")],
+                move |event, _, _| {
+                    if matches!(event, RecipientPickerEvent::Select(_)) {
+                        selected.set(true);
+                    }
+                },
+            )
+            .suggestions(true, None, &gpui::ScrollHandle::new());
+            dialog.margin_top(row.y - px(100.)).child(picker)
+        });
+    });
+    // The suggestion is anchored to the field measured on the first frame.
+    draw(cx);
+    draw(cx);
+    cx.simulate_click(row, Modifiers::default());
+    assert!(!selected.get());
+    cx.update(|_, cx| {
+        root.update(cx, |root, cx| {
+            assert_eq!(root.logs_panel.logs.read(cx).selected_count(), 1);
+            root.logs_panel.open = false;
+            cx.notify();
+        });
+    });
+    // Prove the same point really is a selectable recipient underneath.
+    draw(cx);
+    cx.simulate_click(row, Modifiers::default());
+    assert!(selected.get());
+
+    close(host, root, cx);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[gpui::test]
 fn logs_panel_holds_focus_above_a_dialog(cx: &mut TestAppContext) {
     let path = temp_wallet_db_root("logs-dialog-focus");
@@ -185,8 +267,8 @@ fn logs_panel_holds_focus_above_a_dialog(cx: &mut TestAppContext) {
     );
     cx.update(|_, cx| assert_eq!(input.read(cx).value(), "draft"));
 
-    // A row press selects it; Escape clears the selection, then gives focus back.
-    press(cx, point(panel.center().x, panel.bottom() - px(10.)));
+    // A right press selects the row. Copy keeps it selected until Escape.
+    copy_from_log_menu(cx, point(panel.center().x, panel.bottom() - px(10.)));
     let pane = cx.update(|_, cx| root.read(cx).logs_panel.logs.clone());
     assert_eq!(cx.update(|_, cx| pane.read(cx).selected_count()), 1);
     escape(cx);
@@ -244,6 +326,93 @@ fn logs_panel_holds_focus_above_a_dialog(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+fn press_enter_after_leaving_logs_search_menu(
+    root: &Entity<WalletRoot>,
+    cx: &mut VisualTestContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let search = cx.debug_bounds("wallet-logs-search").unwrap().center();
+    open_logs_menu(cx, search);
+
+    for key in ["shift-tab", "enter"] {
+        cx.simulate_keystrokes(key);
+        // Focus-out is delivered at the end of the frame that moves focus.
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(root.read(cx).logs_panel.focus.contains_focused(window, cx));
+            assert!(window.try_find("popup-menu").is_none());
+        });
+    }
+}
+
+fn press_enter_after_switching_apps_with_log_menu(
+    root: &Entity<WalletRoot>,
+    cx: &mut VisualTestContext,
+) {
+    let panel = cx.debug_bounds("wallet-logs-panel").unwrap();
+    open_logs_menu(cx, point(panel.center().x, panel.bottom() - px(10.)));
+
+    cx.deactivate_window();
+    // Let the inactive window process focus-out and redraw before returning.
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    draw(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(cx.update(|window, cx| root.read(cx).logs_panel.focus.contains_focused(window, cx)));
+
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+}
+
+fn press_enter_after_network_status_from_log_menu(
+    root: &Entity<WalletRoot>,
+    cx: &mut VisualTestContext,
+) {
+    let panel = cx.debug_bounds("wallet-logs-panel").unwrap();
+    open_logs_menu(cx, point(panel.center().x, panel.bottom() - px(10.)));
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.toggle_network_status_from_shortcut(window, cx);
+        });
+    });
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    assert!(cx.update(|window, cx| {
+        root.read(cx)
+            .network_status
+            .popover_focus
+            .contains_focused(window, cx)
+    }));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    cx.update(|window, cx| {
+        let root = root.read(cx);
+        assert!(!root.network_status.popover_open);
+        assert!(
+            root.logs_panel
+                .logs
+                .read(cx)
+                .focus_handle()
+                .is_focused(window)
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+}
+
 #[gpui::test]
 fn confirm_footer_buttons_reach_their_dialog_while_the_logs_panel_holds_focus(
     cx: &mut TestAppContext,
@@ -298,6 +467,11 @@ fn confirm_footer_buttons_reach_their_dialog_while_the_logs_panel_holds_focus(
     };
 
     open(cx);
+    #[cfg(target_os = "linux")]
+    press_enter_after_leaving_logs_search_menu(&root, cx);
+    press_enter_after_switching_apps_with_log_menu(&root, cx);
+    press_enter_after_network_status_from_log_menu(&root, cx);
+    assert_eq!((oks.get(), cancels.get()), (0, 0));
     click(cx, "footer-ok");
     assert_eq!((oks.get(), cancels.get()), (1, 0), "OK confirms its dialog");
 

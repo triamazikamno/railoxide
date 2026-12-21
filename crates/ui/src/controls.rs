@@ -3,16 +3,20 @@ use gpui::{
     SharedString, Styled, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
     transparent_black, transparent_white,
 };
-use gpui_component::input::{Input, InputGroup, InputState};
+use gpui_component::input::{Input, InputGroup, InputState, Textarea, TextareaState};
+use gpui_component::native_menu::NativeMenu;
 use gpui_component::{
     ActiveTheme as _, Colorize as _, Disableable, Icon, IconName, IndexPath, Selectable, Sizable,
     alert::{Alert, AlertVariant},
     button::{Button, ButtonGroup, ButtonVariants},
+    list::{List, ListDelegate, ListState},
     select::{SearchableVec, SelectDelegate, SelectItem},
     shimmer::ShimmerText,
 };
+use gpui_kit::base::input::{InputBaseState, InputModeKind};
 
 use crate::dialog::enter_activates;
+use crate::menu_overlay::MenuOverlay;
 use crate::theme::{self, AMOUNT_PANEL_TEXT_SIZE, APP_TEXT_LINE_HEIGHT, APP_TEXT_SIZE};
 
 /// Searchable items whose custom rows fill the menu width.
@@ -76,12 +80,125 @@ impl<T: SelectItem + 'static> SelectDelegate for FullWidthSelectItems<T> {
     }
 }
 
+/// Kit 1.1 draws Linux's fallback text menu at the window root, behind dialogs.
+/// Use the field's own layer when it sits above a dialog, otherwise the dialog's.
+fn text_menu<M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
+    local: Option<Entity<Option<MenuOverlay>>>,
+) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + use<M> {
+    use gpui_component::{input, menu::PopupMenu};
+
+    let state = state.downgrade();
+    move |native, window, cx| {
+        let Some(state) = state.upgrade() else {
+            return native;
+        };
+        let field = state.read(cx);
+        let caps = field.context_menu_capabilities();
+        let Some(owner) = crate::dialog::active_dialog_menu(window, cx) else {
+            let word = field.context_menu_misspelling(cx);
+            return input::default_context_menu(
+                input::spelling_context_menu(native, word.as_ref()),
+                caps,
+            );
+        };
+        let focus = gpui::Focusable::focus_handle(field, cx);
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            menu.action_context(focus)
+                .menu_with_enable(
+                    "Cut",
+                    Box::new(input::Cut),
+                    caps.is_editable() && caps.is_copyable(),
+                )
+                .menu_with_enable("Copy", Box::new(input::Copy), caps.is_copyable())
+                .menu_with_enable("Paste", Box::new(input::Paste), caps.is_editable())
+                .separator()
+                .menu("Select All", Box::new(input::SelectAll))
+        });
+        MenuOverlay::show(local.as_ref().unwrap_or(&owner), menu, window, cx);
+        native
+    }
+}
+
+/// A searchable list with the same editing menu as `app_input_base`.
 #[must_use]
-pub fn app_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
+pub fn app_searchable_list<D: ListDelegate>(
+    state: &Entity<ListState<D>>,
+    placeholder: impl Into<SharedString>,
+) -> Div {
+    let pane = div().child(List::new(state).small().search_placeholder(placeholder));
+    #[cfg(target_os = "linux")]
+    let pane = {
+        use gpui::{Focusable as _, InteractiveElement as _, MouseButton};
+
+        // Kit owns the input and publishes it as the list's focus handle. Let
+        // the editor hit-test its whole frame. Install the menu on release
+        // because a render after the press can reset the input's handler.
+        let list = state.clone();
+        pane.capture_any_mouse_up(move |event, window, cx| {
+            if event.button == MouseButton::Right && list.focus_handle(cx).is_focused(window) {
+                install_list_search_menu(window, cx);
+            }
+        })
+    };
+    pane
+}
+
+#[cfg(target_os = "linux")]
+fn install_list_search_menu(window: &mut Window, cx: &mut App) {
+    use gpui_component::{WindowExt as _, input::AnyInputState};
+
+    if let Some(AnyInputState::Input(field)) = window.focused_input(cx) {
+        let menu = text_menu(&field, None);
+        field.update(cx, |state, _| {
+            state.on_context_menu(std::rc::Rc::new(move |_, _, position, window, cx| {
+                menu(NativeMenu::new(), window, cx).show(position, window, cx);
+            }));
+        });
+    }
+}
+
+#[must_use]
+pub fn app_input_base(state: &Entity<InputState>) -> Input {
+    Input::new(state).when(cfg!(target_os = "linux"), |input| {
+        input.context_menu(text_menu(state, None))
+    })
+}
+
+#[must_use]
+pub fn app_textarea(state: &Entity<TextareaState>) -> Textarea {
+    Textarea::new(state)
+        .when(cfg!(target_os = "linux"), |input| {
+            input.context_menu(text_menu(state, None))
+        })
         .w_full()
         .px(px(8.0))
         .bg(rgb(theme::SURFACE))
+}
+
+#[must_use]
+pub fn app_input(state: &Entity<InputState>) -> Input {
+    app_input_base(state)
+        .w_full()
+        .px(px(8.0))
+        .bg(rgb(theme::SURFACE))
+}
+
+/// Mount the editing menu beside the search field so it shares the field's
+/// focus trap, even when the Logs panel is above a dialog.
+pub fn search_input(
+    state: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Input, Option<impl IntoElement + use<>>) {
+    let input = app_input(state);
+    if cfg!(target_os = "linux") && crate::dialog::active_dialog_menu(window, cx).is_some() {
+        let owner = window.use_keyed_state("search-input-menu", cx, |_, _| None);
+        let menu = owner.read(cx).clone();
+        (input.context_menu(text_menu(state, Some(owner))), menu)
+    } else {
+        (input, None)
+    }
 }
 
 /// The same input contract inside an [`InputGroup`] frame, which owns the
@@ -94,7 +211,7 @@ pub fn app_input_group(
 ) -> InputGroup {
     InputGroup::new(id)
         .bg(rgb(theme::SURFACE))
-        .input(Input::new(state).px(px(8.0)).aria_label(label))
+        .input(app_input_base(state).px(px(8.0)).aria_label(label))
 }
 
 /// Recipient field shared by Unshield and browser Send, with integrated trailing actions.
@@ -276,7 +393,7 @@ pub fn app_text(label: impl Into<SharedString>) -> Div {
 /// height at the panel text size, so the text and the control scale together.
 #[must_use]
 pub fn app_amount_input(state: &Entity<InputState>) -> Input {
-    let input = Input::new(state)
+    let input = app_input_base(state)
         .appearance(false)
         .px_0()
         .text_size(AMOUNT_PANEL_TEXT_SIZE)

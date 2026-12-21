@@ -206,12 +206,17 @@ impl WalletRoot {
         window.open_wallet_dialog(cx, move |dialog, _window, cx| {
             let identity = Rc::downgrade(&lease);
             let close_root = root.clone();
-            let content_root = root.clone();
             let confirm_root = root.clone();
+            let confirm_focus = dialog_content_focus.clone();
             dialog
                 .w(dialog_width)
-                // Enter outside the content, such as on Close, goes to the focused control.
-                .on_ok(crate::root::ui_helpers::confirm_focused_control)
+                // Kit sends unclaimed Enter to the dialog host. Only its body can submit.
+                .on_ok(move |_, window, cx| {
+                    confirm_root.update(cx, |root, cx| {
+                        root.confirm_hardware_profile_unlock_dialog(&confirm_focus, window, cx);
+                    });
+                    false
+                })
                 .max_h(dialog_max_height)
                 .title(app_strong_text(format!("{device_label} wallet")))
                 .on_close(move |_event, window, cx| {
@@ -223,18 +228,12 @@ impl WalletRoot {
                     });
                 })
                 .child(
-                    content_root
-                        .read(cx)
-                        .render_hardware_profile_unlock_dialog_body(&content_root, content_width)
+                    root.read(cx)
+                        .render_hardware_profile_unlock_dialog_body(&root, content_width)
                         .id("hardware-profile-unlock-content")
                         .role(gpui::accesskit::Role::Group)
                         .aria_label(format!("{device_label} wallet"))
-                        .track_focus(&dialog_content_focus)
-                        .on_action(move |_: &gpui_component::dialog::Confirm, window, cx| {
-                            confirm_root.update(cx, |root, cx| {
-                                root.confirm_hardware_profile_unlock_dialog(window, cx);
-                            });
-                        }),
+                        .track_focus(&dialog_content_focus),
                 )
         });
         content_focus.focus(window, cx);
@@ -282,9 +281,13 @@ impl WalletRoot {
     #[cfg(feature = "hardware")]
     fn confirm_hardware_profile_unlock_dialog(
         &mut self,
+        content: &gpui::FocusHandle,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !content.contains_focused(window, cx) {
+            return;
+        }
         let unlock = &self.hardware_profile_unlock;
         if unlock.trezor_pin_matrix_prompt.is_some() {
             self.submit_trezor_pin_matrix_positions(cx);

@@ -78,10 +78,11 @@ def write_archive(output, files):
 
 def package(metadata_path):
     metadata = json.loads(Path(metadata_path).read_text(encoding='utf-8'))
-    packages = [p for p in metadata['packages'] if p['name'] == 'gpui-kit-assets' and p['version'] == '1.0.0']
+    packages = [p for p in metadata['packages'] if p['name'] == 'gpui-kit-assets']
     if len(packages) != 1:
-        raise RuntimeError('Expected exactly one locked gpui-kit-assets 1.0.0 source')
-    package_source = Path(packages[0]['manifest_path']).parent
+        raise RuntimeError('Expected exactly one locked gpui-kit-assets source')
+    kit = packages[0]
+    package_source = Path(kit['manifest_path']).parent
     wasm = Path(metadata['target_directory']) / 'wasm32-unknown-unknown/release/browser_frontend.wasm'
     if not wasm.is_file():
         raise RuntimeError('Missing release WASM. Run scripts/build-browser-extension first.')
@@ -132,7 +133,7 @@ def package(metadata_path):
         # Preserve a deterministic mapping to locked source bytes, without local paths.
         mapping = [
             '# Packaged component assets', '',
-            'Source: crates.io gpui-kit-assets 1.0.0, selected from locked Cargo metadata.',
+            f"Source: crates.io gpui-kit-assets {kit['version']}, selected from locked Cargo metadata.",
             'Source assets/icons/*.svg maps to package assets/icons/*.svg unchanged.',
             'Kit package license: Apache-2.0; Lucide icons: ISC. See package licenses/.',
             '',

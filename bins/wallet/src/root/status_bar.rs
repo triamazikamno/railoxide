@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, FocusTrapElement as _, Icon, IconName, Selectable as _, Sizable,
+    ThemeStyled as _,
     button::{Button, ButtonVariants},
     input,
     popover::Popover,
@@ -76,6 +77,25 @@ impl LogsPanelState {
     }
 }
 
+fn exit_ip_copy(query: &TorExitIpQueryState) -> Option<AnyElement> {
+    let TorExitIpQueryState::Success(ip) = query else {
+        return None;
+    };
+    Some(clipboard_with_toast("wallet-network-exit-ip-copy", ip.to_string()).into_any_element())
+}
+
+/// Kit positions the popover in the window layer, below every dialog.
+/// Lift its surface with the bar, keeping the trigger and focus lifecycle.
+fn network_popover_surface(content: impl IntoElement, dialog_open: bool, cx: &App) -> AnyElement {
+    if dialog_open {
+        deferred(div().occlude().popover_style(cx).child(content))
+            .with_priority(gpui_kit::base::TOP_PRIORITY)
+            .into_any_element()
+    } else {
+        content.into_any_element()
+    }
+}
+
 /// Drag payload and drag view of the logs panel's top-edge resize handle.
 struct LogsPanelResize;
 
@@ -109,9 +129,9 @@ impl WalletRoot {
             })
             .child(self.render_status_bar(root, dialog_open));
         if dialog_open {
-            deferred(div().flex_none().occlude().child(block))
-                .with_priority(gpui_kit::base::POPUP_PRIORITY)
-                .into_any_element()
+            // The block starts at the window root, one round before the dialog.
+            let block = div().flex_none().occlude().child(block);
+            deferred(ui::dialog::above_dialog_popovers(block)).into_any_element()
         } else {
             block.into_any_element()
         }
@@ -130,7 +150,8 @@ impl WalletRoot {
             .left(item(self.render_logs_toggle(root, dialog_open)))
             .left(item(self.render_gateway_status_icon(root, dialog_open)))
             .left(item(
-                self.render_network_status_control(root).into_any_element(),
+                self.render_network_status_control(root, dialog_open)
+                    .into_any_element(),
             ))
             .when_some(self.prover_cache_build.progress.clone(), |bar, progress| {
                 bar.left(item(self.render_prover_cache_build_indicator(
@@ -458,7 +479,11 @@ impl WalletRoot {
             )
     }
 
-    fn render_network_status_control(&self, root: &Entity<Self>) -> impl IntoElement {
+    fn render_network_status_control(
+        &self,
+        root: &Entity<Self>,
+        dialog_open: bool,
+    ) -> impl IntoElement {
         let status = self.network_status_presentation();
         let activity = self.network_activity_presentation();
         let download_rate = self.network_status.tor_download_rate;
@@ -485,6 +510,7 @@ impl WalletRoot {
         .capture_any_mouse_down(|_, window, _| window.prevent_default());
 
         Popover::new("wallet-network-status-popover")
+            .appearance(!dialog_open)
             .p_0()
             .anchor(Anchor::BottomLeft)
             .open(self.network_status.popover_open)
@@ -500,17 +526,10 @@ impl WalletRoot {
                 &self.network_status.focus,
                 &status,
             ))
-            .content(move |_state, window, _cx| {
+            .content(move |_state, window, cx| {
                 let root = content_root.clone();
                 let dismiss_root = content_root.clone();
-                let copy = match tor_exit_ip_query {
-                    TorExitIpQueryState::Success(ip) => Some(
-                        clipboard_with_toast("wallet-network-exit-ip-copy", ip.to_string())
-                            .into_any_element(),
-                    ),
-                    _ => None,
-                };
-                network_status_scroll(
+                let content = network_status_scroll(
                     network_status_popover_content(
                         &status,
                         network_status_error.clone(),
@@ -522,7 +541,7 @@ impl WalletRoot {
                         move |intent, _window, cx| {
                             root.update(cx, |root, cx| root.network_status_intent(intent, cx));
                         },
-                        copy,
+                        exit_ip_copy(&tor_exit_ip_query),
                     ),
                     window,
                 )
@@ -533,7 +552,8 @@ impl WalletRoot {
                         root.dismiss_network_status_popover(window, cx);
                     });
                 })
-                .focus_trap("wallet-network-status-popover-trap", &popover_focus)
+                .focus_trap("wallet-network-status-popover-trap", &popover_focus);
+                network_popover_surface(content, dialog_open, cx)
             })
     }
 
