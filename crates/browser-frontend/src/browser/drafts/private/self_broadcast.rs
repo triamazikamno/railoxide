@@ -326,35 +326,7 @@ impl GatewayView {
                 .iter()
                 .any(|choice| choice.id == form.input["delivery"]["signer"]);
         let disabled = !self.private_view.self_broadcast_supported;
-        let gas = GasFeeEditor::new(
-            "private-gas",
-            &form.max_fee,
-            &form.priority_fee,
-            cx.listener(|this, event: &GasFeeEditorEvent, window, cx| {
-                this.handle_draft_gas_fee(*event, window, cx);
-            }),
-        )
-        .mode(if draft_fee(&form.input)["mode"] == "custom" {
-            GasFeeMode::Custom
-        } else {
-            GasFeeMode::Auto
-        })
-        .quote(self.draft_gas_quote())
-        .disabled(disabled)
-        .refreshing(current.is_none_or(|draft| draft.status == "estimating"));
-        let gas = div()
-            .min_w_0()
-            .child(gas)
-            .when(form.input_error() == Some("Gas fee is too long."), |this| {
-                this.child(note("Gas fee is too long."))
-            })
-            .when_some(options["gas_error"].as_str(), |this, error| {
-                this.child(note(error.to_owned()).whitespace_normal())
-            })
-            .when_some(
-                current.and_then(|draft| draft.estimate["gas_error"].as_str()),
-                |this, error| this.child(note(error.to_owned()).whitespace_normal()),
-            );
+        let selected = &form.input["delivery"]["signer"];
         shared::settings(
             "private-self-settings",
             shared::Settings {
@@ -362,12 +334,6 @@ impl GatewayView {
                     FundingChoice::Sponsorship
                 } else {
                     FundingChoice::PublicBalance
-                },
-                incentive: match form.input["delivery"]["funding"]["incentive"]["mode"].as_str() {
-                    Some("economy") => IncentiveChoice::Economy,
-                    Some("priority") => IncentiveChoice::Priority,
-                    Some("custom") => IncentiveChoice::Custom,
-                    _ => IncentiveChoice::Standard,
                 },
                 show_sponsorship: options["show_sponsorship"] == true,
                 sponsorship_unavailable: options["sponsorship_unavailable"]
@@ -380,11 +346,13 @@ impl GatewayView {
                     .filter(|note| options["signer_error"].as_str() != Some(*note))
                     .map(str::to_owned),
                 signer_error: options["signer_error"].as_str().map(str::to_owned),
-                incentive_error: if form.input_error() == Some("Incentive is too long.") {
-                    Some("Incentive is too long.".into())
-                } else {
-                    options["incentive_error"].as_str().map(str::to_owned)
-                },
+                // The desktop's label for the account; it carries no freshness marker.
+                signer_balance: controls
+                    .choices
+                    .iter()
+                    .find(|choice| choice.id == *selected)
+                    .map(|choice| choice.balance.clone())
+                    .filter(|balance| !balance.is_empty()),
                 random_enabled: current.is_some()
                     && controls
                         .choices
@@ -400,18 +368,205 @@ impl GatewayView {
                 options["signer_error"].is_string(),
                 disabled || controls.choices_sponsored != sponsored || controls.choices.is_empty(),
             ),
-            ui::controls::app_input(&controls.incentive)
-                .disabled(disabled)
-                .w_40(),
-            gas,
-            {
-                let root = cx.entity();
-                move |event, _, cx| {
-                    root.update(cx, |root, cx| {
-                        root.private_self_broadcast_settings(event, cx);
-                    });
-                }
+            settings_handler(cx.entity()),
+        )
+    }
+
+    /// The fee card's gas price button, whose popover holds the incentive controls under
+    /// sponsorship and the gas editor with its notes, and the card's message: the incentive's
+    /// problem, otherwise the first gas note.
+    pub(super) fn private_self_broadcast_gas_price(
+        &self,
+        options: &Value,
+        current: Option<&DraftSnapshot>,
+        cx: &Context<'_, Self>,
+    ) -> Option<(
+        gpui_component::popover::Popover,
+        Option<(String, shared::MessageTone)>,
+    )> {
+        let form = self.draft_form.as_ref()?;
+        let controls = &form.private.as_ref()?.self_broadcast;
+        let options = &options["self_broadcast"];
+        let disabled = !self.private_view.self_broadcast_supported;
+        let fee = draft_fee(&form.input);
+        let custom = fee["mode"] == "custom";
+        let gas_notes = private_gas_notes(form, options, current);
+        let quote = self.draft_gas_quote();
+        let max_fee = private_max_fee(fee, custom, quote.as_ref(), &gas_notes);
+        let (incentive, percent) = private_incentive(form, options);
+        let message = incentive
+            .as_ref()
+            .and_then(|(_, error)| error.clone())
+            .or_else(|| gas_notes.first().cloned())
+            .map(|message| (message, shared::MessageTone::Danger));
+        let refreshing = current.is_none_or(|draft| draft.status == "estimating");
+        let gas = private_gas_editor(cx.entity(), form, custom, quote, disabled, refreshing);
+        let button = shared::gas_price_button(
+            "private-gas-price",
+            shared::GasPrice {
+                custom,
+                max_fee,
+                incentive: incentive.as_ref().map(|(choice, _)| (*choice, percent)),
+                disabled,
+            },
+            private_gas_popover(
+                cx.entity(),
+                gas,
+                controls.incentive.clone(),
+                incentive,
+                gas_notes,
+                disabled,
+            ),
+        );
+        Some((button, message))
+    }
+}
+
+/// The gas price's notes: a gas fee that is too long, then the desktop's gas errors for the input
+/// and for `current`'s estimate.
+fn private_gas_notes(
+    form: &DraftForm,
+    options: &Value,
+    current: Option<&DraftSnapshot>,
+) -> Vec<String> {
+    [
+        (form.input_error() == Some("Gas fee is too long."))
+            .then(|| "Gas fee is too long.".to_owned()),
+        options["gas_error"].as_str().map(str::to_owned),
+        current
+            .and_then(|draft| draft.estimate["gas_error"].as_str())
+            .map(str::to_owned),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The max fee for the gas price button: the custom input's, otherwise the quote's, and none
+/// while there are gas notes.
+fn private_max_fee(
+    fee: &Value,
+    custom: bool,
+    quote: Option<&(String, String)>,
+    gas_notes: &[String],
+) -> Option<String> {
+    // A reported gas problem also covers a quote the draft still holds.
+    if custom {
+        Some(text(fee, "max_fee_gwei").trim().to_owned())
+    } else {
+        quote.map(|(max_fee, _)| max_fee.clone())
+    }
+    .filter(|max_fee| !max_fee.is_empty() && gas_notes.is_empty())
+}
+
+/// While sponsored, the selected incentive and its problem, and a valid custom percent while
+/// there is no problem.
+fn private_incentive(
+    form: &DraftForm,
+    options: &Value,
+) -> (Option<(IncentiveChoice, Option<String>)>, Option<u8>) {
+    let incentive_input = &form.input["delivery"]["funding"]["incentive"];
+    let incentive = (form.input["delivery"]["funding"]["mode"] == "sponsorship").then(|| {
+        let error = if form.input_error() == Some("Incentive is too long.") {
+            Some("Incentive is too long.".to_owned())
+        } else {
+            options["incentive_error"].as_str().map(str::to_owned)
+        };
+        let choice = match incentive_input["mode"].as_str() {
+            Some("economy") => IncentiveChoice::Economy,
+            Some("priority") => IncentiveChoice::Priority,
+            Some("custom") => IncentiveChoice::Custom,
+            _ => IncentiveChoice::Standard,
+        };
+        (choice, error)
+    });
+    let percent = text(incentive_input, "percent")
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|percent| {
+            (1..=100).contains(percent)
+                && incentive.as_ref().is_some_and(|(_, error)| error.is_none())
+        });
+    (incentive, percent)
+}
+
+/// Builds the draft's gas editor for each render of the gas price popover.
+fn private_gas_editor(
+    root: Entity<GatewayView>,
+    form: &DraftForm,
+    custom: bool,
+    quote: Option<(String, String)>,
+    disabled: bool,
+    refreshing: bool,
+) -> impl Fn() -> GasFeeEditor + use<> {
+    let (max_fee_input, max_tip_input) = (form.max_fee.clone(), form.priority_fee.clone());
+    move || {
+        let gas_root = root.clone();
+        GasFeeEditor::new(
+            "private-gas",
+            &max_fee_input,
+            &max_tip_input,
+            move |event, window, cx| {
+                gas_root.update(cx, |this, cx| {
+                    this.handle_draft_gas_fee(*event, window, cx);
+                });
             },
         )
+        .mode(if custom {
+            GasFeeMode::Custom
+        } else {
+            GasFeeMode::Auto
+        })
+        .quote(quote.clone())
+        .disabled(disabled)
+        .refreshing(refreshing)
+    }
+}
+
+/// The gas price popover's content: the incentive controls while sponsored, then the gas editor
+/// with its notes.
+fn private_gas_popover(
+    root: Entity<GatewayView>,
+    gas: impl Fn() -> GasFeeEditor + 'static,
+    custom_input: Entity<InputState>,
+    incentive: Option<(IncentiveChoice, Option<String>)>,
+    gas_notes: Vec<String>,
+    disabled: bool,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    move |_, _| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(incentive.as_ref().map(|(choice, error)| {
+                shared::incentive_controls(
+                    *choice,
+                    ui::controls::app_input(&custom_input)
+                        .disabled(disabled)
+                        .w_40(),
+                    error.clone(),
+                    disabled,
+                    settings_handler(root.clone()),
+                )
+            }))
+            .child(
+                div().min_w_0().child(gas()).children(
+                    gas_notes
+                        .iter()
+                        .map(|error| note(error.clone()).whitespace_normal()),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+fn settings_handler(
+    root: Entity<GatewayView>,
+) -> impl Fn(SettingsEvent, &mut Window, &mut App) + 'static {
+    move |event, _, cx| {
+        root.update(cx, |root, cx| {
+            root.private_self_broadcast_settings(event, cx);
+        });
     }
 }

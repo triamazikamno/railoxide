@@ -46,13 +46,13 @@ fn mainnet() -> EffectiveChainConfig {
         .unwrap()
 }
 
-/// The hints, with a folded fold input when the flag is set.
-struct HintsProbe(AmountPrivacyPresentation, bool);
+/// The hints, with a fold input open as given when one is set.
+struct HintsProbe(AmountPrivacyPresentation, Option<bool>);
 
 impl Render for HintsProbe {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let fold = self.1.then(|| FactorsFold {
-            open: false,
+        let fold = self.1.map(|open| FactorsFold {
+            open,
             on_toggle: Rc::new(|_, _, _| {}),
         });
         div().size_full().child(render_amount_privacy_hints(
@@ -65,7 +65,7 @@ impl Render for HintsProbe {
 fn factors_list_bad_first_and_name_their_level(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (_root, cx) = cx.add_window_view(|window, cx| {
-        let probe = cx.new(|_| HintsProbe(mixed_unshield_presentation(), false));
+        let probe = cx.new(|_| HintsProbe(mixed_unshield_presentation(), None));
         gpui_component::Root::new(probe, window, cx)
     });
     cx.update(|window, cx| {
@@ -96,17 +96,42 @@ fn factors_list_bad_first_and_name_their_level(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn only_an_all_good_list_with_the_fold_input_folds(cx: &mut TestAppContext) {
+fn only_good_factors_fold_with_the_fold_input(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let mut good = mixed_unshield_presentation();
+    let mut caution = mixed_unshield_presentation();
+    caution
+        .factors
+        .retain(|factor| factor.level != PrivacyLevel::Bad);
+    let mut good = caution.clone();
     good.factors
         .retain(|factor| factor.level == PrivacyLevel::Good);
-    let mut caution = good.clone();
-    caution.factors[0].level = PrivacyLevel::Caution;
-    for (name, presentation, fold, folded) in [
-        ("all good with the fold input", good.clone(), true, true),
-        ("one caution with the fold input", caution, true, false),
-        ("all good without the fold input", good, false, false),
+    // The fold input, whether the fold line shows, and whether the caution and good rows show.
+    for (name, presentation, fold, line, caution_row, good_rows) in [
+        (
+            "all good, folded",
+            good.clone(),
+            Some(false),
+            true,
+            false,
+            false,
+        ),
+        (
+            "one caution, folded",
+            caution.clone(),
+            Some(false),
+            true,
+            true,
+            false,
+        ),
+        ("one caution, opened", caution, Some(true), true, true, true),
+        (
+            "all good without the fold input",
+            good,
+            None,
+            false,
+            false,
+            true,
+        ),
     ] {
         let (_root, cx) = cx.add_window_view(|window, cx| {
             let probe = cx.new(|_| HintsProbe(presentation, fold));
@@ -114,16 +139,16 @@ fn only_an_all_good_list_with_the_fold_input_folds(cx: &mut TestAppContext) {
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
+            let shown = |key: &str| window.try_find(format!("probe-factor-{key}")).is_some();
             assert_eq!(
                 window.try_find("probe-fold").is_some(),
-                folded,
-                "{name}: the folded line"
+                line,
+                "{name}: the fold line"
             );
-            assert_eq!(
-                window.try_find("probe-factor-sender").is_none(),
-                folded,
-                "{name}: the factor rows"
-            );
+            assert_eq!(shown("network"), caution_row, "{name}: the caution row");
+            for key in ["sender", "funding-crowd"] {
+                assert_eq!(shown(key), good_rows, "{name}: the {key} row");
+            }
         });
     }
 }

@@ -61,8 +61,9 @@ const ICON_CLEARANCE: f32 = 28.0;
 /// corner; nothing to show leaves an empty element and no card. `id` names this instance; each
 /// factor row's id adds its key. The common amounts show only with `on_use_amount`: for the
 /// amount-crowd factor, behind an icon on it when it is good, otherwise behind a button under it;
-/// without that factor, behind a button at the end of the card. With `fold`, factors that are all
-/// good sit behind one line that opens them, and while folded the common amounts' button is on it.
+/// without that factor, behind a button at the end of the card. With `fold`, the good factors sit
+/// behind one line that opens them, under any caution or bad factors, and while folded the common
+/// amounts' button is on it.
 pub(in crate::root) fn render_amount_privacy_hints(
     id: &str,
     presentation: &AmountPrivacyPresentation,
@@ -79,22 +80,16 @@ pub(in crate::root) fn render_amount_privacy_hints(
         && presentation.factors.is_empty()
         && common_end.is_none();
     let fold_common = common_end.take_if(|_| folded);
-    // Only the first row runs beside the corner icon, so only it keeps clear of it: the icon
-    // reaches 14px into the content area, plus a 14px gap. When the factors come first, that is
-    // their first row, not the whole list.
-    let factors_first =
-        fold.is_none() && presentation.lines.is_empty() && presentation.notice.is_none();
-    let factor_rows =
-        render_factor_rows(id, presentation, factors_first, common_icon, common_row, cx);
-    let no_factors = factor_rows.is_empty();
-    let factor_list = div()
-        .id(SharedString::from(format!("{id}-factors")))
-        .role(Role::List)
-        .aria_label("Privacy factors")
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(factor_rows);
+    let (factor_rows, good_rows) = render_factor_rows(
+        id,
+        presentation,
+        factors_first(presentation, fold.is_some()),
+        fold.is_some(),
+        common_icon,
+        common_row,
+        cx,
+    );
+    let no_factors = presentation.factors.is_empty();
     let first = Cell::new(true);
     let clear_icon =
         |row: gpui::Div| row.when(first.replace(false), |row| row.pr(px(ICON_CLEARANCE)));
@@ -116,36 +111,109 @@ pub(in crate::root) fn render_amount_privacy_hints(
         })
         .map(|this| match fold {
             Some(fold) => {
-                let line = render_fold_line(id, presentation.factors.len(), &fold, fold_common, cx);
-                this.child(render_fold(fold.open, clear_icon(line), factor_list))
+                let (others, folded) = render_folded_factors(
+                    id,
+                    presentation,
+                    &fold,
+                    (factor_rows, good_rows),
+                    fold_common,
+                    &clear_icon,
+                    cx,
+                );
+                this.children(others).child(folded)
             }
-            None => this.when(!no_factors, |this| this.child(factor_list)),
+            None => this.when(!no_factors, |this| {
+                this.child(factor_list(id, "factors", "Privacy factors", factor_rows))
+            }),
         })
         // Keeps clear of the corner icon only as the card's first row.
         .children(common_end.map(|row| if no_factors { clear_icon(row) } else { row }))
 }
 
+/// Whether a factor row is the card's first row, with the good factors folded when `folds`.
+fn factors_first(presentation: &AmountPrivacyPresentation, folds: bool) -> bool {
+    // Only the first row runs beside the corner icon, so only it keeps clear of it: the icon
+    // reaches 14px into the content area, plus a 14px gap. When the factors come first, that is
+    // their first row, not the whole list. A folded good factor is never first: the fold line is.
+    presentation.lines.is_empty()
+        && presentation.notice.is_none()
+        && (!folds
+            || presentation
+                .factors
+                .first()
+                .is_some_and(|factor| factor.level != PrivacyLevel::Good))
+}
+
+/// A list of factor rows, its id `{id}-{suffix}`.
+fn factor_list(
+    id: &str,
+    suffix: &str,
+    label: &'static str,
+    rows: Vec<AnyElement>,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("{id}-{suffix}")))
+        .role(Role::List)
+        .aria_label(label)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(rows)
+}
+
+/// With `fold`, the caution or bad factors' list, if there are any, and the fold holding the good
+/// factors' list behind its line, which carries `fold_common`.
+fn render_folded_factors(
+    id: &str,
+    presentation: &AmountPrivacyPresentation,
+    fold: &FactorsFold,
+    (factor_rows, good_rows): (Vec<AnyElement>, Vec<AnyElement>),
+    fold_common: Option<gpui::Div>,
+    clear_icon: impl Fn(gpui::Div) -> gpui::Div,
+    cx: &App,
+) -> (Option<impl IntoElement>, impl IntoElement) {
+    let other = !factor_rows.is_empty();
+    let good = presentation
+        .factors
+        .iter()
+        .filter(|factor| factor.level == PrivacyLevel::Good)
+        .count();
+    let line = render_fold_line(id, good, other, fold, fold_common, cx);
+    // Below caution or bad rows the line is not the card's first row.
+    let line = if other { line } else { clear_icon(line) };
+    let good_list = factor_list(id, "good-factors", "Good privacy factors", good_rows);
+    let others = other.then(|| factor_list(id, "factors", "Privacy factors", factor_rows));
+    (others, render_fold(fold.open, line, good_list))
+}
+
 /// One row per factor, the first clear of the corner icon when `factors_first`, with the common
-/// amounts' icon on the amount-crowd factor or their row under it.
+/// amounts' icon on the amount-crowd factor or their row under it. With `fold_good`, the good
+/// factors' rows are returned second, apart from the others.
 fn render_factor_rows(
     id: &str,
     presentation: &AmountPrivacyPresentation,
     factors_first: bool,
+    fold_good: bool,
     mut common_icon: Option<AnyElement>,
     mut common_row: Option<AnyElement>,
     cx: &App,
-) -> Vec<AnyElement> {
-    let mut rows = Vec::new();
+) -> (Vec<AnyElement>, Vec<AnyElement>) {
+    let (mut shown, mut good) = (Vec::new(), Vec::new());
     for (index, factor) in presentation.factors.iter().enumerate() {
         let clear = factors_first && index == 0;
         let amount_crowd = factor.key == AMOUNT_CROWD_KEY;
         let icon = common_icon.take_if(|_| amount_crowd);
+        let rows = if fold_good && factor.level == PrivacyLevel::Good {
+            &mut good
+        } else {
+            &mut shown
+        };
         rows.push(render_privacy_factor(id, factor, clear, icon, cx).into_any_element());
         if amount_crowd {
             rows.extend(common_row.take());
         }
     }
-    rows
+    (shown, good)
 }
 
 /// The common amounts as the icon on the amount-crowd factor, the row under it, or the row at

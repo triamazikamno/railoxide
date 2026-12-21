@@ -498,6 +498,46 @@ impl WalletRoot {
         }
     }
 
+    /// The stand-in fee display a Send or Unshield form on `chain_id` shows in Self-broadcast in
+    /// `delivery:estimate`, on its card only: Public balance costs with a maximum and a protocol
+    /// fee, or a ready sponsorship when `sponsored`. `None` in every other mode.
+    pub(in crate::root) fn ui_fixture_self_broadcast_fee_display(
+        &self,
+        chain_id: u64,
+        sponsored: bool,
+    ) -> Option<crate::root::private_action::SponsoredFundingEstimateDisplay> {
+        use crate::root::private_action::SponsoredFundingEstimateDisplay as Display;
+        if !matches!(mode(), Some(Mode::Delivery(Delivery::Estimate))) {
+            return None;
+        }
+        let native = crate::root::native_token_display_label(chain_id);
+        let wrapped = self
+            .effective_chain_configs
+            .get(chain_id)
+            .and_then(|chain| chain.wrapped_native_token)
+            .map_or_else(
+                || format!("W{native}"),
+                |token| super::wallet_stand_ins::stand_in_asset(chain_id, token).label,
+            );
+        Some(if sponsored {
+            Display::Ready {
+                expected_sponsorship_cost: format!("0.0005 {wrapped}"),
+                gas_cost: format!("0.00042 {native}"),
+                builder_premium: format!("0.000021 {native}"),
+                primary_unshield_protocol_fee: Some(format!("0.00125 {wrapped}")),
+                expected_excess_deposit: format!("0.00004 {native}"),
+                maximum_spend: format!("0.00075 {wrapped}"),
+                show_excess_deposit_breakdown: true,
+            }
+        } else {
+            Display::PublicBalance {
+                expected_gas_cost: format!("0.00042 {native}"),
+                maximum_gas_cost: Some(format!("0.00084 {native}")),
+                protocol_fee: Some(format!("0.00125 {wrapped}")),
+            }
+        })
+    }
+
     /// The fee tokens Send and Unshield offer on `chain_id` in a `delivery:estimate`,
     /// `delivery:pin-conflict` or `hints:` mode: the stand-in estimate's, 1000 of it spendable,
     /// with one eligible broadcaster, so the form's Submit is enabled. `delivery:estimate` also

@@ -26,8 +26,8 @@ use super::{
     render_private_broadcaster_status_notice, render_private_self_broadcast_status_notice,
     render_private_submission_active_status_notice, render_public_broadcaster_cost_estimate,
     render_public_broadcaster_cost_status, render_public_broadcaster_settings,
-    render_recipient_picker, render_self_broadcast_settings, render_send_result,
-    render_sponsored_funding_estimate, render_unshield_generating_status,
+    render_recipient_picker, render_self_broadcast_gas_price, render_self_broadcast_settings,
+    render_send_result, render_sponsored_funding_estimate, render_unshield_generating_status,
     render_unshield_native_top_up_control, render_unshield_output_toggle, render_unshield_result,
     selected_broadcaster_fee_warning, self_broadcast_gas_payer_accounts_for_funding,
     send_element_id, send_form_max_label, send_form_submitted,
@@ -173,7 +173,7 @@ impl WalletRoot {
         }
 
         let (card, fee_token_warning) = self.render_send_inputs(&view, form, card, cx);
-        let card = self.render_fee_details(&view, card);
+        let card = self.render_fee_details(&view, card, cx);
         let mut card = self.render_delivery_status(&view, card, fee_token_warning, cx);
 
         if let Some(result) = form.result.as_ref() {
@@ -229,7 +229,7 @@ impl WalletRoot {
         }
 
         let (card, fee_token_warning) = self.render_unshield_inputs(&view, form, card, cx);
-        let card = self.render_fee_details(&view, card);
+        let card = self.render_fee_details(&view, card, cx);
         let mut card = self.render_delivery_status(&view, card, fee_token_warning, cx);
 
         if let Some(result) = form.result.as_ref() {
@@ -603,22 +603,18 @@ impl WalletRoot {
                     || self.self_broadcast_submit_disabled(view, effective_chain);
                 let card = card.child(render_self_broadcast_settings(
                     view.root.clone(),
+                    self,
                     view.key,
                     view.kind,
                     &signer_accounts,
                     view.self_broadcast_gas_payer_uuid,
-                    self.public_balance_snapshot.as_deref(),
                     view.self_broadcast_gas_payer_select,
-                    view.self_broadcast_gas_fee,
                     view.self_broadcast_funding,
-                    view.sponsored_incentive,
                     view.sponsored_custom_incentive_input,
                     show_sponsored_funding_choice,
                     sponsorship_unavailable_reason,
                     signer_note,
                     view.generating,
-                    !submit_disabled,
-                    view.generate_handler(),
                 ));
                 (card, submit_disabled, None)
             }
@@ -711,18 +707,47 @@ impl WalletRoot {
             || !sponsored_estimate_ready
     }
 
-    /// Sponsored funding estimate and the custom-fee row.
-    fn render_fee_details(&self, view: &DeliveryFormView<'_>, mut card: gpui::Div) -> gpui::Div {
+    /// The self-broadcast fee card with its gas price button, then the estimate's status, and the
+    /// custom-fee row.
+    fn render_fee_details(
+        &self,
+        view: &DeliveryFormView<'_>,
+        mut card: gpui::Div,
+        cx: &App,
+    ) -> gpui::Div {
         if view.delivery_mode == DeliveryMode::SelfBroadcast {
-            if let Some(estimate_state) = view.sponsored_funding_estimate {
-                card = card.child(render_sponsored_funding_estimate(
-                    view.root.clone(),
-                    view.key,
-                    view.kind,
-                    &self.sponsored_funding_estimate_display(estimate_state),
-                    view.sponsored_funding_breakdown_open,
-                ));
-            } else if view.sponsored_estimate_pending {
+            let sponsored = effective_self_broadcast_funding_mode(
+                self.effective_chain_configs.get(view.asset.chain_id),
+                view.self_broadcast_funding,
+            ) == SelfBroadcastFundingMode::PrivateSponsorship;
+            let (gas_price, message) = render_self_broadcast_gas_price(
+                view.root.clone(),
+                view.key,
+                view.kind,
+                view.self_broadcast_gas_fee,
+                sponsored.then_some(view.sponsored_incentive),
+                view.sponsored_custom_incentive_input,
+                view.generating,
+                cx,
+            );
+            let display = view
+                .sponsored_funding_estimate
+                .map(|state| self.sponsored_funding_estimate_display(state));
+            // Debug UI fixture: `delivery:estimate` shows a stand-in fee display on the card only.
+            #[cfg(debug_assertions)]
+            let display = display.or_else(|| {
+                self.ui_fixture_self_broadcast_fee_display(view.key.chain_id, sponsored)
+            });
+            card = card.child(render_sponsored_funding_estimate(
+                view.root.clone(),
+                view.key,
+                view.kind,
+                display.as_ref(),
+                gas_price,
+                message,
+                view.sponsored_funding_breakdown_open,
+            ));
+            if view.sponsored_funding_estimate.is_none() && view.sponsored_estimate_pending {
                 card = card.child(render_public_broadcaster_cost_status(
                     self.unshield_spinner_tick,
                     CostEstimateStatus::EstimatingSelfBroadcast,
@@ -895,7 +920,7 @@ impl DeliveryFormView<'_> {
         }
     }
 
-    /// The form's Generate action, shared by the button and both Enter handlers.
+    /// The form's Generate action, shared by the button and the amount's Enter handler.
     fn generate_handler(&self) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
         let root = self.root.clone();
         let (kind, key) = (self.kind, self.key);

@@ -1,5 +1,6 @@
-//! The fold that a list of only good privacy factors sits behind on the Unshield and Send forms:
-//! one line with their number that opens them, carrying the common amounts' button while folded.
+//! The fold that the good privacy factors sit behind on the Unshield and Send forms, under any
+//! caution or bad factors: one line with their number that opens them, carrying the common
+//! amounts' button while folded.
 
 use std::rc::Rc;
 
@@ -16,26 +17,25 @@ use wallet_ops::PrivacyLevel;
 
 use super::{AmountPrivacyPresentation, level_style};
 
-/// Called with whether a list of only good factors is now open.
+/// Called with whether the folded good factors are now open.
 pub(in crate::root) type SetFactorsOpen = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// Whether the user opened a list of only good factors, and what sets that.
+/// Whether the user opened the folded good factors, and what sets that.
 pub(in crate::root) struct FactorsFold {
     pub(in crate::root) open: bool,
     pub(in crate::root) on_toggle: SetFactorsOpen,
 }
 
-/// `fold` when `presentation` has factors and all of them are good, the only list that folds.
+/// `fold` when `presentation` has at least one good factor, the only factors that fold.
 pub(super) fn foldable(
     fold: Option<FactorsFold>,
     presentation: &AmountPrivacyPresentation,
 ) -> Option<FactorsFold> {
     fold.filter(|_| {
-        !presentation.factors.is_empty()
-            && presentation
-                .factors
-                .iter()
-                .all(|factor| factor.level == PrivacyLevel::Good)
+        presentation
+            .factors
+            .iter()
+            .any(|factor| factor.level == PrivacyLevel::Good)
     })
 }
 
@@ -51,19 +51,22 @@ pub(super) fn render_fold(open: bool, line: gpui::Div, list: impl IntoElement) -
 }
 
 /// The line that `count` good factors fold behind: the good level's icon, their number and a
-/// chevron, which opens or folds them, then `common` at its trailing edge.
+/// chevron, which opens or folds them, then `common` at its trailing edge. With `other`, caution
+/// or bad factors are shown above it and the line names the good ones as the other factors.
 pub(super) fn render_fold_line(
     id: &str,
     count: usize,
+    other: bool,
     fold: &FactorsFold,
     common: Option<gpui::Div>,
     cx: &App,
 ) -> gpui::Div {
     let (icon, color) = level_style(PrivacyLevel::Good, cx);
+    let other = if other { "other " } else { "" };
     let text = if count == 1 {
-        "1 privacy factor, good".to_string()
+        format!("1 {other}privacy factor, good")
     } else {
-        format!("{count} privacy factors, all good")
+        format!("{count} {other}privacy factors, all good")
     };
     let (open, on_toggle) = (fold.open, fold.on_toggle.clone());
     let selector = format!("{id}-fold");

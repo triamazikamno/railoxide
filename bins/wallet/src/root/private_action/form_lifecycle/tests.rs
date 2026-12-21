@@ -639,6 +639,123 @@ fn assert_controls_reach_form(
     assert!(!has_error(cx), "Retry reaches its form");
 }
 
+/// Self-broadcast's fee card names the gas price and opens its editor. Choosing Custom there
+/// reaches the form, and Enter in a custom input doesn't submit it, though Submit does.
+#[gpui_kit::test]
+fn self_broadcast_gas_price_opens_from_the_fee_card(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let path = std::env::temp_dir().join(format!(
+        "self-broadcast-gas-price-{:032x}",
+        rand::random::<u128>()
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    cx.update(gpui_kit::init);
+    let mut root = None;
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let wallet = crate::root::tests::public_accounts::fixture_root(&path, &runtime, window, cx);
+        root = Some(wallet.clone());
+        gpui_component::Root::new(wallet, window, cx)
+    });
+    let root = root.unwrap();
+    let (session, sessions) = start_ready_chain(&root, &runtime, cx);
+    let asset = UnshieldAsset {
+        chain_id: 1,
+        token: Address::repeat_byte(0x55),
+        label: "TEST".into(),
+        decimals: Some(18),
+        total: U256::from(1_000),
+        poi_verified_total: U256::from(1_000),
+        max_batched: U256::from(1_000),
+        icon_path: None,
+    };
+    let key = UnshieldAssetKey::from_asset(&asset);
+    let custom = SharedString::from(format!(
+        "wallet-eip1559-gas-private-1-{}-send-custom",
+        key.token
+    ));
+    let generate = delivery_element_id(key, DeliveryFormKind::Send, "generate");
+    cx.simulate_resize(gpui::size(px(1000.), px(1100.)));
+    root.update_in(cx, |root, window, cx| {
+        root.open_send_form(asset, window, cx);
+        let form = root.send_forms.get_mut(&key).unwrap();
+        form.delivery_mode = DeliveryMode::SelfBroadcast;
+        form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
+        form.self_broadcast_gas_payer_uuid = Some(Arc::from("account-0"));
+        form.self_broadcast_gas_fee.quote = Some(wallet_ops::SelfBroadcastGasFeeQuote {
+            observed_fee_model: None,
+            rpc_gas_price: 1_000_000_000,
+            current_base_fee_per_gas: Some(1_000_000_000),
+            suggested_max_fee_per_gas: 2_000_000_000,
+            suggested_max_priority_fee_per_gas: 1_000_000_000,
+        });
+        root.sync_self_broadcast_gas_payer_selects(window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let has_error = |cx: &mut gpui::VisualTestContext| {
+        root.read_with(cx, |root, _| root.send_forms[&key].error.is_some())
+    };
+    let label = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("gas-price").label().map(str::to_owned)
+        })
+    };
+
+    // No recipient yet: the card shows with its button, and Submit is enabled.
+    assert_eq!(label(cx).as_deref(), Some("Gas price: Auto · 2 gwei"));
+    cx.update(|window, _| assert_ne!(window.find(generate.clone()).disabled(), Some(true)));
+    cx.update(|window, cx| window.click("gas-price", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(custom, cx);
+    });
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.send_forms[&key].self_broadcast_gas_fee.mode,
+            Eip1559GasFeeMode::Custom
+        );
+    });
+    assert_eq!(label(cx).as_deref(), Some("Gas price: Custom · 2 gwei"));
+
+    // The custom values came from the quote and are valid, so only a submit could set an error.
+    root.update_in(cx, |root, window, cx| {
+        let input = root.send_forms[&key]
+            .self_broadcast_gas_fee
+            .max_fee_input
+            .clone();
+        input.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    cx.update(gpui_kit::test::TestWindowExt::render_frame);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!has_error(cx), "Enter in the popover doesn't submit");
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(generate, cx);
+    });
+    cx.run_until_parked();
+    assert!(has_error(cx), "Submit reaches the form");
+
+    cx.update(|window, _| window.remove_window());
+    runtime.block_on(async {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        session.stop().await.unwrap();
+        sessions.shutdown().await;
+    });
+    drop((host, root, session, sessions));
+    cx.run_until_parked();
+    drop(entered);
+    drop(runtime);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[gpui::test]
 fn send_form_controls_reach_the_send_handlers(cx: &mut gpui::TestAppContext) {
     form_controls_reach_their_own_form(DeliveryFormKind::Send, cx);

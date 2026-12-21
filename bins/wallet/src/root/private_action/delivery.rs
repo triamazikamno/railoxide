@@ -112,26 +112,21 @@ pub(in crate::root) fn render_public_broadcaster_settings(
 
 pub(in crate::root) fn render_self_broadcast_settings(
     root: Entity<WalletRoot>,
+    wallet: &WalletRoot,
     key: UnshieldAssetKey,
     kind: DeliveryFormKind,
     accounts: &[PublicAccountMetadata],
     selected_uuid: Option<&str>,
-    balance_snapshot: Option<&PublicBalanceSnapshot>,
     gas_payer_select: &Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
-    gas_fee: &Eip1559GasFeeEditorState,
     funding: SelfBroadcastFundingMode,
-    incentive: SponsoredIncentive,
     custom_incentive_input: &Entity<InputState>,
     show_sponsored_funding_choice: bool,
     sponsorship_unavailable_reason: Option<&'static str>,
     signer_note: Option<&'static str>,
     generating: bool,
-    submit_enabled: bool,
-    submit: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> gpui::Div {
-    use ui::private_action::self_broadcast::{
-        self as shared, FundingChoice, IncentiveChoice, SettingsEvent,
-    };
+    use ui::private_action::self_broadcast::{self as shared, FundingChoice};
+    let balance_snapshot = wallet.public_balance_snapshot.as_deref();
     let funding = if show_sponsored_funding_choice {
         funding
     } else {
@@ -159,14 +154,11 @@ pub(in crate::root) fn render_self_broadcast_settings(
             )
         }
     });
-    let custom_input = custom_incentive_input.clone();
-    let gas_editor = crate::root::ui_helpers::input_enter_scope(submit_enabled, submit.clone())
-        .child(render_eip1559_gas_fee_editor(
-            root.clone(),
-            &Eip1559GasFeeTarget::Private { key, kind },
-            gas_fee,
-            generating,
-        ));
+    // The first line of the picker's list text: the amount, or a fetch state.
+    let signer_balance = selected_uuid.filter(|_| !missing).and_then(|uuid| {
+        let (balance, _, _) = wallet.gas_payer_balance(key.chain_id, uuid);
+        balance.lines().next().map(str::to_owned)
+    });
     shared::settings(
         delivery_element_id(key, kind, "self-broadcast-settings"),
         shared::Settings {
@@ -175,18 +167,12 @@ pub(in crate::root) fn render_self_broadcast_settings(
             } else {
                 FundingChoice::PublicBalance
             },
-            incentive: match incentive {
-                SponsoredIncentive::Economy => IncentiveChoice::Economy,
-                SponsoredIncentive::Standard => IncentiveChoice::Standard,
-                SponsoredIncentive::Priority => IncentiveChoice::Priority,
-                SponsoredIncentive::Custom(_) => IncentiveChoice::Custom,
-            },
             show_sponsorship: show_sponsored_funding_choice,
             sponsorship_unavailable: sponsorship_unavailable_reason.map(str::to_owned),
             no_signers: accounts.is_empty(),
             signer_note: signer_note.map(str::to_owned),
             signer_error: zero.then(|| SELF_BROADCAST_ZERO_GAS_PAYER_WARNING.to_owned()),
-            incentive_error: None,
+            signer_balance,
             random_enabled,
             disabled: generating,
             sponsorship_disclosure: false,
@@ -198,58 +184,233 @@ pub(in crate::root) fn render_self_broadcast_settings(
             zero,
             generating || accounts.is_empty(),
         ),
-        crate::root::ui_helpers::input_enter_scope(submit_enabled, submit).child(
-            private_action_input(custom_incentive_input)
-                .disabled(generating)
-                .w_40(),
-        ),
-        gas_editor,
-        move |event, window, cx| {
-            root.update(cx, |root, cx| match event {
-                SettingsEvent::Funding(funding) => root.set_self_broadcast_funding_mode(
-                    kind,
-                    key,
-                    if funding == FundingChoice::Sponsorship {
-                        SelfBroadcastFundingMode::PrivateSponsorship
-                    } else {
-                        SelfBroadcastFundingMode::PublicBalance
-                    },
-                    window,
-                    cx,
-                ),
-                SettingsEvent::Incentive(incentive) => {
-                    let selected = match incentive {
-                        IncentiveChoice::Economy => SponsoredIncentive::Economy,
-                        IncentiveChoice::Standard => SponsoredIncentive::Standard,
-                        IncentiveChoice::Priority => SponsoredIncentive::Priority,
-                        IncentiveChoice::Custom => {
-                            let Ok(percent) = custom_input.read(cx).value().trim().parse::<u8>()
-                            else {
-                                return;
-                            };
-                            SponsoredIncentive::Custom(percent)
-                        }
-                    };
-                    root.set_sponsored_incentive(kind, key, selected, cx);
-                }
-                SettingsEvent::RandomSigner => {
-                    root.choose_random_self_broadcast_gas_payer(kind, key, window, cx);
-                }
-            });
-        },
+        self_broadcast_settings_handler(root, key, kind, custom_incentive_input.clone()),
     )
+}
+
+/// Applies a settings or incentive event to the `kind` form of `key`.
+fn self_broadcast_settings_handler(
+    root: Entity<WalletRoot>,
+    key: UnshieldAssetKey,
+    kind: DeliveryFormKind,
+    custom_input: Entity<InputState>,
+) -> impl Fn(ui::private_action::self_broadcast::SettingsEvent, &mut Window, &mut App) + 'static {
+    use ui::private_action::self_broadcast::{FundingChoice, IncentiveChoice, SettingsEvent};
+    move |event, window, cx| {
+        root.update(cx, |root, cx| match event {
+            SettingsEvent::Funding(funding) => root.set_self_broadcast_funding_mode(
+                kind,
+                key,
+                if funding == FundingChoice::Sponsorship {
+                    SelfBroadcastFundingMode::PrivateSponsorship
+                } else {
+                    SelfBroadcastFundingMode::PublicBalance
+                },
+                window,
+                cx,
+            ),
+            SettingsEvent::Incentive(incentive) => {
+                let selected = match incentive {
+                    IncentiveChoice::Economy => SponsoredIncentive::Economy,
+                    IncentiveChoice::Standard => SponsoredIncentive::Standard,
+                    IncentiveChoice::Priority => SponsoredIncentive::Priority,
+                    IncentiveChoice::Custom => {
+                        let Ok(percent) = custom_input.read(cx).value().trim().parse::<u8>() else {
+                            return;
+                        };
+                        SponsoredIncentive::Custom(percent)
+                    }
+                };
+                root.set_sponsored_incentive(kind, key, selected, cx);
+            }
+            SettingsEvent::RandomSigner => {
+                root.choose_random_self_broadcast_gas_payer(kind, key, window, cx);
+            }
+        });
+    }
+}
+
+/// The fee card's gas price button for the `kind` form of `key`, whose popover holds the
+/// incentive controls under sponsorship and the gas editor, and the card's message: the custom
+/// incentive's problem, otherwise the gas editor's first.
+pub(in crate::root) fn render_self_broadcast_gas_price(
+    root: Entity<WalletRoot>,
+    key: UnshieldAssetKey,
+    kind: DeliveryFormKind,
+    gas_fee: &Eip1559GasFeeEditorState,
+    incentive: Option<SponsoredIncentive>,
+    custom_incentive_input: &Entity<InputState>,
+    generating: bool,
+    cx: &App,
+) -> (
+    gpui_component::popover::Popover,
+    Option<(String, ui::private_action::self_broadcast::MessageTone)>,
+) {
+    use ui::private_action::self_broadcast as shared;
+    let custom = gas_fee.mode == Eip1559GasFeeMode::Custom;
+    let incentive = self_broadcast_incentive(incentive, custom_incentive_input, cx);
+    let message = self_broadcast_gas_message(incentive.and_then(|(_, _, error)| error), gas_fee);
+    let button = shared::gas_price_button(
+        delivery_element_id(key, kind, "gas-price"),
+        shared::GasPrice {
+            custom,
+            max_fee: self_broadcast_max_fee(gas_fee, custom, cx),
+            incentive: incentive.map(|(choice, percent, _)| (choice, percent)),
+            disabled: generating,
+        },
+        self_broadcast_gas_popover(
+            root,
+            key,
+            kind,
+            incentive,
+            custom_incentive_input.clone(),
+            generating,
+        ),
+    );
+    (button, message)
+}
+
+/// The max fee in gwei for the gas price button: the custom input's, otherwise the quote's.
+fn self_broadcast_max_fee(
+    gas_fee: &Eip1559GasFeeEditorState,
+    custom: bool,
+    cx: &App,
+) -> Option<String> {
+    use crate::root::gas_fee::{format_gwei, parse_gwei_to_wei};
+    if custom {
+        parse_gwei_to_wei(gas_fee.max_fee_input.read(cx).value().as_ref())
+            .ok()
+            .map(format_gwei)
+    } else {
+        gas_fee
+            .quote
+            .map(|quote| format_gwei(quote.suggested_max_fee_per_gas))
+    }
+}
+
+/// While sponsored, the selected incentive, a valid custom incentive's percent and the custom
+/// input's problem.
+fn self_broadcast_incentive(
+    incentive: Option<SponsoredIncentive>,
+    custom_incentive_input: &Entity<InputState>,
+    cx: &App,
+) -> Option<(
+    ui::private_action::self_broadcast::IncentiveChoice,
+    Option<u8>,
+    Option<&'static str>,
+)> {
+    use ui::private_action::self_broadcast::IncentiveChoice;
+    // Derived from the input, as the sponsored estimate is: `form.error` clears on any edit.
+    incentive.map(|incentive| {
+        let parsed = sponsored_incentive_from_text(
+            incentive,
+            custom_incentive_input.read(cx).value().as_ref(),
+        );
+        let choice = match incentive {
+            SponsoredIncentive::Economy => IncentiveChoice::Economy,
+            SponsoredIncentive::Standard => IncentiveChoice::Standard,
+            SponsoredIncentive::Priority => IncentiveChoice::Priority,
+            SponsoredIncentive::Custom(_) => IncentiveChoice::Custom,
+        };
+        let percent = match &parsed {
+            Ok(SponsoredIncentive::Custom(percent)) => Some(*percent),
+            _ => None,
+        };
+        (choice, percent, parsed.err())
+    })
+}
+
+/// The fee card's message: the incentive's problem, otherwise the gas editor's error, otherwise
+/// its quote error, a warning while a quote is still held.
+fn self_broadcast_gas_message(
+    incentive_error: Option<&str>,
+    gas_fee: &Eip1559GasFeeEditorState,
+) -> Option<(String, ui::private_action::self_broadcast::MessageTone)> {
+    use ui::private_action::self_broadcast::MessageTone;
+    let gas_message = gas_fee
+        .error
+        .as_ref()
+        .map(|error| (error.to_string(), MessageTone::Danger))
+        .or_else(|| {
+            gas_fee.quote_error.as_ref().map(|error| {
+                let tone = if gas_fee.quote.is_some() {
+                    MessageTone::Warning
+                } else {
+                    MessageTone::Danger
+                };
+                (error.to_string(), tone)
+            })
+        });
+    incentive_error
+        .map(|error| (error.to_owned(), MessageTone::Danger))
+        .or(gas_message)
+}
+
+/// The gas price popover's content: the incentive controls while sponsored, then the gas editor
+/// of the `kind` form of `key`.
+fn self_broadcast_gas_popover(
+    root: Entity<WalletRoot>,
+    key: UnshieldAssetKey,
+    kind: DeliveryFormKind,
+    incentive: Option<(
+        ui::private_action::self_broadcast::IncentiveChoice,
+        Option<u8>,
+        Option<&'static str>,
+    )>,
+    custom_input: Entity<InputState>,
+    generating: bool,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyElement + 'static {
+    use ui::private_action::self_broadcast as shared;
+    let target = Eip1559GasFeeTarget::Private { key, kind };
+    move |_window, cx| {
+        let wallet = root.read(cx);
+        let gas_fee = match kind {
+            DeliveryFormKind::Send => wallet
+                .send_forms
+                .get(&key)
+                .map(|form| &form.self_broadcast_gas_fee),
+            DeliveryFormKind::Unshield => wallet
+                .unshield_forms
+                .get(&key)
+                .map(|form| &form.self_broadcast_gas_fee),
+        };
+        // Not in `input_enter_scope`: Enter in the popover must not submit the form.
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(incentive.map(|(choice, _, error)| {
+                shared::incentive_controls(
+                    choice,
+                    private_action_input(&custom_input)
+                        .disabled(generating)
+                        .w_40(),
+                    error.map(str::to_owned),
+                    generating,
+                    self_broadcast_settings_handler(root.clone(), key, kind, custom_input.clone()),
+                )
+            }))
+            .children(gas_fee.map(|gas_fee| {
+                render_eip1559_gas_fee_editor(root.clone(), &target, gas_fee, generating)
+            }))
+            .into_any_element()
+    }
 }
 
 pub(in crate::root) fn render_sponsored_funding_estimate(
     root: Entity<WalletRoot>,
     key: UnshieldAssetKey,
     kind: DeliveryFormKind,
-    display: &SponsoredFundingEstimateDisplay,
+    display: Option<&SponsoredFundingEstimateDisplay>,
+    header: impl IntoElement,
+    message: Option<(String, ui::private_action::self_broadcast::MessageTone)>,
     breakdown_open: bool,
 ) -> gpui::Div {
     ui::private_action::self_broadcast::estimated_fees(
         delivery_element_id(key, kind, "funding-estimate"),
         display,
+        header,
+        message,
         public_action_protocol_fee_label(RAILGUN_PROTOCOL_FEE_BPS),
         breakdown_open,
         move |open, _window, cx| {

@@ -834,14 +834,19 @@ impl GatewayView {
         }
         fields = fields.children(render_warnings(false));
         if self_broadcast {
-            if let Ok(display) = serde_json::from_value::<
-                ui::private_action::self_broadcast::FeeDisplay,
-            >(estimate["self_broadcast_fees"].clone())
+            if let Some((gas_price, message)) =
+                self.private_self_broadcast_gas_price(options, current, cx)
             {
+                let display = serde_json::from_value::<
+                    ui::private_action::self_broadcast::FeeDisplay,
+                >(estimate["self_broadcast_fees"].clone())
+                .ok();
                 let root = cx.entity();
                 fields = fields.child(ui::private_action::self_broadcast::estimated_fees(
                     "private-self-fees",
-                    &display,
+                    display.as_ref(),
+                    gas_price,
+                    message,
                     text(estimate, "protocol_fee_label"),
                     private.breakdown_open,
                     move |open, _, cx| {

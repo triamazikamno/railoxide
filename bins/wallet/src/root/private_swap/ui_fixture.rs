@@ -396,7 +396,10 @@
 //!   unfunded wallet their Submit stays disabled and the fee-token warning shows. `estimate` also
 //!   offers the network's wrapped native token, the stand-in asset's, 1.0 spendable with one
 //!   eligible broadcaster, so choosing it shows Send's fee mode; the form still opens with USDC
-//!   selected. In `estimate` and `pin-conflict` a paired Gateway client's private broadcaster
+//!   selected. Switched to Self-broadcast, an `estimate` form's fee card shows stand-in costs:
+//!   Public balance gas with a maximum and a protocol fee, or a ready sponsorship with its
+//!   breakdown under sponsorship. They are drawn on the card only, so Submit and the form's
+//!   state are unchanged. In `estimate` and `pin-conflict` a paired Gateway client's private broadcaster
 //!   drafts get the same options, the stand-in USDC 1,000 spendable and in `estimate` the wrapped
 //!   native token too, each with one eligible broadcaster, in place of the wallet's own fee
 //!   tokens. The fee is paid in the network's USDC, or Ethereum's where the network lists none,

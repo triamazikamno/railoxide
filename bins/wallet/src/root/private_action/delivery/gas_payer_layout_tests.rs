@@ -164,17 +164,24 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
-        div()
-            .debug_selector(|| "payer-trigger".to_owned())
-            .w(px(380.))
-            .child(ui::private_action::self_broadcast::signer_select(
-                &self.select,
-                false,
-                false,
-                false,
-                false,
-            ))
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let wallet = self.root.read(cx);
+        let form = &wallet.send_forms[&self.key];
+        div().w(px(380.)).child(render_self_broadcast_settings(
+            self.root.clone(),
+            wallet,
+            self.key,
+            DeliveryFormKind::Send,
+            &wallet.public_accounts,
+            form.self_broadcast_gas_payer_uuid.as_deref(),
+            &self.select,
+            form.self_broadcast_funding,
+            &form.sponsored_custom_incentive_input,
+            true,
+            None,
+            None,
+            false,
+        ))
     }
 }
 
@@ -202,7 +209,7 @@ fn filtered_gas_payer_retries_follow_live_cache_without_changing_selection(
     let mut complete = observed(root, cx, 1);
     let other = observed(root, cx, 2);
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let trigger = cx.debug_bounds("payer-trigger").unwrap();
+    let trigger = cx.debug_bounds("self-broadcast-signer-select").unwrap();
     cx.simulate_click(trigger.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -245,4 +252,16 @@ fn filtered_gas_payer_retries_follow_live_cache_without_changing_selection(
             ["account-1".to_owned()].into()
         );
     });
+
+    // The label row shows the gas payer's balance under Public balance only.
+    assert!(cx.debug_bounds("self-broadcast-signer-balance").is_some());
+    root.update(cx, |root, cx| {
+        root.send_forms
+            .get_mut(&picker.key)
+            .unwrap()
+            .self_broadcast_funding = SelfBroadcastFundingMode::PrivateSponsorship;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("self-broadcast-signer-balance").is_none());
 }
