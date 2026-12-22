@@ -56,8 +56,7 @@ impl WalletRoot {
         self.address_book_save_error = None;
         self.advance_active_wallet_generation();
         self.sync_wallet_select(window, cx);
-        self.send_forms.clear();
-        self.unshield_forms.clear();
+        self.clear_private_forms();
         self.pool.forget_wallet_data();
         self.reset_public_wallet_state(window, cx);
         self.private_action_form = None;

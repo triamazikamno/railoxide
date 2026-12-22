@@ -7,6 +7,7 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
     let path = temp_wallet_db_root("public-refresh-triggers");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .start_paused(true)
         .build()
         .unwrap();
     let _entered = runtime.enter();
@@ -100,8 +101,7 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
 
     // A refresh reads one account per ticket and applies each read as it completes. Each
     // read after the first waits a random 0.5-3 s.
-    let reads = || runtime.metrics().num_alive_tasks();
-    let started = root.update(cx, |root, cx| {
+    root.update(cx, |root, cx| {
         // A new wallet generation leaves the reads started above behind.
         root.active_wallet_generation += 1;
         root.publish_gateway_desktop_state();
@@ -139,10 +139,40 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
             .filter(|index| *index != served[0])
             .collect::<Vec<_>>();
         assert_eq!(root.public_refreshing_accounts(), ids(&others));
-        reads()
     });
-    // Let the follow-up start its wait before the clock moves.
+    check_follow_up_spacing(&root, &runtime, cx);
+    cx.update(|window, _| window.remove_window());
+    drop(host);
+    drop(root);
     cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Let the offline RPCs finish on paused Tokio time without advancing GPUI's
+/// independent clock for the random pause between accounts.
+pub(super) fn finish_offline_reads(
+    runtime: &tokio::runtime::Runtime,
+    cx: &gpui::VisualTestContext,
+) {
+    runtime.block_on(tokio::time::sleep(Duration::from_secs(60)));
+    cx.run_until_parked();
+}
+
+fn check_follow_up_spacing(
+    root: &Entity<WalletRoot>,
+    runtime: &tokio::runtime::Runtime,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let reads = || runtime.metrics().num_alive_tasks();
+    // The first result was injected. Drive the second read through the real
+    // dispatcher so the third must wait for its post-read pause.
+    cx.run_until_parked();
+    finish_offline_reads(runtime, cx);
+    assert_eq!(
+        root.read_with(cx, |root, _| root.public_refreshing_accounts().len()),
+        1
+    );
+    let started = reads();
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
     assert_eq!(reads(), started, "the next account waits at least 0.5 s");
@@ -151,31 +181,20 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
     assert_eq!(reads(), started + 1, "then one read starts");
 
     // A scope change during the wait finishes the follow-up without a read.
-    let waiting = root.update(cx, |root, cx| {
-        let scope = root.current_public_balance_scope(20).unwrap();
-        let ticket = root
-            .public_balance_cache
-            .begin_refresh(&scope, ["account-4", "account-5"])
-            .unwrap();
-        root.apply_public_balance_refresh_result(
-            ticket,
-            Ok(Err(eyre::eyre!("rpc down"))),
-            None,
-            cx,
-        );
-        root.active_wallet_generation += 1;
-        root.publish_gateway_desktop_state();
-        reads()
+    root.update(cx, |root, cx| {
+        root.schedule_account_public_balance_refresh(20, ["account-4", "account-5"], None, cx);
     });
     cx.run_until_parked();
+    assert_eq!(reads(), started + 2, "another chain reads independently");
+    finish_offline_reads(runtime, cx);
+    root.update(cx, |root, _| {
+        root.active_wallet_generation += 1;
+        root.publish_gateway_desktop_state();
+    });
+    let waiting = reads();
     cx.executor().advance_clock(Duration::from_millis(3_100));
     cx.run_until_parked();
     assert_eq!(reads(), waiting);
-    cx.update(|window, _| window.remove_window());
-    drop(host);
-    drop(root);
-    cx.run_until_parked();
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[gpui::test]
@@ -488,4 +507,37 @@ fn prepare_inactive_refresh_rows(root: &mut WalletRoot, cx: &mut Context<'_, Wal
         };
         root.apply_public_balance_refresh_result(ticket, Ok(Ok(read)), None, cx);
     }
+}
+
+#[gpui::test]
+fn replacement_balance_scope_does_not_wait_for_retired_reads(cx: &mut TestAppContext) {
+    let path = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(path.path(), &runtime, cx);
+    root.update(cx, |root, _| use_public_only_test_chains(root));
+    // Keep every previous RPC in flight by leaving Tokio parked.
+    let expect_new_read = |cx: &mut gpui::VisualTestContext| {
+        let before = runtime.metrics().num_alive_tasks();
+        root.update(cx, |root, cx| {
+            root.schedule_account_public_balance_refresh(10, ["account-0"], None, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(runtime.metrics().num_alive_tasks(), before + 1);
+    };
+    expect_new_read(cx);
+    root.update(cx, |root, _| root.active_wallet_generation += 1);
+    expect_new_read(cx);
+    root.update(cx, |root, _| {
+        let mut chain = root.effective_chain_configs.get(10).unwrap().clone();
+        chain.rpc_route = wallet_ops::RpcChainRoute::new(
+            10,
+            vec![reqwest::Url::parse("http://127.0.0.1:2").unwrap()],
+        );
+        root.effective_chain_configs = std::iter::once(chain).collect();
+    });
+    expect_new_read(cx);
 }

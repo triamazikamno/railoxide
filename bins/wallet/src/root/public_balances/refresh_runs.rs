@@ -62,49 +62,31 @@ impl WalletRoot {
         window: Option<gpui::AnyWindowHandle>,
         cx: &Context<'_, Self>,
     ) {
-        // Follow-up tickets recapture current authority and accounts before starting RPC.
-        self.publish_gateway_desktop_state();
-        if !self.public_balance_cache.is_current_scope(ticket.scope()) {
-            let _ = self.public_balance_cache.finish_refresh(ticket, None);
-            return;
-        }
-        let chain_id = ticket.scope().chain_id();
-        // The read skips an account that is unavailable on this chain.
-        let account = self
-            .public_accounts
-            .iter()
-            .find(|account| ticket.includes_account(&account.public_account_uuid))
-            .cloned();
-        let http = self.http.clone();
-        let (Some(account), Ok(effective_chain)) = (
-            account,
-            self.effective_chain_configs.enabled(chain_id).cloned(),
-        ) else {
-            // Finish the ticket so its id stops showing as pending.
-            if let Some(follow_up) = self
-                .public_balance_cache
-                .finish_refresh(ticket, None)
-                .follow_up
-            {
-                self.run_public_balance_follow_up(follow_up, window, cx);
-            }
+        let Some(cache) = self.refresh_cache(ticket.scope()) else {
             return;
         };
-        let effective_token_registry = self.effective_token_registry.clone();
-        let minimum = ticket.minimum_block();
-        let join = self.runtime.spawn(async move {
-            refresh_public_balances_at_least(
-                chain_id,
-                &account,
-                &effective_chain,
-                Some(&effective_token_registry),
-                &http,
-                minimum,
-            )
-            .await
-        });
-        let cache = self.public_balance_cache.clone();
+        // The active wallet owns the spacing even when another wallet owns the payer.
+        let Some(active_scope) = self.current_public_balance_scope(ticket.scope().chain_id())
+        else {
+            self.publish_gateway_desktop_state();
+            return;
+        };
+        let reads = self.balance_reads.chain(active_scope);
         cx.spawn(async move |this, cx| {
+            let _guard = reads.lock().await;
+            let Some((ticket, join)) =
+                Self::apply_balance_ticket(&this, cx, &cache, ticket, |root, ticket, cx| {
+                    if let Some(join) = root.start_public_balance_read(&cache, &ticket) {
+                        return Some((ticket, join));
+                    }
+                    if let Some(next) = cache.finish_refresh(ticket, None).follow_up {
+                        root.run_public_balance_refresh(next, window, cx);
+                    }
+                    None
+                })
+            else {
+                return;
+            };
             let result = join.await;
             let focus_window =
                 Self::apply_balance_ticket(&this, cx, &cache, ticket, |root, ticket, cx| {
@@ -121,41 +103,37 @@ impl WalletRoot {
                     });
                 });
             }
+            cx.background_executor().timer(isolated_read_jitter()).await;
         })
         .detach();
     }
 
-    /// Runs a follow-up after a random 0.5-3 s, so successive accounts' reads aren't
-    /// timed together. A scope change meanwhile finishes it without reads.
-    pub(super) fn run_public_balance_follow_up(
+    fn start_public_balance_read(
         &self,
-        ticket: PublicBalanceRefreshTicket,
-        window: Option<gpui::AnyWindowHandle>,
-        cx: &Context<'_, Self>,
-    ) {
-        Self::run_balance_follow_up(
-            self.public_balance_cache.clone(),
-            ticket,
-            cx,
-            move |root, ticket, cx| root.run_public_balance_refresh(ticket, window, cx),
-        );
-    }
-
-    /// Runs `refresh` with a follow-up `ticket` from `cache` after a random 0.5-3 s. If the
-    /// root has gone by then, `cache` finishes the ticket instead.
-    pub(in crate::root) fn run_balance_follow_up<F>(
-        cache: PublicBalanceCache,
-        ticket: PublicBalanceRefreshTicket,
-        cx: &Context<'_, Self>,
-        refresh: F,
-    ) where
-        F: FnOnce(&mut Self, PublicBalanceRefreshTicket, &mut Context<'_, Self>) + 'static,
-    {
-        let delay = isolated_read_jitter();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            Self::apply_balance_ticket(&this, cx, &cache, ticket, refresh);
-        })
-        .detach();
+        cache: &PublicBalanceCache,
+        ticket: &PublicBalanceRefreshTicket,
+    ) -> Option<tokio::task::JoinHandle<eyre::Result<PublicBalanceSnapshot>>> {
+        // A form, wallet or network may have changed while another owner was reading.
+        self.publish_gateway_desktop_state();
+        if !cache.is_current_refresh(ticket) {
+            return None;
+        }
+        let chain_id = ticket.scope().chain_id();
+        let account = self.refresh_account(ticket)?;
+        let effective_chain = self.effective_chain_configs.enabled(chain_id).ok()?.clone();
+        let http = self.http.clone();
+        let effective_token_registry = self.effective_token_registry.clone();
+        let minimum = ticket.minimum_block();
+        Some(self.runtime.spawn(async move {
+            refresh_public_balances_at_least(
+                chain_id,
+                &account,
+                &effective_chain,
+                Some(&effective_token_registry),
+                &http,
+                minimum,
+            )
+            .await
+        }))
     }
 }

@@ -35,7 +35,7 @@ use super::{LOGS_DRAWER_HEIGHT, LOGS_DRAWER_MAX_HEIGHT, LOGS_DRAWER_MIN_HEIGHT, 
 /// Fits the network chip's two text lines. A dialog at maximum height ends 16px above the window
 /// bottom with its footer inside a 16px bottom padding, so a bar over 32px would cover its footer
 /// buttons while the bar is lifted above dialogs.
-const STATUS_BAR_HEIGHT: Pixels = px(32.0);
+pub(super) const STATUS_BAR_HEIGHT: Pixels = px(32.0);
 /// The sidebar and workspace row keeps at least this height when the logs panel grows.
 const WORKSPACE_MIN_HEIGHT: Pixels = px(200.0);
 const LOGS_PANEL_RESIZE_HANDLE_HEIGHT: Pixels = px(5.0);

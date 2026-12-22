@@ -162,6 +162,69 @@ fn install_review_unshield(
     key
 }
 
+#[gpui::test]
+fn executor_payers_follow_the_spender_and_explain_sponsorship_exclusions(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::root::private_action::SelfBroadcastFundingMode;
+    use crate::root::spend_authorization::tests::mixed::hardware_wallet;
+    use wallet_ops::vault::PublicAccountSource;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = pool::test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    root.update_in(cx, |root, window, cx| {
+        hardware_wallet(root);
+        public_accounts::use_offline_payer_chain(root);
+        root.public_accounts.truncate(2);
+        for account in &mut root.public_accounts {
+            account.scope = wallet_ops::vault::PublicAccountScope::PrivateWallet {
+                wallet_uuid: root.selected_wallet_id.as_ref().unwrap().to_string(),
+            };
+        }
+        let stealth = PublicAccountSource::ExecutorDerived(public_actions::stealth_source());
+        root.public_accounts[0].source = PublicAccountSource::HardwareDerived;
+        root.public_accounts[1].source = stealth;
+        let key = install_review_unshield(root, window, cx);
+        let kind = DeliveryFormKind::Unshield;
+        root.open_private_action_dialog(kind, key, window, cx);
+        let form = root.unshield_forms.get_mut(&key).unwrap();
+        form.unwrap = true;
+        form.delivery_mode = DeliveryMode::SelfBroadcast;
+        root.sync_payer_choices(kind, key, cx);
+        let form = &root.unshield_forms[&key];
+        assert!(form.self_broadcast_gas_payer_uuid.is_none());
+        assert_eq!(
+            form.payer_choices.accounts,
+            [] as [PublicAccountMetadata; 0]
+        );
+        assert!(root.public_refreshing_accounts().is_empty());
+
+        root.public_accounts[1].source = PublicAccountSource::Imported;
+        root.unshield_forms
+            .get_mut(&key)
+            .unwrap()
+            .self_broadcast_funding = SelfBroadcastFundingMode::PrivateSponsorship;
+        root.sync_payer_choices(kind, key, cx);
+        assert!(
+            root.unshield_forms[&key]
+                .payer_choices
+                .hidden_for_sponsorship
+        );
+        assert_eq!(
+            root.form_gas_payer_account(kind, key),
+            Some(&root.public_accounts[1])
+        );
+        assert!(
+            root.public_refreshing_accounts()
+                .contains(&root.public_accounts[1].public_account_uuid)
+        );
+        root.close_unshield_form(key, cx);
+    });
+    public_accounts::drain_payer_estimates(&runtime, cx);
+}
+
 #[cfg(feature = "hardware")]
 #[gpui::test]
 fn unwrap_with_a_hardware_payer_explains_the_refusal_on_the_form(cx: &mut gpui::TestAppContext) {

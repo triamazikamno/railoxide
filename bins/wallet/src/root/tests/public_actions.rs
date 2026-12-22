@@ -256,7 +256,7 @@ fn stale_native_shield_preparation_cannot_establish_readiness() {
     assert!(preparation.prepared(Some(&key(2))).is_none());
 }
 
-fn stealth_source() -> wallet_ops::vault::ExecutorPublicAccountSource {
+pub(super) fn stealth_source() -> wallet_ops::vault::ExecutorPublicAccountSource {
     serde_json::from_value(serde_json::json!({
         "chain_id": 1,
         "index": 5,

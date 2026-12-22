@@ -46,6 +46,38 @@ fn restore(
         .unwrap()
 }
 
+async fn assert_registration_scope(vault: &DesktopVaultStore, account: &PublicAccountMetadata) {
+    let other = import_wallet_with_metadata(vault, "other", "Other");
+    assert!(
+        !vault
+            .additional_self_broadcast_accounts(&other)
+            .unwrap()
+            .contains(account)
+    );
+    assert!(
+        vault
+            .validate_self_broadcast_payer(&other, account, 1)
+            .is_err()
+    );
+    let mut other_chain = chain();
+    other_chain.chain_id = 137;
+    other_chain.rpc_route =
+        crate::RpcChainRoute::new(137, vec!["http://127.0.0.1:9".parse::<url::Url>().unwrap()]);
+    let snapshot = crate::refresh_public_balances(
+        137,
+        account,
+        &other_chain,
+        None,
+        &HttpContext::direct_for_tests(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        snapshot.accounts.is_empty(),
+        "off-chain refresh must not query the registered address"
+    );
+}
+
 #[tokio::test]
 async fn executor_public_registration_is_atomic_idempotent_and_preserves_custody_after_restart() {
     let (root, db, vault) = desktop_store_with_vault();
@@ -88,23 +120,7 @@ async fn executor_public_registration_is_atomic_idempotent_and_preserves_custody
     let first = first.unwrap();
     assert_eq!(first, second.unwrap());
     assert_eq!(first.address, record.address().unwrap());
-    let mut other_chain = chain();
-    other_chain.chain_id = 137;
-    other_chain.rpc_route =
-        crate::RpcChainRoute::new(137, vec!["http://127.0.0.1:9".parse::<url::Url>().unwrap()]);
-    let snapshot = crate::refresh_public_balances(
-        137,
-        &first,
-        &other_chain,
-        None,
-        &HttpContext::direct_for_tests(),
-    )
-    .await
-    .unwrap();
-    assert!(
-        snapshot.accounts.is_empty(),
-        "off-chain refresh must not query the registered address"
-    );
+    assert_registration_scope(&vault, &first).await;
     assert!(
         vault.list_gateway_permissions(&view).unwrap().is_empty(),
         "registration never creates a site grant"

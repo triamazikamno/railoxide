@@ -9,14 +9,13 @@ use super::generation::{
 };
 use super::{
     Address, App, BroadcasterChoice, Button, ButtonVariants, DeliveryFormKind, DeliveryMode,
-    Disableable, Eip1559GasFeeEditorState, Entity, FeeHandlingMode, FullWidthSelectItems,
-    InputState, InteractiveElement, ParentElement, Pixels, PublicBroadcasterCostEstimate,
-    PublicBroadcasterFeeTokenOption, RecipientOption, SPONSORED_SIGNER_HIDDEN_NOTE, ScrollHandle,
-    SelectState, SelfBroadcastFundingMode, SelfBroadcastGasPayerSelectItem, SendFormState,
-    SendResult, SharedString, Sizable, SponsoredFundingEstimateState, SponsoredIncentive, Styled,
-    TransactionGenerationStage, U256, UnshieldAsset, UnshieldAssetKey, UnshieldFormState,
-    UnshieldResult, WalletRoot, Window, app_button, app_muted_text, app_strong_text,
-    deducted_same_token_custom_fee, delivery_element_id, div,
+    Disableable, Eip1559GasFeeEditorState, Entity, FeeHandlingMode, InputState, InteractiveElement,
+    ParentElement, PayerChoices, PayerPicker, Pixels, PublicBroadcasterCostEstimate,
+    PublicBroadcasterFeeTokenOption, RecipientOption, ScrollHandle, SelfBroadcastFundingMode,
+    SendFormState, SendResult, SharedString, Sizable, SponsoredFundingEstimateState,
+    SponsoredIncentive, Styled, TransactionGenerationStage, U256, UnshieldAsset, UnshieldAssetKey,
+    UnshieldFormState, UnshieldResult, WalletRoot, Window, app_button, app_muted_text,
+    app_strong_text, deducted_same_token_custom_fee, delivery_element_id, div,
     effective_self_broadcast_funding_mode, fee_policy_eligible_public_broadcasters,
     format_desktop_form_error, is_effective_wrapped_native_token, labeled_field,
     private_action_amount_input, private_action_metric_display_amount,
@@ -29,8 +28,7 @@ use super::{
     render_recipient_picker, render_self_broadcast_gas_price, render_self_broadcast_settings,
     render_send_result, render_sponsored_funding_estimate, render_unshield_generating_status,
     render_unshield_native_top_up_control, render_unshield_output_toggle, render_unshield_result,
-    selected_broadcaster_fee_warning, self_broadcast_gas_payer_accounts_for_funding,
-    send_element_id, send_form_max_label, send_form_submitted,
+    selected_broadcaster_fee_warning, send_element_id, send_form_max_label, send_form_submitted,
     should_render_public_broadcaster_cost_preview, should_show_fee_mode_toggle,
     sponsored_estimate_allows_submission, sponsored_funding_choice_visible,
     sponsored_funding_enabled, sponsored_self_broadcast_availability_reason, unshield_element_id,
@@ -73,8 +71,9 @@ struct DeliveryFormView<'a> {
     transaction_fee_breakdown_open: bool,
     pin_conflict_awaits_choice: bool,
     self_broadcast_gas_payer_uuid: Option<&'a str>,
-    self_broadcast_gas_payer_select:
-        &'a Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
+    self_broadcast_gas_payer_select: &'a Entity<PayerPicker>,
+    payer_choices: &'a PayerChoices,
+    include_other_wallets: bool,
     self_broadcast_gas_fee: &'a Eip1559GasFeeEditorState,
     self_broadcast_funding: SelfBroadcastFundingMode,
     sponsored_incentive: SponsoredIncentive,
@@ -126,6 +125,8 @@ macro_rules! delivery_form_view {
             ),
             self_broadcast_gas_payer_uuid: $form.self_broadcast_gas_payer_uuid.as_deref(),
             self_broadcast_gas_payer_select: &$form.self_broadcast_gas_payer_select,
+            payer_choices: &$form.payer_choices,
+            include_other_wallets: $form.include_other_wallets,
             self_broadcast_gas_fee: &$form.self_broadcast_gas_fee,
             self_broadcast_funding: $form.self_broadcast_funding,
             sponsored_incentive: $form.sponsored_incentive,
@@ -561,19 +562,12 @@ impl WalletRoot {
         view: &DeliveryFormView<'_>,
         card: gpui::Div,
     ) -> (gpui::Div, bool, Option<&'static str>) {
-        let self_broadcast_accounts = self.active_self_broadcast_gas_payer_accounts();
         let effective_chain = self.effective_chain_configs.get(view.asset.chain_id);
         let show_sponsored_funding_choice = sponsored_funding_choice_visible(effective_chain);
         // The signer doesn't gate the choice: under sponsorship an ineligible one blocks submit.
         let sponsorship_unavailable_reason = show_sponsored_funding_choice
             .then(|| sponsored_self_broadcast_availability_reason(effective_chain, None))
             .flatten();
-        let signer_accounts = self_broadcast_gas_payer_accounts_for_funding(
-            self_broadcast_accounts.clone(),
-            effective_self_broadcast_funding_mode(effective_chain, view.self_broadcast_funding),
-        );
-        let signer_note = (signer_accounts.len() < self_broadcast_accounts.len())
-            .then_some(SPONSORED_SIGNER_HIDDEN_NOTE);
         let sponsorship_enabled = sponsored_funding_enabled(
             show_sponsored_funding_choice,
             sponsorship_unavailable_reason,
@@ -584,7 +578,7 @@ impl WalletRoot {
             view.kind,
             view.delivery_mode,
             view.generating || view.gateway_executing,
-            !self_broadcast_accounts.is_empty(),
+            view.payer_choices.available(),
             sponsorship_enabled,
         ));
         let base_submit_disabled = !view.generation_ready || view.generating || view.submitted;
@@ -606,14 +600,14 @@ impl WalletRoot {
                     self,
                     view.key,
                     view.kind,
-                    &signer_accounts,
+                    view.payer_choices,
+                    view.include_other_wallets,
                     view.self_broadcast_gas_payer_uuid,
                     view.self_broadcast_gas_payer_select,
                     view.self_broadcast_funding,
                     view.sponsored_custom_incentive_input,
                     show_sponsored_funding_choice,
                     sponsorship_unavailable_reason,
-                    signer_note,
                     view.generating,
                 ));
                 (card, submit_disabled, None)
@@ -698,8 +692,7 @@ impl WalletRoot {
             view.sponsored_funding_estimate,
             view.sponsored_estimate_pending,
         );
-        view.self_broadcast_gas_payer_uuid
-            .and_then(|uuid| self.selected_self_broadcast_gas_payer_account(Some(uuid)))
+        self.form_gas_payer_account(view.kind, view.key)
             .is_none_or(|account| {
                 effective_funding == SelfBroadcastFundingMode::PrivateSponsorship
                     && !wallet_ops::sponsored_signer_eligible(&account.source)

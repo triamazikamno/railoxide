@@ -30,7 +30,7 @@ impl WalletRoot {
             self.public_form.selected_account_uuid = None;
             self.publish_gateway_desktop_state();
             self.sync_walletconnect_account_select(window, cx);
-            self.sync_self_broadcast_gas_payer_selects(window, cx);
+            self.sync_self_broadcast_gas_payer_selects(cx);
             self.invalidate_blocked_shield_rescue_rows(cx);
             return;
         };
@@ -60,7 +60,7 @@ impl WalletRoot {
                 self.reconcile_public_account_selection();
                 self.remember_public_account_selection();
                 self.publish_gateway_desktop_state();
-                self.sync_self_broadcast_gas_payer_selects(window, cx);
+                self.sync_self_broadcast_gas_payer_selects(cx);
                 self.sync_public_edit_label_input(window, cx);
                 self.invalidate_blocked_shield_rescue_rows(cx);
                 self.reload_walletconnect_sessions(cx);

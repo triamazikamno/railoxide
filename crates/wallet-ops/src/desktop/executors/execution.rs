@@ -21,7 +21,7 @@ use crate::desktop::executor_discovery::{inspect_for_signing, matches_executor_d
 use crate::settings::{EffectiveChainConfig, ExecutorProfile};
 use crate::vault::{
     ExecutorInputIdentity, ExecutorOperationId, ExecutorPayloadContext, ExecutorPayloadPurpose,
-    IssuedExecutorPayload,
+    IssuedExecutorPayload, PublicAccountMetadata, PublicAccountSource,
 };
 use crate::{
     ExecutorActivity, ExecutorAsset, ExecutorInspection, OperationHttpClient,
@@ -40,7 +40,13 @@ const LOG_TARGET: &str = module_path!();
 #[derive(Clone)]
 pub enum ExecutorDelivery {
     PublicBroadcaster(Box<PublicBroadcasterCandidate>),
-    SelfBroadcast { sender: Address, sponsored: bool },
+    SelfBroadcast {
+        payer: Box<PublicAccountMetadata>,
+        sponsored: bool,
+    },
+    NativeShield {
+        sender: Address,
+    },
     ManualExport,
 }
 
@@ -72,6 +78,7 @@ impl ExecutorDelivery {
                 candidate.parsed_required_poi_list_keys()?;
                 Ok(target)
             }
+            Self::NativeShield { .. } => Ok(profile),
             Self::SelfBroadcast { sponsored, .. } if allow_sponsored || !*sponsored => Ok(profile),
             Self::SelfBroadcast { .. } => Err(eyre!(
                 "builder sponsorship is available only for private Send and Unshield"
@@ -84,7 +91,8 @@ impl ExecutorDelivery {
 
     const fn sender(&self) -> Option<Address> {
         match self {
-            Self::SelfBroadcast { sender, .. } => Some(*sender),
+            Self::SelfBroadcast { payer, .. } => Some(payer.address),
+            Self::NativeShield { sender } => Some(*sender),
             Self::PublicBroadcaster(_) | Self::ManualExport => None,
         }
     }

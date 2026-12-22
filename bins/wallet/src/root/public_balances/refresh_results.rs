@@ -30,7 +30,12 @@ impl WalletRoot {
         window: Option<gpui::AnyWindowHandle>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        self.reconcile_payer_balances();
         let scope = ticket.scope().clone();
+        if !self.public_balance_cache.is_current_scope(&scope) {
+            self.finish_payer_refresh(ticket, result.ok().and_then(Result::ok), window, cx);
+            return false;
+        }
         let covers = |status| {
             self.public_accounts.iter().any(|account| {
                 account.status == status && ticket.includes_account(&account.public_account_uuid)
@@ -84,10 +89,39 @@ impl WalletRoot {
             }
         }
         if let Some(follow_up) = completion.follow_up {
-            self.run_public_balance_follow_up(follow_up, window, cx);
+            self.run_public_balance_refresh(follow_up, window, cx);
         }
         self.publish_gateway_desktop_state();
         cx.notify();
         restore_focus
+    }
+
+    fn finish_payer_refresh(
+        &mut self,
+        ticket: PublicBalanceRefreshTicket,
+        snapshot: Option<PublicBalanceSnapshot>,
+        window: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let scope = ticket.scope().clone();
+        let Some(cache) = self.refresh_cache(&scope) else {
+            return;
+        };
+        let previous = cache.snapshot(&scope);
+        let snapshot = snapshot.filter(|_| self.refresh_account(&ticket).is_some());
+        let completion = cache.finish_refresh(ticket, snapshot);
+        if completion.accepted
+            && let Some(current) = cache.snapshot(&scope)
+        {
+            self.revalidate_sponsored_estimates_for_public_balance_change(
+                previous.as_ref(),
+                &current,
+                cx,
+            );
+        }
+        if let Some(follow_up) = completion.follow_up {
+            self.run_public_balance_refresh(follow_up, window, cx);
+        }
+        cx.notify();
     }
 }

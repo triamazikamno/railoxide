@@ -157,6 +157,7 @@ fn delivery_state(state: &str) -> Option<Delivery> {
         "retry" => Delivery::Retry,
         "pin-conflict" => Delivery::PinConflict,
         "sponsored" => Delivery::Sponsored,
+        "payers" => Delivery::Payers,
         "submitted" => Delivery::Submitted,
         _ => return None,
     })

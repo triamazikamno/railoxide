@@ -99,6 +99,26 @@ pub(super) struct PreparedBlockedShieldRescuePlan {
     pub(super) origin_address: Address,
 }
 
+/// A refund is always local to the original Shield funder, even if a different
+/// wallet has the same address available for Send and Unshield.
+pub(crate) fn blocked_shield_refund_payer(
+    vault_store: &vault::DesktopVaultStore,
+    view_session: &vault::DesktopViewSession,
+    public_account_uuid: &str,
+    origin: Address,
+) -> Result<vault::PublicAccountMetadata> {
+    vault_store
+        .list_active_public_accounts_for_session(view_session)
+        .wrap_err("load active public accounts")?
+        .into_iter()
+        .find(|account| {
+            account.public_account_uuid == public_account_uuid && account.address == origin
+        })
+        .ok_or_else(|| {
+            eyre!("blocked Shield refund gas payer must be the matched origin Public account")
+        })
+}
+
 pub async fn resolve_blocked_shield_rescue_eligibility(
     request: BlockedShieldRescueEligibilityRequest,
     http: &HttpContext,

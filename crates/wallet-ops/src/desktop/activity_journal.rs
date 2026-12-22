@@ -281,14 +281,6 @@ impl ActivitySubmission {
         self
     }
 
-    /// Records the Public account paying self-broadcast gas. Call while preparing the
-    /// submission, before the entry is first written.
-    pub(crate) fn set_gas_payer(&self, payer: Address) {
-        if let Target::Entry { entry, .. } = &mut *self.lock() {
-            entry.gas_payer = Some(payer);
-        }
-    }
-
     /// [`Self::with_source`] for an action of the gateway draft from `origin`, if any.
     pub(crate) fn with_gateway_origin(self, origin: Option<String>) -> Self {
         match origin {

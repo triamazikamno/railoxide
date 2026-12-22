@@ -508,6 +508,7 @@ pub(crate) struct WalletRoot {
     /// The Pool tab's controls, zoom and figures for the selected wallet.
     pool: pool::PoolTab,
     public_balance_cache: PublicBalanceCache,
+    balance_reads: public_balances::PublicBalanceReads,
     /// Tron accounts and balances, and Tron's route.
     tron_public: TronPublicState,
     public_transaction_tracker: wallet_ops::PublicTransactionTracker,
@@ -698,7 +699,6 @@ impl WalletRoot {
             Self::initial_settings_editor(&dependencies, &vault_store, window, cx);
         let WalletRootDependencies {
             options,
-            public_transaction_tracker,
             runtime,
             monitor_state,
             monitor_event_rx,
@@ -873,8 +873,9 @@ impl WalletRoot {
             wallet_activity: widgets.wallet_activity,
             pool: pool::new_tab(window, cx),
             public_balance_cache: PublicBalanceCache::default(),
+            balance_reads: public_balances::PublicBalanceReads::default(),
             tron_public,
-            public_transaction_tracker,
+            public_transaction_tracker: dependencies.public_transaction_tracker,
             public_transaction_submissions:
                 public_transactions::PublicTransactionSubmissions::default(),
             public_transaction_cleanup: None,

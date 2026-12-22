@@ -55,5 +55,13 @@ impl FeeBreakdownOpen {
     }
 }
 
+impl WalletRoot {
+    pub(in crate::root) fn clear_private_forms(&mut self) {
+        self.send_forms.clear();
+        self.unshield_forms.clear();
+        self.balance_reads.payers.get_mut().clear();
+    }
+}
+
 #[cfg(test)]
 mod tests;

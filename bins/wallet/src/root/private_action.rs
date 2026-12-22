@@ -23,8 +23,7 @@ use railgun_ui::{format_token_amount, short_address};
 use rand::seq::IndexedRandom;
 use tokio::sync::{mpsc, watch};
 use ui::controls::{
-    FullWidthSelectItems, amount_max_button, app_button, app_button_base, app_input,
-    app_muted_text, app_strong_text,
+    amount_max_button, app_button, app_button_base, app_input, app_muted_text, app_strong_text,
 };
 use ui::theme::{self, APP_FONT_FAMILY, APP_TEXT_SIZE};
 use wallet_ops::{
@@ -121,6 +120,8 @@ mod form_lifecycle;
 mod generation;
 mod helpers;
 mod native_top_up;
+mod payer_picker;
+pub(in crate::root) use payer_picker::{PayerEvent, PayerPicker};
 mod recipient_picker;
 mod render_forms;
 mod render_helpers;

@@ -395,9 +395,8 @@ fn chain(rpc: &Rpc) -> crate::settings::EffectiveChainConfig {
 }
 
 fn delivery() -> ExecutorDelivery {
-    ExecutorDelivery::SelfBroadcast {
+    ExecutorDelivery::NativeShield {
         sender: Address::repeat_byte(8),
-        sponsored: false,
     }
 }
 

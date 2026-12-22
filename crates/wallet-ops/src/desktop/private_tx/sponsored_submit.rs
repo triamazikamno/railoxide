@@ -165,7 +165,7 @@ async fn reserve_sponsored_executor<'a>(
     session: &WalletSession,
     operation: Option<vault::ExecutorOperationId>,
     intent: SponsoredPrivateIntent,
-    signer: Address,
+    signer: &vault::PublicAccountMetadata,
     wrapped_native: Address,
     authorization: &'a DesktopPrivateSpendAuthorization,
     client: &'a OperationHttpClient,
@@ -322,7 +322,7 @@ async fn prepare_desktop_sponsored_calldata(
     session: &WalletSession,
     vault_store: &vault::DesktopVaultStore,
     spend_authorization: &DesktopPrivateSpendAuthorization,
-    public_account_uuid: &str,
+    signer_account: &vault::PublicAccountMetadata,
     intent: SponsoredPrivateIntent,
     native_top_up_requested: bool,
     verify_proof: bool,
@@ -360,12 +360,6 @@ async fn prepare_desktop_sponsored_calldata(
         .require_railgun()?
         .coinbase_payer
         .ok_or(SponsorshipError::MissingCoinbasePayer)?;
-    let signer_account =
-        self_broadcast_gas_payer_account(vault_store, view_session, public_account_uuid)?;
-    // Refuse before the signer address reaches the RPC preflight.
-    if !sponsored_signer_eligible(&signer_account.source) {
-        return Err(SponsorshipError::SignerIneligible.into());
-    }
     let signer_address = signer_account.address;
 
     let provider_handle =
@@ -451,7 +445,6 @@ async fn prepare_desktop_sponsored_calldata(
         || authorization_limit.max_fee_per_gas != resolved_fee.max_fee_per_gas
         || authorization_limit.max_priority_fee_per_gas != resolved_fee.max_priority_fee_per_gas
         || authorization_limit.incentive != incentive
-        || authorization_limit.signer != signer_address
         || authorization_limit.delivery != PrivateDeliveryMode::SelfBroadcast
     {
         return Err(SponsorshipError::AuthorizationMismatch.into());
@@ -471,7 +464,7 @@ async fn prepare_desktop_sponsored_calldata(
                 session,
                 executor_operation,
                 intent,
-                signer_address,
+                signer_account,
                 wrapped_native,
                 spend_authorization,
                 client,
@@ -717,6 +710,7 @@ async fn prepare_desktop_sponsored_calldata(
     .await?;
     Ok((
         PreparedSponsoredCall {
+            payer: Arc::new(signer_account.clone()),
             chain_id,
             action: intent.action(),
             authorization,
@@ -754,7 +748,7 @@ async fn prepare_desktop_sponsored_send_calldata(
         request.session.as_ref(),
         request.vault_store.as_ref(),
         &request.spend_authorization,
-        &request.public_account_uuid,
+        &request.payer,
         SponsoredPrivateIntent::Send {
             token: request.token,
             amount: request.amount,
@@ -798,7 +792,7 @@ async fn prepare_desktop_sponsored_unshield_calldata(
         request.session.as_ref(),
         request.vault_store.as_ref(),
         &request.spend_authorization,
-        &request.public_account_uuid,
+        &request.payer,
         SponsoredPrivateIntent::Unshield {
             token: request.token,
             amount,
@@ -845,6 +839,14 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
     let (sensitive_route, query_rpc_pool) =
         sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
+    validate_sponsored_payer(
+        &request.vault_store,
+        &request.view_session,
+        &request.payer,
+        request.chain_id,
+        request.gateway_origin.as_deref(),
+        request.authorization_limit.signer,
+    )?;
     let calldata_request = DesktopSponsoredSendCalldataRequest {
         chain_id: request.chain_id,
         effective_chain: request.effective_chain.clone(),
@@ -852,7 +854,7 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
         session: Arc::clone(&request.session),
         vault_store: Arc::clone(&request.vault_store),
         spend_authorization: request.spend_authorization,
-        public_account_uuid: request.public_account_uuid.clone(),
+        payer: request.payer,
         token: request.token,
         amount: request.amount,
         recipient: request.recipient.clone(),
@@ -895,7 +897,6 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
             vault_password: request.vault_password,
             protected_software_seed_session: request.protected_software_seed_session,
             trezor_pin_matrix_provider: request.trezor_pin_matrix_provider,
-            public_account_uuid: request.public_account_uuid,
             prepared: prepared.clone(),
             executor,
             progress_tx: request.progress_tx,
@@ -968,6 +969,14 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
     let (sensitive_route, query_rpc_pool) =
         sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
+    validate_sponsored_payer(
+        &request.vault_store,
+        &request.view_session,
+        &request.payer,
+        request.chain_id,
+        request.gateway_origin.as_deref(),
+        request.authorization_limit.signer,
+    )?;
     let calldata_request = DesktopSponsoredUnshieldCalldataRequest {
         chain_id: request.chain_id,
         effective_chain: request.effective_chain.clone(),
@@ -975,7 +984,7 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
         session: Arc::clone(&request.session),
         vault_store: Arc::clone(&request.vault_store),
         spend_authorization: request.spend_authorization,
-        public_account_uuid: request.public_account_uuid.clone(),
+        payer: request.payer,
         token: request.token,
         amount: request.amount,
         fee_mode: request.fee_mode,
@@ -1021,7 +1030,6 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
             vault_password: request.vault_password,
             protected_software_seed_session: request.protected_software_seed_session,
             trezor_pin_matrix_provider: request.trezor_pin_matrix_provider,
-            public_account_uuid: request.public_account_uuid,
             prepared: prepared.clone(),
             executor,
             progress_tx: request.progress_tx,

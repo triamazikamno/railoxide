@@ -2,6 +2,8 @@ use super::*;
 
 mod funding_estimate;
 mod funding_selection;
+mod payer_choices;
+pub(in crate::root) use payer_choices::PayerChoices;
 mod public_balance_estimates;
 mod sponsored_estimates;
 
@@ -438,37 +440,51 @@ pub(in crate::root) fn random_self_broadcast_gas_payer_uuid(
     chain_id: u64,
     snapshot: Option<&PublicBalanceSnapshot>,
 ) -> Option<Arc<str>> {
-    random_self_broadcast_gas_payer_uuid_for_funding(
-        accounts,
-        selected_uuid,
-        chain_id,
-        snapshot,
-        SelfBroadcastFundingMode::PublicBalance,
-    )
-}
-
-pub(in crate::root) fn random_self_broadcast_gas_payer_uuid_for_funding(
-    accounts: &[PublicAccountMetadata],
-    selected_uuid: Option<&str>,
-    chain_id: u64,
-    snapshot: Option<&PublicBalanceSnapshot>,
-    funding: SelfBroadcastFundingMode,
-) -> Option<Arc<str>> {
-    let candidates = accounts
+    accounts
         .iter()
         .filter(|account| {
-            Some(account.public_account_uuid.as_str()) != selected_uuid
-                && (funding == SelfBroadcastFundingMode::PrivateSponsorship
-                    || self_broadcast_native_balance_state(
-                        snapshot,
-                        chain_id,
-                        &account.public_account_uuid,
-                    ) != SelfBroadcastNativeBalanceState::Zero)
+            is_random_payer_candidate(account, selected_uuid, false, |id| {
+                self_broadcast_native_balance_state(snapshot, chain_id, id)
+                    == SelfBroadcastNativeBalanceState::Zero
+            })
         })
-        .collect::<Vec<_>>();
-    candidates
+        .collect::<Vec<_>>()
         .choose(&mut rand::rng())
         .map(|account| Arc::from(account.public_account_uuid.as_str()))
+}
+
+pub(in crate::root) fn is_random_payer_candidate(
+    account: &PublicAccountMetadata,
+    selected_uuid: Option<&str>,
+    sponsored: bool,
+    is_zero: impl FnOnce(&str) -> bool,
+) -> bool {
+    let id = account.public_account_uuid.as_str();
+    Some(id) != selected_uuid && (sponsored || !is_zero(id))
+}
+
+impl WalletRoot {
+    pub(in crate::root) fn random_payer_candidates<'a>(
+        &'a self,
+        accounts: &'a [PublicAccountMetadata],
+        selected_uuid: Option<&'a str>,
+        chain_id: u64,
+        sponsored: bool,
+    ) -> impl Iterator<Item = &'a PublicAccountMetadata> {
+        accounts.iter().filter(move |account| {
+            is_random_payer_candidate(account, selected_uuid, sponsored, |id| {
+                self.payer_balance_zero(chain_id, id)
+            })
+        })
+    }
+
+    pub(in crate::root) fn payer_balance_zero(&self, chain_id: u64, id: &str) -> bool {
+        self_broadcast_native_balance_state(
+            self.payer_balance_snapshot(chain_id, id).as_deref(),
+            chain_id,
+            id,
+        ) == SelfBroadcastNativeBalanceState::Zero
+    }
 }
 
 pub(in crate::root) fn self_broadcast_initial_gas_values(
@@ -489,27 +505,16 @@ pub(in crate::root) fn self_broadcast_initial_gas_values(
     }
 }
 
-pub(in crate::root) fn self_broadcast_gas_payer_random_candidate(
-    account: &PublicAccountMetadata,
-    selected_uuid: Option<&str>,
-    chain_id: u64,
-    snapshot: Option<&PublicBalanceSnapshot>,
-) -> bool {
-    Some(account.public_account_uuid.as_str()) != selected_uuid
-        && self_broadcast_native_balance_state(snapshot, chain_id, &account.public_account_uuid)
-            != SelfBroadcastNativeBalanceState::Zero
-}
-
 /// Keeps a still-active selection that `offered` leaves out; only a gone one defaults from it.
-pub(in crate::root) fn normalized_self_broadcast_gas_payer_uuid(
+pub(in crate::root) fn normalized_self_broadcast_gas_payer_uuid<'a>(
     selected_uuid: Option<&Arc<str>>,
-    active: &[PublicAccountMetadata],
+    active: impl IntoIterator<Item = &'a PublicAccountMetadata>,
     offered: &[PublicAccountMetadata],
 ) -> Option<Arc<str>> {
     selected_uuid
         .filter(|uuid| {
             active
-                .iter()
+                .into_iter()
                 .any(|account| account.public_account_uuid.as_str() == uuid.as_ref())
         })
         .cloned()
@@ -526,41 +531,13 @@ pub(in crate::root) fn self_broadcast_gas_payer_select_items(
         .map(|account| SelfBroadcastGasPayerSelectItem {
             public_account_uuid: Arc::from(account.public_account_uuid.as_str()),
             label: Arc::from(self_broadcast_gas_payer_label(account)),
+            owner: None,
+            owner_id: None,
             address: account.address,
             chain_id,
             root: root.clone(),
         })
         .collect()
-}
-
-pub(in crate::root) fn self_broadcast_gas_payer_select_index(
-    items: &[SelfBroadcastGasPayerSelectItem],
-    selected_uuid: Option<&str>,
-) -> Option<IndexPath> {
-    let selected_uuid = selected_uuid?;
-    items
-        .iter()
-        .position(|item| item.public_account_uuid.as_ref() == selected_uuid)
-        .map(|index| IndexPath::default().row(index))
-}
-
-pub(in crate::root) fn sync_self_broadcast_gas_payer_select_entity(
-    select: &Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
-    accounts: &[PublicAccountMetadata],
-    chain_id: u64,
-    selected_uuid: Option<&Arc<str>>,
-    window: &mut Window,
-    cx: &mut Context<'_, WalletRoot>,
-) {
-    let items = self_broadcast_gas_payer_select_items(accounts, chain_id, &cx.weak_entity());
-    select.update(cx, |select, cx| {
-        select.set_items(FullWidthSelectItems::new(items), window, cx);
-        if let Some(uuid) = selected_uuid {
-            select.set_selected_value(uuid, window, cx);
-        } else {
-            select.set_selected_index(None, window, cx);
-        }
-    });
 }
 
 pub(in crate::root) fn private_action_asset_select_items(

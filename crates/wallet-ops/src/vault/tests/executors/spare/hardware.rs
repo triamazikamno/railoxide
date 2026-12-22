@@ -64,6 +64,80 @@ pub(super) fn authorize(
     DesktopPrivateSpendAuthorization::HardwareExecutor(Box::new(authorization))
 }
 
+pub(super) fn authorize_with_payer(
+    owner: &Arc<ExecutorOwner>,
+    view: &Arc<DesktopViewSession>,
+    descriptor: &HardwareDerivationDescriptor,
+    operation: ExecutorOperationId,
+    payer: &PublicAccountMetadata,
+) -> DesktopPrivateSpendAuthorization {
+    let request = owner
+        .hardware_authorization_request(view.clone(), HardwareExecutorAction::Execute(operation))
+        .unwrap()
+        .with_gas_payer(payer.clone(), Zeroizing::new(TEST_PASSWORD.into()), None)
+        .unwrap();
+    DesktopPrivateSpendAuthorization::HardwareExecutor(Box::new(
+        request.complete(descriptor, &[42; 32]).unwrap(),
+    ))
+}
+
+/// The same address is a hardware-native account in A and an eligible import in B.
+pub(super) fn overlapping_payers(
+    vault: &DesktopVaultStore,
+    view: &DesktopViewSession,
+    descriptor: &HardwareDerivationDescriptor,
+) -> (PublicAccountMetadata, PublicAccountMetadata) {
+    let b = import_wallet_with_metadata(vault, "payer-b", "Payer B");
+    let payer = vault
+        .import_public_account(TEST_PASSWORD, &b, IMPORT_PRIVATE_KEY_ONE, None, false)
+        .unwrap();
+    let native_descriptor = HardwarePublicAccountDescriptor::for_wallet_public_index(
+        descriptor.device_kind,
+        descriptor.account_index,
+        0,
+    )
+    .unwrap();
+    let confirmed = crate::hardware::ConfirmedHardwarePublicAccount::new_for_tests(
+        native_descriptor,
+        payer.address,
+    );
+    let native = vault
+        .add_hardware_public_account(view, &confirmed, None)
+        .unwrap();
+    (payer, native)
+}
+
+async fn assert_substitution_rejected(
+    vault: &DesktopVaultStore,
+    owner: &ExecutorOwner,
+    store: &ExecutorStore,
+    operation: ExecutorOperationId,
+    authorization: &DesktopPrivateSpendAuthorization,
+) {
+    // An equally eligible import of the same key is not the approved record.
+    let c = import_wallet_with_metadata(vault, "payer-c", "Payer C");
+    let substituted = vault
+        .import_public_account(TEST_PASSWORD, &c, IMPORT_PRIVATE_KEY_ONE, None, false)
+        .unwrap();
+    assert!(
+        owner
+            .prepare_operation(
+                operation,
+                ExecutorDelivery::SelfBroadcast {
+                    payer: Box::new(substituted),
+                    sponsored: false
+                },
+                authorization,
+                &[],
+                None,
+                crate::OperationHttpClient::direct_for_tests(),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.records().unwrap(), [] as [ExecutorRecord; 0]);
+}
+
 #[tokio::test]
 async fn hardware_executor_allocation_issuance_and_public_signing_require_scoped_derivation() {
     for descriptor in [
@@ -85,11 +159,9 @@ async fn hardware_executor_allocation_issuance_and_public_signing_require_scoped
             .unwrap(),
         );
         let store = ExecutorStore::new(db.clone(), view.clone(), 1).unwrap();
-        let payer = vault
-            .import_public_account(TEST_PASSWORD, &view, IMPORT_PRIVATE_KEY_ONE, None, true)
-            .unwrap();
+        let (payer, native) = overlapping_payers(&vault, &view, &descriptor);
         let delivery = || ExecutorDelivery::SelfBroadcast {
-            sender: payer.address,
+            payer: Box::new(payer.clone()),
             sponsored: false,
         };
         let operation = ExecutorOperationId::random().unwrap();
@@ -126,19 +198,6 @@ async fn hardware_executor_allocation_issuance_and_public_signing_require_scoped
                 .await
                 .is_err()
         );
-        let native_descriptor = HardwarePublicAccountDescriptor::for_wallet_public_index(
-            descriptor.device_kind,
-            descriptor.account_index,
-            0,
-        )
-        .unwrap();
-        let confirmed = crate::hardware::ConfirmedHardwarePublicAccount::new_for_tests(
-            native_descriptor,
-            Address::repeat_byte(0x44),
-        );
-        let native = vault
-            .add_hardware_public_account(&view, &confirmed, None)
-            .unwrap();
         let native_auth = authorize(
             &owner,
             &view,
@@ -150,7 +209,7 @@ async fn hardware_executor_allocation_issuance_and_public_signing_require_scoped
                 .prepare_operation(
                     operation,
                     ExecutorDelivery::SelfBroadcast {
-                        sender: native.address,
+                        payer: Box::new(native),
                         sponsored: false
                     },
                     &native_auth,
@@ -189,45 +248,11 @@ async fn hardware_executor_allocation_issuance_and_public_signing_require_scoped
                     HardwareExecutorAction::Execute(operation)
                 )
                 .unwrap()
-                .with_gas_payer(
-                    payer.public_account_uuid.clone(),
-                    Zeroizing::new("wrong password".into()),
-                    None
-                )
+                .with_gas_payer(payer.clone(), Zeroizing::new("wrong password".into()), None)
                 .is_err()
         );
-        let request = owner
-            .hardware_authorization_request(
-                view.clone(),
-                HardwareExecutorAction::Execute(operation),
-            )
-            .unwrap()
-            .with_gas_payer(
-                payer.public_account_uuid.clone(),
-                Zeroizing::new(TEST_PASSWORD.into()),
-                None,
-            )
-            .unwrap();
-        let authorization = DesktopPrivateSpendAuthorization::HardwareExecutor(Box::new(
-            request.complete(&descriptor, &[42; 32]).unwrap(),
-        ));
-        assert!(
-            owner
-                .prepare_operation(
-                    operation,
-                    ExecutorDelivery::SelfBroadcast {
-                        sender: Address::repeat_byte(0x55),
-                        sponsored: false
-                    },
-                    &authorization,
-                    &[],
-                    None,
-                    crate::OperationHttpClient::direct_for_tests(),
-                )
-                .await
-                .is_err()
-        );
-        assert_eq!(store.records().unwrap(), [] as [ExecutorRecord; 0]);
+        let authorization = authorize_with_payer(&owner, &view, &descriptor, operation, &payer);
+        assert_substitution_rejected(&vault, &owner, &store, operation, &authorization).await;
         let prepared = owner
             .prepare_operation(
                 operation,
@@ -367,22 +392,7 @@ async fn hardware_executor_allocation_issuance_and_public_signing_require_scoped
         assert_eq!(rpc.state.requests.lock().unwrap().len(), reads);
         assert_eq!(store.spare().unwrap().unwrap().address(), spare.address());
         let next_operation = ExecutorOperationId::random().unwrap();
-        let next = DesktopPrivateSpendAuthorization::HardwareExecutor(Box::new(
-            owner
-                .hardware_authorization_request(
-                    view.clone(),
-                    HardwareExecutorAction::Execute(next_operation),
-                )
-                .unwrap()
-                .with_gas_payer(
-                    payer.public_account_uuid.clone(),
-                    Zeroizing::new(TEST_PASSWORD.into()),
-                    None,
-                )
-                .unwrap()
-                .complete(&descriptor, &[42; 32])
-                .unwrap(),
-        ));
+        let next = authorize_with_payer(&owner, &view, &descriptor, next_operation, &payer);
         let next = owner
             .prepare_operation(
                 next_operation,
@@ -1166,29 +1176,14 @@ async fn hardware_native_shield_is_sent_by_the_payer_its_approval_admits() {
         .import_public_account(TEST_PASSWORD, &view, IMPORT_PRIVATE_KEY_TWO, None, true)
         .unwrap();
     let operation = ExecutorOperationId::random().unwrap();
-    let authorization = DesktopPrivateSpendAuthorization::HardwareExecutor(Box::new(
-        owner
-            .hardware_authorization_request(
-                view.clone(),
-                HardwareExecutorAction::Execute(operation),
-            )
-            .unwrap()
-            .with_gas_payer(
-                payer.public_account_uuid.clone(),
-                Zeroizing::new(TEST_PASSWORD.into()),
-                None,
-            )
-            .unwrap()
-            .complete(&descriptor, &[42; 32])
-            .unwrap(),
-    ));
+    let authorization = authorize_with_payer(&owner, &view, &descriptor, operation, &payer);
     // The approval admits its reviewed payer only.
     assert!(
         crate::public_wallet::admitted_gas_payer_signer(
             &vault,
             &view,
             &authorization,
-            &other.public_account_uuid,
+            &other,
             Some(&owner),
             chain.chain_id,
             crate::OperationHttpClient::direct_for_tests(),
@@ -1200,7 +1195,7 @@ async fn hardware_native_shield_is_sent_by_the_payer_its_approval_admits() {
         &vault,
         &view,
         &authorization,
-        &payer.public_account_uuid,
+        &payer,
         Some(&owner),
         chain.chain_id,
         crate::OperationHttpClient::direct_for_tests(),

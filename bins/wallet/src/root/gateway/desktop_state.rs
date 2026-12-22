@@ -98,21 +98,56 @@ impl WalletRoot {
         &self,
         route: wallet_ops::RpcChainRoute,
     ) -> Option<wallet_ops::PublicBalanceScope> {
-        if self.public_transaction_cleanup.is_some()
-            || self.public_sync_cache_resetting
-            || self.merkle_forest_cache_resetting
+        let wallet_id = self.view_session.as_ref()?.wallet_id();
+        self.balance_scope_for_owner(wallet_id, route)
+    }
+
+    pub(in crate::root) fn balance_scope_for_owner(
+        &self,
+        wallet_id: &str,
+        route: wallet_ops::RpcChainRoute,
+    ) -> Option<wallet_ops::PublicBalanceScope> {
+        if !matches!(self.vault_state, VaultState::ViewUnlocked)
             || self.manage_wallets.deleting_wallet_id.is_some()
-            || !matches!(self.vault_state, VaultState::ViewUnlocked)
         {
             return None;
         }
-        let view = self.view_session.as_ref()?;
+        if self.public_transaction_cleanup.is_some()
+            || self.public_sync_cache_resetting
+            || self.merkle_forest_cache_resetting
+        {
+            return None;
+        }
+        self.view_session.as_ref()?;
         Some(wallet_ops::PublicBalanceScope::new(
-            view.wallet_id().to_owned(),
+            wallet_id.to_owned(),
             self.active_wallet_generation,
             self.http.rpc_broker(),
             route,
         ))
+    }
+
+    fn reconcile_public_balance_scopes(&self) {
+        self.reconcile_payer_balances();
+        self.public_balance_cache.reconcile_scopes(
+            self.effective_chain_configs
+                .keys()
+                .filter_map(|&chain_id| self.current_public_balance_scope(chain_id))
+                .collect(),
+        );
+        self.balance_reads
+            .retain_current_chains(&self.public_balance_cache);
+        for scope in self
+            .effective_chain_configs
+            .keys()
+            .filter_map(|&chain_id| self.current_public_balance_scope(chain_id))
+        {
+            self.public_transaction_tracker.reconcile_scope(
+                &scope,
+                &self.public_accounts,
+                &self.public_balance_cache,
+            );
+        }
     }
 
     pub(in crate::root) fn publish_gateway_desktop_state(&self) {
@@ -136,23 +171,7 @@ impl WalletRoot {
         }
         *previous_network = Some(network);
         drop(previous_network);
-        self.public_balance_cache.reconcile_scopes(
-            self.effective_chain_configs
-                .keys()
-                .filter_map(|&chain_id| self.current_public_balance_scope(chain_id))
-                .collect(),
-        );
-        for scope in self
-            .effective_chain_configs
-            .keys()
-            .filter_map(|&chain_id| self.current_public_balance_scope(chain_id))
-        {
-            self.public_transaction_tracker.reconcile_scope(
-                &scope,
-                &self.public_accounts,
-                &self.public_balance_cache,
-            );
-        }
+        self.reconcile_public_balance_scopes();
         if let Some(state) = self.gateway.desktop_state.as_ref() {
             // Hardware startup can unlock metadata before installing a usable wallet view.
             let unlocked =

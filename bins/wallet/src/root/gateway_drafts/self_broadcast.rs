@@ -4,8 +4,8 @@ use crate::root::private_action::{
     PrivateEstimateOutput, PublicBalanceFundingEstimate, SPONSORED_SIGNER_HIDDEN_NOTE,
     SelfBroadcastFundingMode, SelfBroadcastNativeBalanceState, SponsoredAssetFee,
     SponsoredFundingEstimateState, default_self_broadcast_gas_payer_uuid,
-    self_broadcast_gas_payer_accounts_for_funding, self_broadcast_gas_payer_label,
-    self_broadcast_gas_payer_random_candidate, self_broadcast_initial_gas_values,
+    is_random_payer_candidate, self_broadcast_gas_payer_accounts_for_funding,
+    self_broadcast_gas_payer_label, self_broadcast_initial_gas_values,
     self_broadcast_native_balance_amount, self_broadcast_native_balance_label,
     self_broadcast_native_balance_state, sponsored_estimate_failure_state,
     sponsored_estimate_from_authorization_limit, sponsored_funding_choice_visible,
@@ -817,6 +817,13 @@ impl WalletRoot {
         );
         options.signer_note =
             (offered.len() < accounts.len()).then(|| SPONSORED_SIGNER_HIDDEN_NOTE.to_owned());
+        let is_zero = |id: &str| {
+            self_broadcast_native_balance_state(
+                self.public_balance_snapshot.as_deref(),
+                input.chain_id,
+                id,
+            ) == SelfBroadcastNativeBalanceState::Zero
+        };
         options.signers = offered
             .iter()
             .map(|account| {
@@ -832,16 +839,7 @@ impl WalletRoot {
                 choice.unavailable =
                     signer_unavailable_reason(account, sponsored).map(str::to_owned);
                 choice.random_candidate = choice.unavailable.is_none()
-                    && if sponsored {
-                        Some(account.public_account_uuid.as_str()) != selected
-                    } else {
-                        self_broadcast_gas_payer_random_candidate(
-                            account,
-                            selected,
-                            input.chain_id,
-                            self.public_balance_snapshot.as_deref(),
-                        )
-                    };
+                    && is_random_payer_candidate(account, selected, sponsored, is_zero);
                 choice
             })
             .collect();
@@ -859,14 +857,7 @@ impl WalletRoot {
                         .into(),
                 ),
                 Some(choice) if choice.unavailable.is_some() => choice.unavailable.clone(),
-                Some(_)
-                    if !sponsored
-                        && self_broadcast_native_balance_state(
-                            self.public_balance_snapshot.as_deref(),
-                            input.chain_id,
-                            uuid,
-                        ) == SelfBroadcastNativeBalanceState::Zero =>
-                {
+                Some(_) if !sponsored && is_zero(uuid) => {
                     Some(crate::root::private_action::SELF_BROADCAST_ZERO_GAS_PAYER_WARNING.into())
                 }
                 Some(_) => None,

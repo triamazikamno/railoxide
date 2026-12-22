@@ -11,6 +11,7 @@ impl WalletRoot {
         {
             execution.cancel_review();
         }
+        self.reconcile_payer_balances();
         if self
             .private_action_form
             .as_ref()
@@ -42,7 +43,6 @@ impl WalletRoot {
             current_token,
             selected_fee_token,
             choice,
-            fee_mode,
             allow_suspicious,
             favorites_only,
             delivery_mode,
@@ -51,7 +51,6 @@ impl WalletRoot {
                 form.asset.token,
                 form.selected_fee_token,
                 form.broadcaster_choice.clone(),
-                form.fee_mode,
                 form.allow_suspicious_broadcasters,
                 form.favorites_only_broadcasters,
                 form.delivery_mode,
@@ -110,9 +109,7 @@ impl WalletRoot {
         form.selected_fee_token = selected_fee_token;
         form.broadcaster_choice = broadcaster_choice;
         form.custom_fee_amount = None;
-        form.fee_mode = fee_mode;
         form.pending_programmatic_amount_input = Some(amount.clone());
-        form.self_broadcast_estimated_native_gas_cost = None;
         form.error = None;
         form.result = None;
         form.cost_estimate = None;
@@ -131,6 +128,7 @@ impl WalletRoot {
 
         self.clear_private_broadcaster_progress_state();
         cx.notify();
+        self.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
         self.refresh_unshield_native_top_up_state(key, cx);
         self.refresh_public_broadcaster_anchor(DeliveryFormKind::Unshield, key, cx);
         self.schedule_public_broadcaster_cost_estimate(DeliveryFormKind::Unshield, key, cx);
@@ -150,13 +148,6 @@ impl WalletRoot {
         let key = UnshieldAssetKey::from_asset(&asset);
         self.initialize_unshield_form(asset, window, cx);
         let focus_recipient_input = self.unshield_forms[&key].recipient_input.clone();
-        self.private_action_form = Some(PrivateActionFormState {
-            focus: cx.focus_handle(),
-            review_locked_notes_focus: cx.focus_handle(),
-            kind: DeliveryFormKind::Unshield,
-            key,
-            privacy_factors_open: false,
-        });
         self.refresh_public_broadcaster_anchor(DeliveryFormKind::Unshield, key, cx);
         self.schedule_public_broadcaster_cost_estimate(DeliveryFormKind::Unshield, key, cx);
         self.debounce_sponsored_funding_estimate(DeliveryFormKind::Unshield, key, cx);
@@ -166,7 +157,7 @@ impl WalletRoot {
         self.apply_ui_fixture_delivery(DeliveryFormKind::Unshield, key);
         #[cfg(debug_assertions)]
         self.stage_ui_fixture_hints_unshield_inputs(key, window, cx);
-        Self::open_private_action_dialog(DeliveryFormKind::Unshield, key, "Unshield", window, cx);
+        self.open_private_action_dialog(DeliveryFormKind::Unshield, key, window, cx);
         cx.defer_in(window, move |root, window, cx| {
             if root
                 .private_action_form
@@ -243,13 +234,7 @@ impl WalletRoot {
             window,
             cx,
         );
-        let self_broadcast_gas_payer_uuid = self.default_self_broadcast_gas_payer_uuid();
-        let gas_payer_select = self.new_self_broadcast_gas_payer_select(
-            key.chain_id,
-            self_broadcast_gas_payer_uuid.as_deref(),
-            window,
-            cx,
-        );
+        let gas_payer_select = Self::new_payer_picker(DeliveryFormKind::Unshield, key, window, cx);
         let gas_fee_editor = Eip1559GasFeeEditorState::new(window, cx);
         let sponsored_custom_incentive_input =
             new_prefilled_input(window, cx, "incentive %", "25".to_owned());
@@ -332,26 +317,6 @@ impl WalletRoot {
             },
         )
         .detach();
-        cx.subscribe_in(
-            &gas_payer_select,
-            window,
-            move |this,
-                  _select,
-                  event: &SelectEvent<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>,
-                  window,
-                  cx| {
-                if let SelectEvent::Confirm(Some(uuid)) = event {
-                    this.set_self_broadcast_gas_payer(
-                        DeliveryFormKind::Unshield,
-                        key,
-                        Some(Arc::clone(uuid)),
-                        window,
-                        cx,
-                    );
-                }
-            },
-        )
-        .detach();
         cx.subscribe(
             &gas_fee_editor.max_fee_input,
             move |this, _input, event: &InputEvent, cx| {
@@ -396,8 +361,7 @@ impl WalletRoot {
             },
         )
         .detach();
-        self.send_forms.clear();
-        self.unshield_forms.clear();
+        self.clear_private_forms();
         self.clear_private_broadcaster_progress_state();
         self.broadcaster_picker = None;
         let unwrap = self.default_unshield_unwrap(&asset);
@@ -424,7 +388,9 @@ impl WalletRoot {
                 native_top_up: None,
                 native_top_up_enabled: false,
                 delivery_mode: DeliveryMode::PublicBroadcaster,
-                self_broadcast_gas_payer_uuid,
+                self_broadcast_gas_payer_uuid: None,
+                include_other_wallets: false,
+                payer_choices: PayerChoices::default(),
                 self_broadcast_gas_payer_select: gas_payer_select,
                 self_broadcast_gas_fee: gas_fee_editor,
                 self_broadcast_funding: SelfBroadcastFundingMode::PublicBalance,
@@ -434,7 +400,6 @@ impl WalletRoot {
                 sponsored_funding_breakdown_open: false,
                 sponsored_estimate_id: 0,
                 sponsored_estimate_pending: false,
-                self_broadcast_estimated_native_gas_cost: None,
                 self_broadcast_plan: None,
                 self_broadcast_plan_inputs: None,
                 self_broadcast_plan_id: 0,
@@ -462,6 +427,7 @@ impl WalletRoot {
                 result: None,
             },
         );
+        self.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
     }
 
     /// The user's unwrap toggle. It moves the unshield to the executor, off a pinned form's notes.
@@ -543,6 +509,7 @@ impl WalletRoot {
         form.estimating_cost = false;
         let delivery_mode = form.delivery_mode;
         cx.notify();
+        self.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
         self.refresh_unshield_native_top_up_state(key, cx);
         if delivery_mode == DeliveryMode::PublicBroadcaster {
             self.refresh_public_broadcaster_anchor(DeliveryFormKind::Unshield, key, cx);
@@ -622,21 +589,13 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let self_broadcast_gas_payer_uuid = if mode == DeliveryMode::SelfBroadcast {
-            let default = default_self_broadcast_gas_payer_uuid(
-                &self.self_broadcast_form_gas_payer_accounts(DeliveryFormKind::Unshield, key),
-            );
-            if default.is_none() && self.active_self_broadcast_gas_payer_accounts().is_empty() {
-                return;
-            }
-            default
-        } else {
-            None
-        };
         let Some(form) = self.unshield_forms.get(&key) else {
             return;
         };
         if form.generating || form.delivery_mode == mode || form.gateway_execution.is_some() {
+            return;
+        }
+        if mode == DeliveryMode::SelfBroadcast && !form.payer_choices.available() {
             return;
         }
         if self.confirm_leaving_input_pin(
@@ -658,10 +617,10 @@ impl WalletRoot {
         form.delivery_mode = mode;
         form.custom_fee_amount = None;
         if mode == DeliveryMode::SelfBroadcast {
-            form.self_broadcast_gas_payer_uuid
-                .clone_from(&self_broadcast_gas_payer_uuid);
+            form.self_broadcast_gas_payer_uuid = form
+                .payer_choices
+                .selection_on_open(form.self_broadcast_gas_payer_uuid.as_ref());
         }
-        form.self_broadcast_estimated_native_gas_cost = None;
         form.error = None;
         form.result = None;
         if mode == DeliveryMode::PublicBroadcaster || adjusted.is_some() {
@@ -684,13 +643,8 @@ impl WalletRoot {
         if mode == DeliveryMode::PublicBroadcaster {
             self.refresh_public_broadcaster_anchor(DeliveryFormKind::Unshield, key, cx);
         } else if mode == DeliveryMode::SelfBroadcast {
-            self.sync_self_broadcast_gas_payer_select(DeliveryFormKind::Unshield, key, window, cx);
-            self.schedule_account_public_balance_refresh(
-                key.chain_id,
-                self_broadcast_gas_payer_uuid.as_deref(),
-                Some(window.window_handle()),
-                cx,
-            );
+            self.update_payer_picker(DeliveryFormKind::Unshield, key, cx);
+            self.refresh_selected_payer(DeliveryFormKind::Unshield, key, Some(window), cx);
             self.refresh_self_broadcast_gas_fee_quote(DeliveryFormKind::Unshield, key, cx);
         }
         self.schedule_public_broadcaster_cost_estimate(DeliveryFormKind::Unshield, key, cx);

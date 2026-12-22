@@ -115,7 +115,34 @@ macro_rules! form_inputs {
 }
 
 impl PrivateTerms {
-    pub(super) fn payer(&self) -> Option<&str> {
+    pub(super) fn reviewed_payer<'a>(
+        &self,
+        root: &'a WalletRoot,
+        key: UnshieldAssetKey,
+    ) -> Result<Option<&'a wallet_ops::vault::PublicAccountMetadata>, String> {
+        let Some(uuid) = self.payer() else {
+            return Ok(None);
+        };
+        let kind = match self.recipient {
+            Recipient::Send(_) => DeliveryFormKind::Send,
+            Recipient::Unshield { .. } => DeliveryFormKind::Unshield,
+        };
+        let account = root
+            .form_gas_payer_account(kind, key)
+            .filter(|account| account.public_account_uuid == uuid)
+            .ok_or("The selected gas payer is unavailable. Select it again.")?;
+        let view = root.view_session.as_ref().ok_or(ACTION_CHANGED)?;
+        if !account.is_scoped_to_wallet(view.wallet_id()) {
+            root.vault_store
+                .as_ref()
+                .ok_or(ACTION_CHANGED)?
+                .validate_self_broadcast_payer(view, account, self.asset.chain_id)
+                .map_err(|_| "The selected gas payer is no longer available. Select it again.")?;
+        }
+        Ok(Some(account))
+    }
+
+    fn payer(&self) -> Option<&str> {
         match &self.delivery {
             Delivery::SelfBroadcast { payer, .. } => Some(payer),
             Delivery::External | Delivery::Broadcaster { .. } => None,

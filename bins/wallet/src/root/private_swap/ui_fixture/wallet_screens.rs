@@ -420,22 +420,19 @@ impl WalletRoot {
             Delivery::Estimate | Delivery::Refreshing | Delivery::Submitted
         )
         .then_some(estimate);
-        let sponsored = state == Delivery::Sponsored;
-        let wrapped_native = self
-            .effective_chain_configs
-            .get(key.chain_id)
-            .and_then(|chain| chain.wrapped_native_token);
         let sponsored_estimate =
-            sponsored.then(|| stand_in_sponsored_estimate(key.chain_id, wrapped_native));
+            (state == Delivery::Sponsored).then(|| stand_in_sponsored_estimate(self, key.chain_id));
         let failed = matches!(state, Delivery::Retry | Delivery::PinConflict);
         let pin_conflict = state == Delivery::PinConflict;
         // The two forms name these fields alike; only their result types differ.
         macro_rules! hold {
             ($form:ident, $result:path) => {{
-                if sponsored {
+                if let Some(estimate) = sponsored_estimate {
                     $form.delivery_mode = DeliveryMode::SelfBroadcast;
                     $form.self_broadcast_funding = SelfBroadcastFundingMode::PrivateSponsorship;
-                    $form.sponsored_funding_estimate = sponsored_estimate;
+                    $form.sponsored_funding_estimate = Some(estimate);
+                } else if state == Delivery::Payers {
+                    $form.delivery_mode = DeliveryMode::SelfBroadcast;
                 } else {
                     $form.delivery_mode = DeliveryMode::PublicBroadcaster;
                     $form.selected_fee_token = fee_token;
@@ -662,12 +659,15 @@ fn stand_in_submission(
 /// The sponsored estimate of a `delivery:sponsored` form on `chain_id`: too little private
 /// `wrapped_native` for its fees, 0 available and 0.01 required.
 fn stand_in_sponsored_estimate(
+    root: &WalletRoot,
     chain_id: u64,
-    wrapped_native: Option<Address>,
 ) -> crate::root::private_action::SponsoredFundingEstimateState {
     crate::root::private_action::SponsoredFundingEstimateState::InsufficientWrappedNative {
         chain_id,
-        token: wrapped_native,
+        token: root
+            .effective_chain_configs
+            .get(chain_id)
+            .and_then(|chain| chain.wrapped_native_token),
         available: U256::ZERO,
         required: U256::from(10_000_000_000_000_000_u64),
     }

@@ -10,7 +10,9 @@ use zeroize::Zeroizing;
 use super::ExecutorOwner;
 use crate::hardware::HardwareDerivationDescriptor;
 use crate::signer::EvmTransactionSigner as _;
-use crate::vault::{DesktopViewSession, ExecutorOperationId, SoftwareRailgunSpendSigner};
+use crate::vault::{
+    DesktopViewSession, ExecutorOperationId, PublicAccountMetadata, SoftwareRailgunSpendSigner,
+};
 
 /// The reviewed native action. Allocation selects Execute's index later.
 #[derive(Clone, PartialEq, Eq)]
@@ -49,8 +51,7 @@ pub struct HardwareExecutorAuthorization {
 }
 
 struct ExecutorGasPayer {
-    uuid: String,
-    address: Address,
+    account: PublicAccountMetadata,
     password: Zeroizing<String>,
     seed_session: Option<Arc<crate::vault::ProtectedSoftwareSeedSession>>,
 }
@@ -198,7 +199,7 @@ impl HardwareExecutorAuthorizationRequest {
     /// Authorize the reviewed software/imported payer before device I/O or allocation.
     pub fn with_gas_payer(
         mut self,
-        uuid: String,
+        account: PublicAccountMetadata,
         password: Zeroizing<String>,
         seed_session: Option<Arc<crate::vault::ProtectedSoftwareSeedSession>>,
     ) -> Result<Self> {
@@ -206,27 +207,23 @@ impl HardwareExecutorAuthorizationRequest {
         if !matches!(self.action, HardwareExecutorAction::Execute(_)) {
             return Err(eyre!("gas-payer authorization requires an executor action"));
         }
-        let account = self
-            .owner
-            .vault
-            .list_public_accounts_for_session(&self.view, true)?
-            .into_iter()
-            .find(|account| account.public_account_uuid == uuid)
-            .ok_or_else(|| eyre!("reviewed gas payer is unavailable"))?;
-        if !matches!(
-            account.source,
-            crate::vault::PublicAccountSource::Derived
-                | crate::vault::PublicAccountSource::Imported
-        ) {
+        if !account.is_software_signer() {
             return Err(eyre!(
                 "Select a software or imported gas payer, or a broadcaster."
             ));
         }
+        let view = self.owner.vault.self_broadcast_payer_view(
+            &self.view,
+            &account,
+            self.owner.chain.chain_id,
+        )?;
+        let seed_session =
+            seed_session.filter(|_| account.is_scoped_to_wallet(self.view.wallet_id()));
         let mut grant = self.owner.vault.create_spend_grant(&password)?;
         let key = self.owner.vault.public_account_signing_key_with_session(
             &mut grant,
-            &self.view,
-            &uuid,
+            &view,
+            &account.public_account_uuid,
             seed_session.as_deref(),
         )?;
         let signer = crate::signer::SoftwareEvmSigner::from_private_key(*key)?;
@@ -235,8 +232,7 @@ impl HardwareExecutorAuthorizationRequest {
         }
         self.ensure_active()?;
         self.gas_payer = Some(ExecutorGasPayer {
-            uuid,
-            address: account.address,
+            account,
             password,
             seed_session,
         });
@@ -392,15 +388,23 @@ impl HardwareExecutorAuthorization {
         Ok(())
     }
 
-    pub fn gas_payer_password(&self, uuid: &str) -> Result<Zeroizing<String>> {
+    pub fn gas_payer_password(&self, account: &PublicAccountMetadata) -> Result<Zeroizing<String>> {
         self.request.owner.ensure_active()?;
-        let payer = self
-            .request
-            .gas_payer
-            .as_ref()
-            .filter(|payer| payer.uuid == uuid)
-            .ok_or_else(|| eyre!("Authorize the reviewed gas payer again."))?;
+        let payer = self.authorized_gas_payer()?;
+        if !payer.account.same_signer(account) {
+            return Err(eyre!("Authorize the reviewed gas payer again."));
+        }
         Ok(payer.password.clone())
+    }
+
+    fn authorized_gas_payer(&self) -> Result<&ExecutorGasPayer> {
+        self.request.gas_payer.as_ref().ok_or_else(|| {
+            eyre!("Authorize the reviewed software or imported gas payer before preparation.")
+        })
+    }
+
+    pub(super) fn gas_payer_account(&self) -> Result<&PublicAccountMetadata> {
+        Ok(&self.authorized_gas_payer()?.account)
     }
 
     pub(in crate::desktop) fn gas_payer_seed_session(
@@ -412,30 +416,18 @@ impl HardwareExecutorAuthorization {
             .and_then(|payer| payer.seed_session.clone())
     }
 
-    pub(super) fn require_gas_payer(&self, sender: Address) -> Result<()> {
-        let payer = self
-            .request
-            .gas_payer
-            .as_ref()
-            .filter(|payer| payer.address == sender)
-            .ok_or_else(|| {
-                eyre!("Authorize the reviewed software or imported gas payer before preparation.")
-            })?;
-        let current = self
-            .request
-            .owner
-            .vault
-            .list_public_accounts_for_session(&self.request.view, true)?;
-        if !current.iter().any(|account| {
-            account.public_account_uuid == payer.uuid
-                && account.address == sender
-                && matches!(
-                    account.source,
-                    crate::vault::PublicAccountSource::Derived
-                        | crate::vault::PublicAccountSource::Imported
-                )
-        }) {
-            return Err(eyre!("reviewed gas payer changed"));
+    pub(crate) fn require_payer_session(
+        &self,
+        view: &DesktopViewSession,
+        chain_id: u64,
+    ) -> Result<()> {
+        self.require_action(&self.request.owner, &self.request.action)?;
+        if self.request.owner.chain.chain_id != chain_id
+            || !self.request.view.is_same_wallet_session(view)
+        {
+            return Err(eyre!(
+                "hardware approval belongs to another wallet session or chain"
+            ));
         }
         Ok(())
     }

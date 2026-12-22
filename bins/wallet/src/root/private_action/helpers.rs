@@ -559,9 +559,7 @@ impl WalletRoot {
         let was_enabled = form.native_top_up_enabled;
         let changed = form.native_top_up != state.plan;
         form.native_top_up = state.plan;
-        if form.native_top_up.is_none() {
-            form.native_top_up_enabled = false;
-        }
+        form.native_top_up_enabled &= form.native_top_up.is_some();
         let active_shape_changed = native_top_up_refresh_invalidates_estimate(
             was_enabled,
             form.native_top_up_enabled,
@@ -575,6 +573,9 @@ impl WalletRoot {
             form.estimate_id = 0;
             form.cost_estimate_pending = false;
             form.estimating_cost = false;
+        }
+        if was_enabled != form.native_top_up_enabled {
+            self.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
         }
         if changed || active_shape_changed {
             cx.notify();
@@ -800,6 +801,7 @@ impl WalletRoot {
         form.cost_estimate_pending = false;
         form.estimating_cost = false;
         let delivery_mode = form.delivery_mode;
+        self.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
         cx.notify();
         if delivery_mode == DeliveryMode::PublicBroadcaster {
             self.schedule_public_broadcaster_cost_estimate(DeliveryFormKind::Unshield, key, cx);

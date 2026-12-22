@@ -165,7 +165,6 @@ fn returning_to_self_broadcast_shows_the_signer_it_selects(
                 kind,
                 key,
                 SelfBroadcastFundingMode::PrivateSponsorship,
-                window,
                 cx,
             );
             assert_eq!(
@@ -692,7 +691,7 @@ fn self_broadcast_gas_price_opens_from_the_fee_card(cx: &mut gpui::TestAppContex
             suggested_max_fee_per_gas: 2_000_000_000,
             suggested_max_priority_fee_per_gas: 1_000_000_000,
         });
-        root.sync_self_broadcast_gas_payer_selects(window, cx);
+        root.sync_self_broadcast_gas_payer_selects(cx);
         cx.notify();
     });
     cx.run_until_parked();

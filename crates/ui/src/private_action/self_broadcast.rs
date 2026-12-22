@@ -46,6 +46,7 @@ pub struct Settings {
     pub show_sponsorship: bool,
     pub sponsorship_unavailable: Option<String>,
     pub no_signers: bool,
+    pub all_wallets: bool,
     /// A muted note under the signer picker, such as why some accounts aren't offered.
     pub signer_note: Option<String>,
     pub signer_error: Option<String>,
@@ -260,10 +261,11 @@ pub fn settings(
                                 .justify_between()
                                 .gap_2()
                                 .child(
-                                    app_muted_text(if sponsored {
-                                        "Transaction signer"
-                                    } else {
-                                        "Gas payer"
+                                    app_muted_text(match (sponsored, settings.all_wallets) {
+                                        (true, true) => "Transaction signer · All wallets",
+                                        (true, false) => "Transaction signer",
+                                        (false, true) => "Gas payer · All wallets",
+                                        (false, false) => "Gas payer",
                                     })
                                     .flex_none(),
                                 )

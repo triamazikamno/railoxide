@@ -8,12 +8,14 @@ use crate::rpc_broker::{EndpointHealthOutcome, RpcBrokerError, RpcCandidates};
 use std::collections::HashSet;
 
 mod fee_quote;
+mod payer;
 mod preflight;
 mod raw_tx;
 mod sponsored_session;
 mod submission;
 
 pub use fee_quote::*;
+pub(crate) use payer::*;
 pub(crate) use preflight::*;
 pub(crate) use raw_tx::*;
 pub use sponsored_session::*;

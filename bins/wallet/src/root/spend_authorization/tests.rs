@@ -823,3 +823,125 @@ fn trezor_app_passphrase_field_has_initial_focus_in_a_public_review(cx: &mut gpu
     );
     cx.update(|window, _| window.remove_window());
 }
+
+fn with_payer_session(
+    cx: &mut gpui::TestAppContext,
+    check: impl FnOnce(&mut WalletRoot, &mut Window, &mut Context<'_, WalletRoot>),
+) {
+    use crate::root::tests::{public_accounts, start_ready_session, wallet_view_root};
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
+    root.update(cx, |root, _| public_accounts::use_offline_payer_chain(root));
+    let (store, session) = start_ready_session(&root, directory.path(), &runtime, cx);
+    root.update_in(cx, check);
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    runtime.block_on(async {
+        session.stop().await.unwrap();
+        store.shutdown().await;
+    });
+    public_accounts::drain_payer_estimates(&runtime, cx);
+}
+
+#[gpui::test]
+fn cross_wallet_payer_uses_only_the_spenders_existing_grant(cx: &mut gpui::TestAppContext) {
+    use crate::root::DeliveryFormKind;
+    const PASSWORD: &str = "public list test password";
+    with_payer_session(cx, |root, window, cx| {
+        let (owner, payer) = crate::root::tests::public_accounts::add_payer_wallet(root);
+        let key = root.install_test_send(&payer.public_account_uuid, window, cx);
+        root.open_private_action_dialog(DeliveryFormKind::Send, key, window, cx);
+        let intent = SpendAuthorizationIntent::PrivateSend(key, None, None, None, None);
+        assert!(ReviewTerms::capture(root, &intent, cx).is_err());
+        root.set_payer_scope(DeliveryFormKind::Send, key, true, cx);
+        // Changing the selected token keeps the original form key. Approval must
+        // still find the payer, and remain bound to the token shown at review.
+        root.send_forms.get_mut(&key).unwrap().asset.token =
+            alloy::primitives::Address::repeat_byte(0x42);
+        let switched = ReviewTerms::capture(root, &intent, cx).unwrap();
+        root.send_forms.get_mut(&key).unwrap().asset.token = key.token;
+        assert!(switched.check(root, &intent, cx).is_err());
+        let review = ReviewTerms::capture(root, &intent, cx).unwrap();
+        let draft = root.send_spend_draft(key, cx).unwrap();
+        assert!(
+            draft
+                .self_broadcast_gas_payer_display
+                .unwrap()
+                .contains(root.gas_payer_owner_label(&payer).unwrap())
+        );
+        let form = root.send_forms.get_mut(&key).unwrap();
+        form.gateway_execution = Some(wallet_ops::gateway::GatewayDraftExecution::private(
+            "send".into(),
+        ));
+        assert!(
+            root.form_gas_payer_account(DeliveryFormKind::Send, key)
+                .is_none()
+        );
+        root.send_forms.get_mut(&key).unwrap().gateway_execution = None;
+        review.check(root, &intent, cx).unwrap();
+
+        let grant_unchanged = remember_spend(root, PASSWORD);
+        root.generate_send_calldata_from_form(key, window, cx);
+        assert!(root.send_forms[&key].generating);
+        window.close_dialog(cx);
+        assert!(
+            !window.has_active_dialog(cx),
+            "no additional approval dialog"
+        );
+        assert!(grant_unchanged(root));
+        let grant = root.spend_authorization_cache.as_ref().unwrap();
+        let expired = grant
+            .granted_at
+            .with_wall_advanced(Duration::from_secs(300));
+        assert!(!grant.is_valid_at(&root.current_spend_authorization_scope(), expired));
+        root.selected_wallet_id = Some(owner.wallet_id().into());
+        root.view_session = Some(Arc::new(owner));
+        assert!(root.valid_spend_authorization_password(cx).is_none());
+        assert!(review.check(root, &intent, cx).is_err());
+        root.close_send_form(key, cx);
+    });
+}
+
+#[gpui::test]
+fn gateway_progress_keeps_the_owner_in_the_desktop_review_only(cx: &mut gpui::TestAppContext) {
+    with_payer_session(cx, |root, window, cx| {
+        let execution = wallet_ops::gateway::GatewayDraftExecution::private("send".into());
+        let key = root.install_gateway_test_send(&execution, "account-1", window, cx);
+        let draft = root.send_spend_draft(key, cx).unwrap();
+        let payer = draft.self_broadcast_payer.as_ref().unwrap();
+        let account = format!("Account 01 · {}", railgun_ui::short_address(&payer.address));
+        let owner = root.gas_payer_owner_label(payer).unwrap();
+        assert_eq!(
+            draft.self_broadcast_gas_payer_display.unwrap(),
+            format!("{owner} · {account}")
+        );
+        assert!(execution.approve_review());
+        root.generate_send_calldata_authorized_with_gas_password(
+            key,
+            DesktopPrivateSpendAuthorization::VaultPassword(Zeroizing::new(
+                "public list test password".into(),
+            )),
+            None,
+            None,
+            None,
+            window,
+            cx,
+        );
+        root.publish_gateway_private_progress();
+        let rows = execution.snapshot().private.unwrap().context;
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.label == "Gas payer")
+                .unwrap()
+                .value,
+            account
+        );
+        root.close_send_form(key, cx);
+    });
+}

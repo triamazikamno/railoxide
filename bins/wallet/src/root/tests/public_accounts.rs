@@ -202,6 +202,53 @@ pub(in crate::root) fn fixture_root(
     })
 }
 
+pub(in crate::root) fn use_offline_payer_chain(root: &mut WalletRoot) {
+    let mut chain = root.effective_chain_configs.get(1).unwrap().clone();
+    chain.rpc_route =
+        wallet_ops::RpcChainRoute::new(1, vec![reqwest::Url::parse("http://127.0.0.1:1").unwrap()]);
+    root.effective_chain_configs = std::iter::once(chain).collect();
+}
+
+/// Finish GPUI's pending estimate debounces while the Tokio clock still exists.
+pub(in crate::root) fn drain_payer_estimates(
+    runtime: &tokio::runtime::Runtime,
+    cx: &gpui::VisualTestContext,
+) {
+    cx.run_until_parked();
+    runtime.block_on(async {
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    });
+    cx.run_until_parked();
+}
+
+pub(in crate::root) fn add_payer_wallet(
+    root: &mut WalletRoot,
+) -> (DesktopViewSession, PublicAccountMetadata) {
+    const PASSWORD: &str = "public list test password";
+    let store = root.vault_store.as_ref().unwrap();
+    let metadata = store
+        .new_wallet_metadata(PASSWORD, "payer", 0, WalletSource::Imported, "Payer")
+        .unwrap();
+    store
+        .import_wallet_mnemonic_with_metadata(
+            PASSWORD,
+            "payer",
+            0,
+            "english",
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            &metadata,
+        )
+        .unwrap();
+    let view = store.load_view_session(PASSWORD, "payer").unwrap();
+    let payer = store
+        .list_public_accounts_for_session(&view, false)
+        .unwrap()
+        .remove(0);
+    root.wallet_metadata.push(metadata);
+    (view, payer)
+}
+
 /// Chains 10 and 20 without Railgun, each with an unreachable RPC so a balance scope exists.
 /// Started reads never complete: the fixture's runtime is not driven.
 fn use_public_only_test_chains(root: &mut WalletRoot) {
@@ -579,6 +626,7 @@ fn start_tron_send_preparation(cx: &gpui::VisualTestContext) {
 
 mod balances_and_shortcuts;
 mod chain_selection;
+mod payer_balances;
 mod public_list;
 mod tron_accounts;
 mod tron_send;

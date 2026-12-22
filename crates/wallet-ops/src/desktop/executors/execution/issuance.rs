@@ -108,6 +108,34 @@ impl ExecutorOwner {
         .await
     }
 
+    fn prepared_executor_signer(
+        &self,
+        prepared: &PreparedExecutorOperation,
+        record: &crate::vault::ExecutorRecord,
+        authorization: &crate::DesktopPrivateSpendAuthorization,
+    ) -> Result<PrivateKeySigner> {
+        let action = if let Some(recovery) = &prepared.recovery {
+            self.recovery_authorization_action(authorization, recovery)?
+        } else {
+            crate::desktop::executors::HardwareExecutorAction::Execute(record.operation())
+        };
+        if matches!(prepared.delivery, ExecutorDelivery::SelfBroadcast { .. }) {
+            self.require_delivery_payer(&prepared.delivery, authorization)?;
+        }
+        let signer = self.authorized_executor_signer(
+            authorization,
+            &action,
+            record.operation(),
+            record.index(),
+        )?;
+        if signer.address() != prepared.context.executor {
+            return Err(eyre!(
+                "executor signing identity does not match preparation"
+            ));
+        }
+        Ok(signer)
+    }
+
     /// Issue one execute payload under the shared executor admission, inspection,
     /// signing and persistence rules. `payload` runs under the activity lock right
     /// after the preparation is validated and before any chain read.
@@ -233,22 +261,7 @@ impl ExecutorOwner {
                 require_unfinished_operation(&reconciled)?;
             }
         }
-        let action = if let Some(recovery) = &prepared.recovery {
-            self.recovery_authorization_action(authorization, recovery)?
-        } else {
-            crate::desktop::executors::HardwareExecutorAction::Execute(record.operation())
-        };
-        let signer = self.authorized_executor_signer(
-            authorization,
-            &action,
-            record.operation(),
-            record.index(),
-        )?;
-        if signer.address() != prepared.context.executor {
-            return Err(eyre!(
-                "executor signing identity does not match preparation"
-            ));
-        }
+        let signer = self.prepared_executor_signer(prepared, &record, authorization)?;
         self.ensure_active()?;
         let signed_call = authorize(signer.sign_hash_sync(&hash)?)?;
         let mut transaction = TransactionRequest::default()

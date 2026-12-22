@@ -32,16 +32,57 @@ fn observation(
     }
 }
 
+fn assert_pending_for_payer(context: &PublicTransactionTrackingContext, hashes: [B256; 3]) {
+    for hash in hashes {
+        assert_eq!(
+            context
+                .tracker
+                .lookup_for_account(1, &context.account.public_account_uuid, hash),
+            PublicTransactionLookup::Pending,
+        );
+    }
+    assert_eq!(
+        context
+            .tracker
+            .lookup_for_account(1, "spender-account", hashes[1]),
+        PublicTransactionLookup::Untracked,
+    );
+}
+
+fn activate_payer_wallet(
+    context: &mut PublicTransactionTrackingContext,
+) -> (PublicBalanceScope, PublicBalanceCache) {
+    let temporary = std::mem::take(&mut context.cache);
+    temporary.clear();
+    let new_scope = PublicBalanceScope::new(
+        "wallet".into(),
+        2,
+        crate::HttpContext::direct_for_tests().rpc_broker(),
+        crate::RpcChainRoute::new(1, Vec::<url::Url>::new()),
+    );
+    context.cache.set_scope(new_scope.clone());
+    context.tracker.reconcile_scope(
+        &new_scope,
+        std::slice::from_ref(&context.account),
+        &context.cache,
+    );
+    (new_scope, temporary)
+}
+
 #[tokio::test]
 async fn families_fence_recreated_scopes_until_every_send_is_included() {
-    let (tracker, context) = test_tracking_context();
+    let (tracker, mut context) = test_tracking_context();
+    // An ordinary speed-up family and a sponsored submission share the temporary payer.
     let first = context.start_family();
     let second = context.start_family();
     let first_hash = B256::repeat_byte(1);
     let second_hash = B256::repeat_byte(2);
     let block = BlockNumHash::new(12, B256::repeat_byte(3));
+    let original = B256::repeat_byte(9);
+    first.register(original);
     first.register(first_hash);
     second.register(second_hash);
+    assert_pending_for_payer(&context, [original, first_hash, second_hash]);
     // Even recreation with the same scope needs outstanding work reapplied.
     context.cache.clear();
     context.cache.set_scope(context.scope.clone());
@@ -86,19 +127,9 @@ async fn families_fence_recreated_scopes_until_every_send_is_included() {
             .is_none()
     );
 
-    // Rebinding also makes old owners fence a new authority synchronously.
-    let new_scope = PublicBalanceScope::new(
-        "wallet".into(),
-        2,
-        crate::HttpContext::direct_for_tests().rpc_broker(),
-        crate::RpcChainRoute::new(1, Vec::<url::Url>::new()),
-    );
-    context.cache.set_scope(new_scope.clone());
-    tracker.reconcile_scope(
-        &new_scope,
-        std::slice::from_ref(&context.account),
-        &context.cache,
-    );
+    // The form closes with a transaction pending. Activating the payer's wallet
+    // uses a different cache. Both families must rebind to it.
+    let (new_scope, temporary) = activate_payer_wallet(&mut context);
     // The new namespace regains the inclusion minimum and pending restriction unqueued.
     assert!(context.cache.take_queued_refreshes().is_empty());
     let probe = context
@@ -128,6 +159,7 @@ async fn families_fence_recreated_scopes_until_every_send_is_included() {
         .begin_refresh(&new_scope, [context.account.public_account_uuid.as_str()])
         .unwrap();
     second.included(second_hash, block, 1);
+    assert!(temporary.take_queued_refreshes().is_empty());
     let completion = context
         .cache
         .finish_refresh(old, Some(observation(&context, block)));
@@ -276,6 +308,97 @@ async fn families_fence_recreated_scopes_until_every_send_is_included() {
         ),
         Some(U256::from(5))
     );
+}
+
+fn hardware_spender(tracker: &PublicTransactionTracker) -> PublicTransactionTrackingContext {
+    use crate::vault::{PublicAccountScope, PublicAccountSource};
+    let mut spender = test_tracking_context_for(tracker, "hardware");
+    spender.account.source = PublicAccountSource::HardwareDerived;
+    spender.account.scope = PublicAccountScope::PrivateWallet {
+        wallet_uuid: "spender".into(),
+    };
+    spender.scope = PublicBalanceScope::new(
+        "spender".into(),
+        1,
+        crate::HttpContext::direct_for_tests().rpc_broker(),
+        crate::RpcChainRoute::new(1, Vec::<url::Url>::new()),
+    );
+    spender.cache.set_scope(spender.scope.clone());
+    spender
+}
+
+#[tokio::test]
+async fn cross_wallet_payer_fences_the_spenders_same_address_without_sharing_hashes() {
+    use crate::vault::PublicAccountSource;
+    let (tracker, mut payer) = test_tracking_context();
+    payer.account.source = PublicAccountSource::Imported;
+    let spender = hardware_spender(&tracker);
+    let payer = payer.with_spender_balance(
+        spender.scope.clone(),
+        std::slice::from_ref(&spender.account),
+        &spender.cache,
+    );
+    let block = BlockNumHash::new(12, B256::repeat_byte(3));
+    let balance = || {
+        spender.cache.eligible_balance(
+            &spender.scope,
+            &spender.account,
+            PublicAssetId::Native,
+            Instant::now(),
+        )
+    };
+    let refresh = |ticket| {
+        spender
+            .cache
+            .finish_refresh(ticket, Some(observation(&spender, block)))
+    };
+    let read = || {
+        spender
+            .cache
+            .begin_refresh(&spender.scope, ["hardware"])
+            .unwrap()
+    };
+    assert!(refresh(read()).accepted);
+    assert_eq!(balance(), Some(U256::from(5)));
+
+    let payment = payer.start_family();
+    let hash = B256::repeat_byte(1);
+    payment.register(hash);
+    assert_eq!(balance(), None);
+    assert_eq!(
+        tracker.lookup_for_account(1, "hardware", hash),
+        PublicTransactionLookup::Untracked
+    );
+    let pending = spender.cache.take_queued_refreshes().pop().unwrap();
+    assert!(refresh(pending).accepted);
+    assert_eq!(balance(), None);
+
+    // Closing the payer form cannot release the active record's pending restriction.
+    payer.cache.clear();
+    spender.cache.clear();
+    spender.cache.set_scope(spender.scope.clone());
+    tracker.reconcile_scope(
+        &spender.scope,
+        std::slice::from_ref(&spender.account),
+        &spender.cache,
+    );
+    assert!(refresh(read()).accepted);
+    assert_eq!(balance(), None);
+
+    let independent = spender.start_family();
+    let other_hash = B256::repeat_byte(2);
+    independent.register(other_hash);
+    let late = spender.cache.take_queued_refreshes().pop().unwrap();
+    payment.included(hash, block, 0);
+    let stale = refresh(late);
+    assert!(!stale.accepted);
+    let current = stale.follow_up.unwrap();
+    assert_eq!(current.minimum_block(), Some(block.number));
+    assert!(refresh(current).accepted);
+    assert_eq!(balance(), None);
+    independent.included(other_hash, block, 1);
+    assert!(refresh(spender.cache.take_queued_refreshes().pop().unwrap()).accepted);
+    assert_eq!(balance(), Some(U256::from(5)));
 }
 
 #[tokio::test]

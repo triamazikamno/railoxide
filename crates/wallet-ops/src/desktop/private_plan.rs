@@ -35,6 +35,9 @@ pub struct PreparedSendCall {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSponsoredCall {
+    /// The reviewed Public record that must sign this call, even if another wallet
+    /// has an account at the same address.
+    pub payer: Arc<vault::PublicAccountMetadata>,
     pub chain_id: u64,
     pub action: SponsoredActionKind,
     pub authorization: SponsoredAuthorization,

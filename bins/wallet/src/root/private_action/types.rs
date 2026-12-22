@@ -2,10 +2,10 @@ use super::{
     Address, App, Arc, BLOCK_BUILDER_SPONSORSHIP_LABEL, BroadcasterChoice, BroadcasterFeePolicy,
     DesktopNativeTopUpPlan, DesktopSelfBroadcastResult, DesktopSponsoredSelfBroadcastResult,
     DesktopVaultStore, DesktopViewSession, Eip1559GasFeeEditorState, Entity, FeeHandlingMode,
-    FeeRow, FullWidthSelectItems, InputState, IntoElement, PreparedSendCall, PreparedUnshieldCall,
-    PublicAccountSource, PublicBroadcasterCostEstimate, PublicBroadcasterResultKind,
-    PublicBroadcasterSubmissionResult, ScrollHandle, SearchableVec, SelectItem, SelectState,
-    SelfBroadcastGasFeeSelection, SharedString, SpendAuthorizationSummary,
+    FeeRow, InputState, IntoElement, PayerChoices, PayerPicker, PreparedSendCall,
+    PreparedUnshieldCall, PublicAccountMetadata, PublicBroadcasterCostEstimate,
+    PublicBroadcasterResultKind, PublicBroadcasterSubmissionResult, ScrollHandle, SearchableVec,
+    SelectItem, SelectState, SelfBroadcastGasFeeSelection, SharedString, SpendAuthorizationSummary,
     SpendAuthorizationSummaryRow, SponsoredAuthorizationLimit, SponsoredFundingEstimateState,
     SponsoredIncentive, TransactionGenerationStage, U256, WalletIconSource, WalletRoot,
     WalletSession, Window, format_send_amount_input, format_unshield_amount_input,
@@ -54,6 +54,7 @@ pub(in crate::root) enum DeliveryFormKind {
 }
 
 pub(in crate::root) struct PrivateActionFormState {
+    pub(in crate::root) dialog: gpui::WeakEntity<()>,
     pub(in crate::root) focus: gpui::FocusHandle,
     /// The locked-notes line's Review button. It outlives the button, so focus left on it
     /// after the line hides can be moved back to the form.
@@ -68,21 +69,37 @@ pub(in crate::root) struct PrivateActionFormState {
 pub(in crate::root) struct SelfBroadcastGasPayerSelectItem {
     pub(in crate::root) public_account_uuid: Arc<str>,
     pub(in crate::root) label: Arc<str>,
+    pub(in crate::root) owner: Option<Arc<str>>,
+    pub(in crate::root) owner_id: Option<Arc<str>>,
     pub(in crate::root) address: Address,
     pub(in crate::root) chain_id: u64,
     pub(in crate::root) root: gpui::WeakEntity<WalletRoot>,
+}
+
+impl SelfBroadcastGasPayerSelectItem {
+    fn account_label(&self) -> String {
+        self.owner.as_ref().map_or_else(
+            || self.label.to_string(),
+            |owner| format!("{owner} · {}", self.label),
+        )
+    }
 }
 
 impl SelectItem for SelfBroadcastGasPayerSelectItem {
     type Value = Arc<str>;
 
     fn title(&self) -> SharedString {
-        SharedString::from(format!("{} · {}", self.label, short_address(&self.address)))
+        format!(
+            "{} · {}",
+            self.account_label(),
+            short_address(&self.address)
+        )
+        .into()
     }
 
     fn display_title(&self) -> Option<gpui::AnyElement> {
         Some(
-            self_broadcast_gas_payer_select_trigger_row(&self.label, &self.address)
+            self_broadcast_gas_payer_select_trigger_row(&self.account_label(), &self.address)
                 .into_any_element(),
         )
     }
@@ -96,7 +113,10 @@ impl SelectItem for SelfBroadcastGasPayerSelectItem {
     }
 
     fn matches(&self, query: &str) -> bool {
-        self_broadcast_gas_payer_fields_match(Some(&self.label), &self.address, query)
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.to_lowercase().contains(&query.trim().to_lowercase()))
+            || self_broadcast_gas_payer_fields_match(Some(&self.label), &self.address, query)
     }
 }
 
@@ -235,9 +255,8 @@ pub(in crate::root) struct SendSpendDraft {
     pub(in crate::root) session: Arc<WalletSession>,
     pub(in crate::root) recipient: String,
     pub(in crate::root) amount: U256,
-    pub(in crate::root) self_broadcast_public_account_uuid: Option<String>,
+    pub(in crate::root) self_broadcast_payer: Option<PublicAccountMetadata>,
     pub(in crate::root) self_broadcast_gas_payer_display: Option<String>,
-    pub(in crate::root) self_broadcast_gas_payer_source: Option<PublicAccountSource>,
     pub(in crate::root) fee_policy: BroadcasterFeePolicy,
     pub(in crate::root) favorites_only_broadcasters: bool,
 }
@@ -264,9 +283,8 @@ pub(in crate::root) struct UnshieldSpendDraft {
     pub(in crate::root) recipient: Address,
     pub(in crate::root) amount: U256,
     pub(in crate::root) native_top_up: Option<DesktopNativeTopUpPlan>,
-    pub(in crate::root) self_broadcast_public_account_uuid: Option<String>,
+    pub(in crate::root) self_broadcast_payer: Option<PublicAccountMetadata>,
     pub(in crate::root) self_broadcast_gas_payer_display: Option<String>,
-    pub(in crate::root) self_broadcast_gas_payer_source: Option<PublicAccountSource>,
     pub(in crate::root) fee_rows: Vec<FeeRow>,
     pub(in crate::root) fee_policy: BroadcasterFeePolicy,
     pub(in crate::root) favorites_only_broadcasters: bool,
@@ -470,8 +488,9 @@ pub(in crate::root) struct UnshieldFormState {
     pub(in crate::root) native_top_up_enabled: bool,
     pub(in crate::root) delivery_mode: DeliveryMode,
     pub(in crate::root) self_broadcast_gas_payer_uuid: Option<Arc<str>>,
-    pub(in crate::root) self_broadcast_gas_payer_select:
-        Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
+    pub(in crate::root) include_other_wallets: bool,
+    pub(in crate::root) payer_choices: PayerChoices,
+    pub(in crate::root) self_broadcast_gas_payer_select: Entity<PayerPicker>,
     pub(in crate::root) self_broadcast_gas_fee: Eip1559GasFeeEditorState,
     pub(in crate::root) self_broadcast_funding: SelfBroadcastFundingMode,
     pub(in crate::root) sponsored_incentive: SponsoredIncentive,
@@ -480,7 +499,6 @@ pub(in crate::root) struct UnshieldFormState {
     pub(in crate::root) sponsored_funding_breakdown_open: bool,
     pub(in crate::root) sponsored_estimate_id: u64,
     pub(in crate::root) sponsored_estimate_pending: bool,
-    pub(in crate::root) self_broadcast_estimated_native_gas_cost: Option<U256>,
     /// The unshields a self-broadcast or calldata-only submission of the entered amount would
     /// send, for the amount privacy hints. `None` in broadcaster delivery or while the notes
     /// don't cover the amount.
@@ -538,8 +556,9 @@ pub(in crate::root) struct SendFormState {
     pub(in crate::root) asset_select_items: Vec<PrivateActionAssetSelectItem>,
     pub(in crate::root) delivery_mode: DeliveryMode,
     pub(in crate::root) self_broadcast_gas_payer_uuid: Option<Arc<str>>,
-    pub(in crate::root) self_broadcast_gas_payer_select:
-        Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
+    pub(in crate::root) include_other_wallets: bool,
+    pub(in crate::root) payer_choices: PayerChoices,
+    pub(in crate::root) self_broadcast_gas_payer_select: Entity<PayerPicker>,
     pub(in crate::root) self_broadcast_gas_fee: Eip1559GasFeeEditorState,
     pub(in crate::root) self_broadcast_funding: SelfBroadcastFundingMode,
     pub(in crate::root) sponsored_incentive: SponsoredIncentive,
@@ -548,7 +567,6 @@ pub(in crate::root) struct SendFormState {
     pub(in crate::root) sponsored_funding_breakdown_open: bool,
     pub(in crate::root) sponsored_estimate_id: u64,
     pub(in crate::root) sponsored_estimate_pending: bool,
-    pub(in crate::root) self_broadcast_estimated_native_gas_cost: Option<U256>,
     pub(in crate::root) selected_fee_token: Address,
     pub(in crate::root) broadcaster_choice: BroadcasterChoice,
     pub(in crate::root) fee_mode: FeeHandlingMode,

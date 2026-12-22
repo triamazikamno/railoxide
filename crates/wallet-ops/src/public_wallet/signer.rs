@@ -942,9 +942,9 @@ pub(crate) async fn admitted_public_signer_authorized(
 /// its vault password, as the self-broadcast gas payer of an executor unshield.
 pub(crate) async fn admitted_gas_payer_signer(
     vault_store: &DesktopVaultStore,
-    view_session: &DesktopViewSession,
+    view_session: &std::sync::Arc<DesktopViewSession>,
     authorization: &crate::DesktopPrivateSpendAuthorization,
-    public_account_uuid: &str,
+    account: &crate::vault::PublicAccountMetadata,
     executor_owner: Option<&std::sync::Arc<crate::ExecutorOwner>>,
     chain_id: u64,
     client: &OperationHttpClient,
@@ -952,12 +952,14 @@ pub(crate) async fn admitted_gas_payer_signer(
     let crate::DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) = authorization else {
         return Err(eyre!("Authorize the reviewed gas payer again."));
     };
-    let password = hardware.gas_payer_password(public_account_uuid)?;
+    hardware.require_payer_session(view_session, chain_id)?;
+    let password = hardware.gas_payer_password(account)?;
+    let payer_view = vault_store.self_broadcast_payer_view(view_session, account, chain_id)?;
     admitted_public_signer(
         vault_store,
-        view_session,
+        &payer_view,
         Some(password.as_str()),
-        public_account_uuid,
+        &account.public_account_uuid,
         authorization.protected_seed_session().as_deref(),
         None,
         None,

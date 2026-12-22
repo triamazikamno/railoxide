@@ -10,6 +10,7 @@ impl WalletRoot {
         self.clear_private_swaps(cx);
         self.clear_tron_wallet_state();
         self.public_balance_cache.clear();
+        self.balance_reads = crate::root::public_balances::PublicBalanceReads::default();
         self.public_accounts.clear();
         self.public_balance_snapshot = None;
         self.public_balance_error = None;

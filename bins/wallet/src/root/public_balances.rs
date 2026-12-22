@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -20,8 +21,41 @@ use super::{WalletRoot, format_report_chain, token_display_metadata};
 use crate::assets::WalletIconSource;
 
 mod balance_state;
+mod payer;
 mod refresh_results;
 mod refresh_runs;
+
+/// Temporary payer caches are scoped to their owners. All EVM balance reads,
+/// including the active wallet's, share the same per-chain spacing.
+#[derive(Default)]
+pub(super) struct PublicBalanceReads {
+    pub(super) payers: RefCell<Vec<payer::PayerBalance>>,
+    chains: RefCell<BTreeMap<u64, ChainReads>>,
+}
+
+struct ChainReads {
+    active_scope: wallet_ops::PublicBalanceScope,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl PublicBalanceReads {
+    pub(super) fn retain_current_chains(&self, cache: &PublicBalanceCache) {
+        self.chains.borrow_mut().retain(|_, reads| {
+            Arc::strong_count(&reads.gate) > 1 && cache.is_current_scope(&reads.active_scope)
+        });
+    }
+
+    fn chain(&self, active_scope: wallet_ops::PublicBalanceScope) -> Arc<tokio::sync::Mutex<()>> {
+        let mut chains = self.chains.borrow_mut();
+        let reads = chains
+            .entry(active_scope.chain_id())
+            .or_insert_with(|| ChainReads {
+                active_scope,
+                gate: Arc::default(),
+            });
+        Arc::clone(&reads.gate)
+    }
+}
 
 /// A random 0.5-3 s wait before the next account's isolated reads, so successive accounts'
 /// reads aren't timed together.

@@ -57,6 +57,7 @@ mod executor_approval;
 use helpers::*;
 pub(super) use helpers::{fee_row, unshield_utxo_output, wallet_view_root};
 pub(super) use pool::start_ready_session;
+pub(super) use progress::test_self_broadcast_result;
 
 pub(super) fn test_broadcaster_estimate(
     token: Address,

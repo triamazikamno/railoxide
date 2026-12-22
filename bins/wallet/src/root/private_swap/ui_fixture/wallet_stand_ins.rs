@@ -198,6 +198,52 @@ pub(in crate::root) fn sponsored_signer_accounts(
     .collect()
 }
 
+impl WalletRoot {
+    /// Keep synthetic wallets outside the session's real wallet and Public account lists.
+    pub(in crate::root) fn ui_fixture_additional_payers()
+    -> Option<Vec<wallet_ops::vault::PublicAccountMetadata>> {
+        use wallet_ops::vault::{
+            PublicAccountMetadata, PublicAccountScope, PublicAccountSource, PublicAccountStatus,
+        };
+        if !matches!(mode(), Some(Mode::Delivery(Delivery::Payers))) {
+            return None;
+        }
+        Some(
+            (1_u8..=15)
+                .map(|index| PublicAccountMetadata {
+                    public_account_uuid: format!("ui-fixture-payer-{index}"),
+                    address: Address::repeat_byte(index),
+                    label: Some(format!("Gas reserve #{index}")),
+                    source: PublicAccountSource::Imported,
+                    scope: PublicAccountScope::PrivateWallet {
+                        wallet_uuid: if index <= 2 {
+                            "ui-travel"
+                        } else {
+                            "ui-savings"
+                        }
+                        .into(),
+                    },
+                    derivation_index: None,
+                    hardware_descriptor: None,
+                    status: PublicAccountStatus::Active,
+                    display_order: index.into(),
+                })
+                .collect(),
+        )
+    }
+
+    pub(in crate::root) fn ui_fixture_payer_label(owner: &str) -> Option<&'static str> {
+        if !matches!(mode(), Some(Mode::Delivery(Delivery::Payers))) {
+            return None;
+        }
+        match owner {
+            "ui-travel" => Some("Travel and international household expenses"),
+            "ui-savings" => Some("Savings"),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a `delivery:` or `hints:` mode is active, whose Send and Unshield forms hold their
 /// stand-in state: the forms' scheduled broadcaster and sponsorship estimates don't run, sync
 /// snapshots leave the forms alone, and an approved Send or Unshield stops before executor

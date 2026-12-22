@@ -12,24 +12,15 @@ pub(super) enum VaultRole {
     SwapSource,
 }
 
-#[derive(PartialEq, Eq)]
-struct SignerIdentity {
-    uuid: String,
-    address: alloy::primitives::Address,
-    source: PublicAccountSource,
-    hardware: Option<wallet_ops::hardware::HardwarePublicAccountDescriptor>,
-}
+struct SignerIdentity(PublicAccountMetadata);
 
-impl From<&PublicAccountMetadata> for SignerIdentity {
-    fn from(account: &PublicAccountMetadata) -> Self {
-        Self {
-            uuid: account.public_account_uuid.clone(),
-            address: account.address,
-            source: account.source,
-            hardware: account.hardware_descriptor.clone(),
-        }
+impl PartialEq for SignerIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_signer(&other.0)
     }
 }
+
+impl Eq for SignerIdentity {}
 
 #[derive(PartialEq, Eq)]
 struct Requirements {
@@ -55,15 +46,13 @@ impl SpendAuthorizationIntent {
             Self::BlockedShieldRefund(id) => root
                 .blocked_shield_refund_origin(*id)
                 .ok_or("The refund origin is unavailable. Review the Shield again.")?,
-            Self::PrivateSend(..)
-            | Self::PrivateUnshield(..)
-            | Self::PrepareExecutorUnshield(..)
-            | Self::ExecutorUnshield(..) => {
-                let Some(uuid) = terms.and_then(PrivateTerms::payer) else {
-                    return Ok(None);
-                };
-                root.selected_self_broadcast_gas_payer_account(Some(uuid))
-                    .ok_or("The selected gas payer is unavailable. Select it again.")?
+            Self::PrivateSend(key, ..)
+            | Self::PrivateUnshield(key, ..)
+            | Self::PrepareExecutorUnshield(key, ..)
+            | Self::ExecutorUnshield(key, ..) => {
+                return terms
+                    .ok_or("The transaction is unavailable.")?
+                    .reviewed_payer(root, *key);
             }
             Self::PublicSend(_)
             | Self::PublicShield(_)
@@ -106,10 +95,7 @@ impl SpendAuthorizationIntent {
         let Some(account) = account else {
             return Ok(None);
         };
-        let software = matches!(
-            account.source,
-            PublicAccountSource::Derived | PublicAccountSource::Imported
-        );
+        let software = account.is_software_signer();
         if matches!(self, Self::PublicSwap(..)) {
             return Ok(software.then_some(VaultRole::SwapSource));
         }
@@ -149,7 +135,7 @@ impl SpendAuthorizationIntent {
         };
         Ok(Requirements {
             vault,
-            account: account.map(SignerIdentity::from),
+            account: account.cloned().map(SignerIdentity),
             #[cfg(feature = "hardware")]
             device: hardware
                 .then(|| root.hardware_spend_requirements(self))
@@ -260,11 +246,11 @@ impl ReviewTerms {
     }
 
     #[cfg(feature = "hardware")]
-    pub(super) fn executor_payer(&self) -> Option<&str> {
+    pub(super) fn executor_payer(&self) -> Option<&PublicAccountMetadata> {
         if self.required.vault != Some(VaultRole::ExecutorPayer) {
             return None;
         }
-        self.required.account.as_ref().map(|a| a.uuid.as_str())
+        self.required.account.as_ref().map(|a| &a.0)
     }
 
     #[cfg_attr(not(feature = "hardware"), allow(clippy::unused_self))]

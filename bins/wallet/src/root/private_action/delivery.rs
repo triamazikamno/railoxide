@@ -115,18 +115,18 @@ pub(in crate::root) fn render_self_broadcast_settings(
     wallet: &WalletRoot,
     key: UnshieldAssetKey,
     kind: DeliveryFormKind,
-    accounts: &[PublicAccountMetadata],
+    choices: &PayerChoices,
+    expanded: bool,
     selected_uuid: Option<&str>,
-    gas_payer_select: &Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>>,
+    gas_payer_select: &Entity<PayerPicker>,
     funding: SelfBroadcastFundingMode,
     custom_incentive_input: &Entity<InputState>,
     show_sponsored_funding_choice: bool,
     sponsorship_unavailable_reason: Option<&'static str>,
-    signer_note: Option<&'static str>,
     generating: bool,
 ) -> gpui::Div {
     use ui::private_action::self_broadcast::{self as shared, FundingChoice};
-    let balance_snapshot = wallet.public_balance_snapshot.as_deref();
+    let accounts = &choices.accounts;
     let funding = if show_sponsored_funding_choice {
         funding
     } else {
@@ -138,22 +138,14 @@ pub(in crate::root) fn render_self_broadcast_settings(
             .iter()
             .any(|account| Some(account.public_account_uuid.as_str()) == selected_uuid);
     let zero = !sponsored
-        && selected_uuid.is_some_and(|uuid| {
-            self_broadcast_native_balance_state(balance_snapshot, key.chain_id, uuid)
-                == SelfBroadcastNativeBalanceState::Zero
-        });
-    let random_enabled = accounts.iter().any(|account| {
-        if sponsored {
-            Some(account.public_account_uuid.as_str()) != selected_uuid
-        } else {
-            self_broadcast_gas_payer_random_candidate(
-                account,
-                selected_uuid,
-                key.chain_id,
-                balance_snapshot,
-            )
-        }
-    });
+        && !missing
+        && selected_uuid.is_some_and(|id| wallet.payer_balance_zero(key.chain_id, id));
+    let random_enabled = wallet
+        .random_payer_candidates(accounts, selected_uuid, key.chain_id, sponsored)
+        .next()
+        .is_some();
+    let no_signers = !choices.has_eligible_payer() && !expanded;
+    let signer_note = choices.signer_note();
     // The first line of the picker's list text: the amount, or a fetch state.
     let signer_balance = selected_uuid.filter(|_| !missing).and_then(|uuid| {
         let (balance, _, _) = wallet.gas_payer_balance(key.chain_id, uuid);
@@ -169,7 +161,8 @@ pub(in crate::root) fn render_self_broadcast_settings(
             },
             show_sponsorship: show_sponsored_funding_choice,
             sponsorship_unavailable: sponsorship_unavailable_reason.map(str::to_owned),
-            no_signers: accounts.is_empty(),
+            no_signers: no_signers && signer_note.is_none(),
+            all_wallets: expanded,
             signer_note: signer_note.map(str::to_owned),
             signer_error: zero.then(|| SELF_BROADCAST_ZERO_GAS_PAYER_WARNING.to_owned()),
             signer_balance,
@@ -177,12 +170,12 @@ pub(in crate::root) fn render_self_broadcast_settings(
             disabled: generating,
             sponsorship_disclosure: false,
         },
-        shared::signer_select(
+        PayerPicker::trigger(
             gas_payer_select,
             sponsored,
             missing,
             zero,
-            generating || accounts.is_empty(),
+            generating || no_signers,
         ),
         self_broadcast_settings_handler(root, key, kind, custom_incentive_input.clone()),
     )
@@ -206,7 +199,6 @@ fn self_broadcast_settings_handler(
                 } else {
                     SelfBroadcastFundingMode::PublicBalance
                 },
-                window,
                 cx,
             ),
             SettingsEvent::Incentive(incentive) => {
@@ -432,9 +424,7 @@ impl WalletRoot {
     // Query the live cache together. A transaction can invalidate a row before the next
     // desktop snapshot, and a failed first read leaves no row at all.
     fn gas_payer_balance(&self, chain_id: u64, id: &str) -> (String, Option<&'static str>, bool) {
-        let state = self
-            .current_public_balance_scope(chain_id)
-            .map_or_default(|scope| self.public_balance_cache.account_refresh(&scope, id));
+        let state = self.payer_balance_refresh(chain_id, id);
         let row = state
             .row
             .as_ref()
@@ -519,9 +509,9 @@ fn self_broadcast_gas_payer_fetch_button(
             cx.stop_propagation();
             let window = window.window_handle();
             let _ = root.update(cx, |root, cx| {
-                root.schedule_account_public_balance_refresh(
+                root.schedule_payer_balance_refresh(
                     chain_id,
-                    [public_account_uuid.as_ref()],
+                    &public_account_uuid,
                     Some(window),
                     cx,
                 );

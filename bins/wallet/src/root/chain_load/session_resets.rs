@@ -7,8 +7,7 @@ impl WalletRoot {
         self.governance.proposal_participation.clear_session();
         self.invalidate_proposals_chain(self.last_evm_chain);
         self.clear_protected_software_seed_session(cx);
-        self.send_forms.clear();
-        self.unshield_forms.clear();
+        self.clear_private_forms();
         self.set_broadcaster_preferences(wallet_ops::vault::BroadcasterPreferences::default(), cx);
         self.broadcaster_preferences.error = None;
         self.broadcaster_preferences.active_tab = BroadcasterActivityTab::default();
@@ -228,8 +227,7 @@ impl WalletRoot {
         self.advance_active_wallet_generation();
         let cleanup = self.wallet_sync_lifecycle.invalidate();
         self.start_wallet_sync_cleanup(cleanup);
-        self.send_forms.clear();
-        self.unshield_forms.clear();
+        self.clear_private_forms();
         self.private_action_form = None;
         self.clear_private_broadcaster_progress_state();
         self.broadcaster_picker = None;

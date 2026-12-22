@@ -17,6 +17,27 @@ fn password() -> crate::DesktopPrivateSpendAuthorization {
     crate::DesktopPrivateSpendAuthorization::VaultPassword(Zeroizing::new(TEST_PASSWORD.into()))
 }
 
+fn sponsored_input(view: &DesktopViewSession) -> (Utxo, B256) {
+    let input = Utxo::new(
+        broadcaster_core::notes::Note::new_change(
+            view.scan_keys().master_public_key,
+            Address::repeat_byte(2),
+            U256::from(9),
+            [7; 16],
+        ),
+        0,
+        0,
+        UtxoSource {
+            tx_hash: B256::ZERO,
+            block_number: 0,
+            block_timestamp: 0,
+        },
+        UtxoCommitmentKind::Shield,
+    );
+    let nullifier = B256::from(input.nullifier(view.scan_keys().nullifying_key));
+    (input, nullifier)
+}
+
 /// An `execute` on `prepared`'s executor that spends `nullifier`. `round` varies the payload.
 fn execute_call(
     prepared: &crate::PreparedExecutorOperation,
@@ -77,7 +98,9 @@ async fn builder_sponsorship_is_refused_outside_send_and_unshield_before_reservi
     .unwrap();
     let store = ExecutorStore::new(db.clone(), view.clone(), 1).unwrap();
     let client = crate::OperationHttpClient::direct_for_tests();
-    let sender = Address::repeat_byte(8);
+    let payer = vault
+        .add_derived_public_account(TEST_PASSWORD, &view, None)
+        .unwrap();
 
     // Swaps, recovery and native shield reserve through entries that refuse sponsorship.
     assert!(
@@ -85,7 +108,7 @@ async fn builder_sponsorship_is_refused_outside_send_and_unshield_before_reservi
             .prepare_operation(
                 ExecutorOperationId::random().unwrap(),
                 ExecutorDelivery::SelfBroadcast {
-                    sender,
+                    payer: Box::new(payer.clone()),
                     sponsored: true,
                 },
                 &password(),
@@ -105,7 +128,7 @@ async fn builder_sponsorship_is_refused_outside_send_and_unshield_before_reservi
                 .prepare_sponsored_operation(
                     ExecutorOperationId::random().unwrap(),
                     action,
-                    sender,
+                    &payer,
                     &password(),
                     &[],
                     None,
@@ -147,13 +170,16 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
     let store = ExecutorStore::new(db.clone(), view.clone(), 1).unwrap();
     let client = crate::OperationHttpClient::direct_for_tests();
     let authorization = password();
-    let payer = PrivateKeySigner::random();
+    let payer = IMPORT_PRIVATE_KEY_ONE.parse::<PrivateKeySigner>().unwrap();
+    let signer_account = vault
+        .import_public_account(TEST_PASSWORD, &view, IMPORT_PRIVATE_KEY_ONE, None, false)
+        .unwrap();
     let operation = ExecutorOperationId::random().unwrap();
     let prepared = owner
         .prepare_sponsored_operation(
             operation,
             crate::SponsoredActionKind::Send,
-            payer.address(),
+            &signer_account,
             &authorization,
             &[ExecutorAsset::Native],
             Some("Sponsored Send"),
@@ -161,23 +187,7 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
         )
         .await
         .unwrap();
-    let input = Utxo::new(
-        broadcaster_core::notes::Note::new_change(
-            view.scan_keys().master_public_key,
-            Address::repeat_byte(2),
-            U256::from(9),
-            [7; 16],
-        ),
-        0,
-        0,
-        UtxoSource {
-            tx_hash: B256::ZERO,
-            block_number: 0,
-            block_timestamp: 0,
-        },
-        UtxoCommitmentKind::Shield,
-    );
-    let nullifier = B256::from(input.nullifier(view.scan_keys().nullifying_key));
+    let (input, nullifier) = sponsored_input(&view);
     let mut retry = IssueRetry::default();
     let first = owner
         .issue_operation_retrying(
@@ -379,7 +389,7 @@ async fn sponsored_executor_attempts_record_their_hash_and_leave_inputs_to_the_o
         .prepare_sponsored_operation(
             operation,
             crate::SponsoredActionKind::Send,
-            payer.address(),
+            &signer_account,
             &authorization,
             &[ExecutorAsset::Native],
             Some("Sponsored Send"),
@@ -467,8 +477,12 @@ async fn hardware_sponsored_executor_route_keeps_one_approval_for_proofs_issuanc
     );
     let store = ExecutorStore::new(db.clone(), view.clone(), 1).unwrap();
     let client = crate::OperationHttpClient::direct_for_tests();
-    let payer = vault
-        .import_public_account(TEST_PASSWORD, &view, IMPORT_PRIVATE_KEY_ONE, None, true)
+    let (payer, native) = super::hardware::overlapping_payers(&vault, &view, &descriptor);
+    assert!(
+        crate::desktop::validate_sponsored_payer(&vault, &view, &native, 1, None, native.address)
+            .is_err()
+    );
+    crate::desktop::validate_sponsored_payer(&vault, &view, &payer, 1, None, payer.address)
         .unwrap();
     let operation = ExecutorOperationId::random().unwrap();
     let assets = [ExecutorAsset::Native];
@@ -484,7 +498,7 @@ async fn hardware_sponsored_executor_route_keeps_one_approval_for_proofs_issuanc
         .prepare_sponsored_operation(
             operation,
             crate::SponsoredActionKind::Unshield,
-            payer.address,
+            &payer,
             &without_payer,
             &assets,
             None,
@@ -500,27 +514,28 @@ async fn hardware_sponsored_executor_route_keeps_one_approval_for_proofs_issuanc
     assert_eq!(store.records().unwrap(), [] as [ExecutorRecord; 0]);
     drop(without_payer);
 
-    let authorization = crate::DesktopPrivateSpendAuthorization::HardwareExecutor(Box::new(
+    let authorization =
+        super::hardware::authorize_with_payer(&owner, &view, &descriptor, operation, &payer);
+    assert!(
         owner
-            .hardware_authorization_request(
-                view.clone(),
-                HardwareExecutorAction::Execute(operation),
-            )
-            .unwrap()
-            .with_gas_payer(
-                payer.public_account_uuid.clone(),
-                Zeroizing::new(TEST_PASSWORD.into()),
+            .prepare_sponsored_operation(
+                operation,
+                crate::SponsoredActionKind::Unshield,
+                &native,
+                &authorization,
+                &assets,
                 None,
+                client,
             )
-            .unwrap()
-            .complete(&descriptor, &[42; 32])
-            .unwrap(),
-    ));
+            .await
+            .is_err()
+    );
+    assert_eq!(store.records().unwrap(), [] as [ExecutorRecord; 0]);
     let prepared = owner
         .prepare_sponsored_operation(
             operation,
             crate::SponsoredActionKind::Unshield,
-            payer.address,
+            &payer,
             &authorization,
             &assets,
             Some("Sponsored Unshield"),
@@ -535,23 +550,7 @@ async fn hardware_sponsored_executor_route_keeps_one_approval_for_proofs_issuanc
             .signer(&vault, &view, "sponsored private action")
             .is_ok()
     );
-    let input = Utxo::new(
-        broadcaster_core::notes::Note::new_change(
-            view.scan_keys().master_public_key,
-            Address::repeat_byte(2),
-            U256::from(9),
-            [7; 16],
-        ),
-        0,
-        0,
-        UtxoSource {
-            tx_hash: B256::ZERO,
-            block_number: 0,
-            block_timestamp: 0,
-        },
-        UtxoCommitmentKind::Shield,
-    );
-    let nullifier = B256::from(input.nullifier(view.scan_keys().nullifying_key));
+    let (input, nullifier) = sponsored_input(&view);
     let mut retry = IssueRetry::default();
     for round in 0..2 {
         let issued = owner
@@ -573,7 +572,7 @@ async fn hardware_sponsored_executor_route_keeps_one_approval_for_proofs_issuanc
         &vault,
         &view,
         &authorization,
-        &payer.public_account_uuid,
+        &payer,
         Some(&owner),
         chain.chain_id,
         client,

@@ -211,7 +211,66 @@ fn broadcaster_fee_review(
         .transpose()
 }
 
+fn payer_password(
+    payer: Option<&PublicAccountMetadata>,
+    authorization: &DesktopPrivateSpendAuthorization,
+    separate_password: Option<Zeroizing<String>>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    let Some(payer) = payer else { return Ok(None) };
+    if payer.source == PublicAccountSource::HardwareDerived
+        || matches!(authorization, DesktopPrivateSpendAuthorization::HardwareExecutor(hardware)
+            if hardware.is_gas_payment_for(&payer.public_account_uuid))
+    {
+        return Ok(None);
+    }
+    if let Some(password) = separate_password {
+        return Ok(Some(password));
+    }
+    match authorization {
+        DesktopPrivateSpendAuthorization::VaultPassword(password)
+        | DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed { password, .. } => {
+            Ok(Some(password.clone()))
+        }
+        DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) => hardware
+            .gas_payer_password(payer)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        DesktopPrivateSpendAuthorization::PreauthorizedSigner(_)
+        | DesktopPrivateSpendAuthorization::HardwarePublic => {
+            Err(SOFTWARE_SELF_BROADCAST_GAS_PAYER_PASSWORD_REQUIRED.to_owned())
+        }
+    }
+}
+
+fn payer_account_label(account: &PublicAccountMetadata) -> String {
+    let address = short_address(&account.address);
+    public_account_display_label(account)
+        .map_or_else(|| address.clone(), |label| format!("{label} · {address}"))
+}
+
+/// The desktop approval always identifies the owner. Progress published to the
+/// extension keeps its account-only format, even for a draft without an origin.
+fn payer_progress_label(
+    gateway: Option<&GatewayDraftExecution>,
+    payer: Option<&PublicAccountMetadata>,
+    review_label: Option<String>,
+) -> Option<String> {
+    if gateway.is_some() {
+        payer.map(payer_account_label)
+    } else {
+        review_label
+    }
+}
+
 impl WalletRoot {
+    fn payer_review_label(&self, account: &PublicAccountMetadata) -> String {
+        let label = payer_account_label(account);
+        match self.gas_payer_owner_label(account) {
+            Some(owner) => format!("{owner} · {label}"),
+            None => label,
+        }
+    }
+
     /// Before the running public broadcaster attempt is abandoned, pins its form to the
     /// payload it already sent, as an unanswered attempt would. Taking the receiver applies
     /// it at most once.

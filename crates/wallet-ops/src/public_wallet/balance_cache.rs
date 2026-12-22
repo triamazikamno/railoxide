@@ -40,7 +40,8 @@ impl PublicBalanceScope {
         self.route.chain_id()
     }
 
-    pub(crate) fn wallet_uuid(&self) -> &str {
+    #[must_use]
+    pub fn wallet_uuid(&self) -> &str {
         &self.wallet_uuid
     }
 
@@ -164,7 +165,9 @@ impl PublicBalanceCache {
         self.rng.lock().expect("public balance cache rng poisoned")
     }
 
-    /// Activate only from the current wallet owner, never from a captured request.
+    /// Only the root may activate a scope, never a captured request. Use the current
+    /// wallet, or a separate temporary cache for an eligible desktop self-broadcast
+    /// payer verified against the open form and current wallet session.
     ///
     /// # Panics
     /// Panics if the cache mutex is poisoned.
@@ -235,6 +238,26 @@ impl PublicBalanceCache {
             .expect("public balance cache poisoned")
             .get(&scope.chain_id())
             .is_some_and(|entry| entry.scope.matches(scope))
+    }
+
+    /// Recheck a delayed ticket before starting RPC, including after recreating a
+    /// namespace with otherwise identical authority.
+    ///
+    /// # Panics
+    /// Panics if the cache mutex is poisoned.
+    #[must_use]
+    pub fn is_current_refresh(&self, ticket: &PublicBalanceRefreshTicket) -> bool {
+        self.namespaces
+            .lock()
+            .expect("public balance cache poisoned")
+            .get(&ticket.scope.chain_id())
+            .is_some_and(|entry| {
+                entry.generation == ticket.generation
+                    && entry
+                        .active
+                        .as_ref()
+                        .is_some_and(|(active, _)| Arc::ptr_eq(active, &ticket.identity))
+            })
     }
 
     pub(crate) fn scope_identity(&self, scope: &PublicBalanceScope) -> Option<Arc<()>> {

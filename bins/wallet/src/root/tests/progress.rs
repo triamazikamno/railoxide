@@ -19,7 +19,7 @@ use wallet_ops::{
     SelfBroadcastTxOutcome, SponsoredSelfBroadcastSessionOutcome, TxReceiptOutput,
 };
 
-fn test_self_broadcast_result(status: bool) -> DesktopSelfBroadcastResult {
+pub(in crate::root) fn test_self_broadcast_result(status: bool) -> DesktopSelfBroadcastResult {
     DesktopSelfBroadcastResult {
         chain_id: 1,
         public_account_uuid: "public-account".to_string(),

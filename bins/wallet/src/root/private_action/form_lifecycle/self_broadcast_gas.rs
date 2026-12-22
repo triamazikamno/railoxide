@@ -6,19 +6,15 @@ impl WalletRoot {
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
         public_account_uuid: Option<Arc<str>>,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let payer = public_account_uuid.clone();
         let changed = match kind {
             DeliveryFormKind::Send => self.send_forms.get_mut(&key).is_some_and(|form| {
                 if form.generating || form.self_broadcast_gas_payer_uuid == public_account_uuid {
                     return false;
                 }
                 form.self_broadcast_gas_payer_uuid = public_account_uuid;
-                form.self_broadcast_estimated_native_gas_cost = None;
-                form.error = None;
-                form.result = None;
                 true
             }),
             DeliveryFormKind::Unshield => self.unshield_forms.get_mut(&key).is_some_and(|form| {
@@ -26,21 +22,15 @@ impl WalletRoot {
                     return false;
                 }
                 form.self_broadcast_gas_payer_uuid = public_account_uuid;
-                form.self_broadcast_estimated_native_gas_cost = None;
-                form.error = None;
-                form.result = None;
+                form.executor_review = None;
                 true
             }),
         };
         if changed {
-            self.sync_self_broadcast_gas_payer_select(kind, key, window, cx);
+            self.clear_payer_outcome(kind, key);
+            self.update_payer_picker(kind, key, cx);
             self.debounce_sponsored_funding_estimate(kind, key, cx);
-            self.schedule_account_public_balance_refresh(
-                key.chain_id,
-                payer.as_deref(),
-                Some(window.window_handle()),
-                cx,
-            );
+            self.refresh_selected_payer(kind, key, Some(window), cx);
         }
     }
 
@@ -48,7 +38,7 @@ impl WalletRoot {
         &mut self,
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
         let accounts = self.self_broadcast_form_gas_payer_accounts(kind, key);
@@ -72,15 +62,17 @@ impl WalletRoot {
                 },
             ),
         };
-        let Some(account_uuid) = random_self_broadcast_gas_payer_uuid_for_funding(
-            &accounts,
-            selected_uuid.as_deref(),
-            key.chain_id,
-            self.public_balance_snapshot.as_deref(),
+        let sponsored = effective_self_broadcast_funding_mode(
+            self.effective_chain_configs.get(key.chain_id),
             funding,
-        ) else {
+        ) == SelfBroadcastFundingMode::PrivateSponsorship;
+        let candidates = self
+            .random_payer_candidates(accounts, selected_uuid.as_deref(), key.chain_id, sponsored)
+            .collect::<Vec<_>>();
+        let Some(account) = candidates.choose(&mut rand::rng()) else {
             return;
         };
+        let account_uuid = Arc::from(account.public_account_uuid.as_str());
         self.set_self_broadcast_gas_payer(kind, key, Some(account_uuid), window, cx);
     }
 
@@ -105,7 +97,6 @@ impl WalletRoot {
                 if mode == Eip1559GasFeeMode::Auto {
                     form.self_broadcast_gas_fee.error = None;
                 }
-                form.self_broadcast_estimated_native_gas_cost = None;
                 form.error = None;
                 form.result = None;
                 true
@@ -122,7 +113,6 @@ impl WalletRoot {
                 if mode == Eip1559GasFeeMode::Auto {
                     form.self_broadcast_gas_fee.error = None;
                 }
-                form.self_broadcast_estimated_native_gas_cost = None;
                 form.error = None;
                 form.result = None;
                 true
@@ -198,7 +188,6 @@ impl WalletRoot {
                     }
                 });
                 form.self_broadcast_gas_fee.mode = Eip1559GasFeeMode::Custom;
-                form.self_broadcast_estimated_native_gas_cost = None;
                 form.error = None;
                 form.result = None;
                 true
@@ -220,7 +209,6 @@ impl WalletRoot {
                     }
                 });
                 form.self_broadcast_gas_fee.mode = Eip1559GasFeeMode::Custom;
-                form.self_broadcast_estimated_native_gas_cost = None;
                 form.error = None;
                 form.result = None;
                 true

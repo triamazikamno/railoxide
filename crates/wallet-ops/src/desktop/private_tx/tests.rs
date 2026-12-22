@@ -1381,13 +1381,8 @@ fn sponsored_quote_routes_by_credit_unwrap_and_top_up() {
 
     let unfunded = send(U256::ZERO);
     assert_eq!(unfunded.route, executor_route);
-    assert!(
-        !unfunded
-            .maximum_payment()
-            .unwrap()
-            .builder_payment
-            .is_zero()
-    );
+    let unfunded_payment = unfunded.maximum_payment().unwrap().builder_payment;
+    assert!(!unfunded_payment.is_zero());
 
     // Credit that covers the direct ceiling but not the executor's keeps the action direct.
     let direct_cap = ceiling_cap(SponsoredRoute::Direct, None);
@@ -1401,6 +1396,14 @@ fn sponsored_quote_routes_by_credit_unwrap_and_top_up() {
     let between = send(direct_cap);
     assert_eq!(between.route, SponsoredRoute::Direct);
     assert!(between.maximum_payment().unwrap().builder_payment.is_zero());
+
+    // Even a one-wei shortfall needs the executor. Its higher cap must still
+    // credit the same signer's entire available balance.
+    let partial = send(direct_cap - U256::ONE);
+    assert_eq!(partial.route, executor_route);
+    let payment = partial.maximum_payment().unwrap();
+    assert_eq!(payment.balance_credit, direct_cap - U256::ONE);
+    assert!(payment.builder_payment < unfunded_payment);
 
     // Unwrap and a native top-up take the executor route even with full credit.
     let top_up = DesktopNativeTopUpPlan {

@@ -31,7 +31,8 @@ use wallet_ops::hardware::{
 };
 #[cfg(feature = "hardware")]
 use wallet_ops::vault::{
-    DesktopVaultStore, DesktopViewSession, HardwareProfileSession, VaultError,
+    DesktopVaultStore, DesktopViewSession, HardwareProfileSession, PublicAccountMetadata,
+    VaultError,
 };
 #[cfg(feature = "hardware")]
 use wallet_ops::{HardwareExecutorAction, HardwareExecutorAuthorizationRequest};
@@ -395,7 +396,7 @@ impl WalletRoot {
     pub(super) fn start_hardware_spend_authorization_task(
         &self,
         requirements: &HardwareSpendRequirements,
-        executor_payer: Option<(&str, &DesktopPrivateSpendAuthorization)>,
+        executor_payer: Option<(&PublicAccountMetadata, &DesktopPrivateSpendAuthorization)>,
         trezor_pin_matrix_provider: Option<TrezorPinMatrixProvider>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,

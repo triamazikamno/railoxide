@@ -181,6 +181,13 @@ pub async fn submit_desktop_unshield_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    let payer = SelfBroadcastPayer::for_action(
+        &request.vault_store,
+        &request.view_session,
+        &request.payer,
+        request.chain_id,
+        request.gateway_origin.as_deref(),
+    )?;
     if let Some(prepared) = &request.executor {
         if request.executor_maximum_gas.is_none_or(|gas| gas == 0)
             || matches!(request.gas_fee, SelfBroadcastGasFeeSelection::Auto)
@@ -189,12 +196,7 @@ pub async fn submit_desktop_unshield_self_broadcast(
                 "review the executor gas limit and fee values before proving this operation"
             ));
         }
-        let payer = self_broadcast_gas_payer(
-            &request.vault_store,
-            &request.view_session,
-            &request.public_account_uuid,
-        )?;
-        if !matches!(prepared.delivery(), ExecutorDelivery::SelfBroadcast { sender, sponsored: false } if *sender == payer)
+        if !matches!(prepared.delivery(), ExecutorDelivery::SelfBroadcast { payer, sponsored: false } if payer.same_signer(&request.payer))
         {
             return Err(eyre!(
                 "executor preparation selected another gas payer or funding route"
@@ -259,43 +261,31 @@ pub async fn submit_desktop_unshield_self_broadcast(
     if request.executor.is_some() {
         transaction.gas = request.executor_maximum_gas;
     }
-    let activity = ActivitySubmission::private(
-        &request.vault_store,
-        &request.view_session,
-        PrivateActivity {
-            chain_id: request.chain_id,
-            kind: vault::ActivityKind::Unshield,
-            token: request.token,
-            amount: request.amount,
-            counterparty: vault::ActivityCounterparty::Evm(request.recipient),
-            fee: None,
-            gas_payer: None,
-            inputs: activity_inputs(&pending_spent_inputs),
-        },
-        request.executor.as_ref().is_some_and(|executor| {
-            request
-                .session
-                .executor_owner()
-                .and_then(|owner| owner.records().ok())
-                .is_some_and(|records| is_swap_step(&records, executor.operation()))
-        }),
-    )
-    .with_gateway_origin(request.gateway_origin);
+    let activity = payer
+        .private_activity(
+            vault::ActivityKind::Unshield,
+            request.token,
+            request.amount,
+            vault::ActivityCounterparty::Evm(request.recipient),
+            &pending_spent_inputs,
+            request.executor.as_ref().is_some_and(|executor| {
+                request
+                    .session
+                    .executor_owner()
+                    .and_then(|owner| owner.records().ok())
+                    .is_some_and(|records| is_swap_step(&records, executor.operation()))
+            }),
+        )
+        .with_gateway_origin(request.gateway_origin);
     let mut result = submit_self_broadcast_plan(
         Some(&activity),
         request.transaction_tracking.as_ref(),
-        request.chain_id,
+        payer,
         &request.effective_chain,
-        request.view_session.as_ref(),
-        request.vault_store.as_ref(),
-        request
-            .vault_password
-            .as_ref()
-            .map(|password| password.as_str()),
+        request.vault_password.as_deref().map(String::as_str),
         request.protected_software_seed_session.as_deref(),
         Some(request.spend_authorization),
         request.trezor_pin_matrix_provider,
-        request.public_account_uuid,
         Arc::clone(&request.session),
         transaction,
         pending_spent_inputs,
@@ -318,6 +308,18 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
     let prepared = prepare_blocked_shield_rescue_plan(&request, http, client).await?;
+    let account = blocked_shield_refund_payer(
+        &request.vault_store,
+        &request.view_session,
+        &prepared.public_account_uuid,
+        prepared.origin_address,
+    )?;
+    let payer = SelfBroadcastPayer {
+        vault_store: &request.vault_store,
+        view_session: &request.view_session,
+        account: &account,
+        chain_id: request.chain_id,
+    };
     let pending_output_pois_required =
         unshield_chunks_require_pending_output_pois(&prepared.plan.chunks);
     emit_self_broadcast_event(
@@ -337,36 +339,23 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
         .iter()
         .map(|input| input.utxo.clone())
         .collect::<Vec<_>>();
-    let activity = ActivitySubmission::private(
-        &request.vault_store,
-        &request.view_session,
-        PrivateActivity {
-            chain_id: request.chain_id,
-            kind: vault::ActivityKind::Refund,
-            token: prepared.token,
-            amount: prepared.plan.unshield_note.value,
-            counterparty: vault::ActivityCounterparty::Evm(prepared.origin_address),
-            fee: None,
-            gas_payer: None,
-            inputs: activity_inputs(&pending_spent_inputs),
-        },
+    let activity = payer.private_activity(
+        vault::ActivityKind::Refund,
+        prepared.token,
+        prepared.plan.unshield_note.value,
+        vault::ActivityCounterparty::Evm(prepared.origin_address),
+        &pending_spent_inputs,
         false,
     );
     submit_self_broadcast_plan(
         Some(&activity),
         request.transaction_tracking.as_ref(),
-        request.chain_id,
+        payer,
         &request.effective_chain,
-        request.view_session.as_ref(),
-        request.vault_store.as_ref(),
-        request
-            .vault_password
-            .as_ref()
-            .map(|password| password.as_str()),
+        request.vault_password.as_deref().map(String::as_str),
         request.protected_software_seed_session.as_deref(),
         Some(request.spend_authorization),
         request.trezor_pin_matrix_provider,
-        prepared.public_account_uuid,
         Arc::clone(&request.session),
         TransactionRequest::default()
             .to(prepared.plan.call.to)
@@ -388,6 +377,13 @@ pub async fn submit_desktop_send_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    let payer = SelfBroadcastPayer::for_action(
+        &request.vault_store,
+        &request.view_session,
+        &request.payer,
+        request.chain_id,
+        request.gateway_origin.as_deref(),
+    )?;
     let recipient = request.recipient.trim().to_string();
     let prepared = prepare_desktop_send_plan_without_broadcaster_fee(
         DesktopSendPlanRequest {
@@ -427,37 +423,25 @@ pub async fn submit_desktop_send_self_broadcast(
         .iter()
         .map(|input| input.utxo.clone())
         .collect::<Vec<_>>();
-    let activity = ActivitySubmission::private(
-        &request.vault_store,
-        &request.view_session,
-        PrivateActivity {
-            chain_id: request.chain_id,
-            kind: vault::ActivityKind::PrivateSend,
-            token: request.token,
-            amount: request.amount,
-            counterparty: vault::ActivityCounterparty::Private(recipient),
-            fee: None,
-            gas_payer: None,
-            inputs: activity_inputs(&pending_spent_inputs),
-        },
-        false,
-    )
-    .with_gateway_origin(request.gateway_origin);
+    let activity = payer
+        .private_activity(
+            vault::ActivityKind::PrivateSend,
+            request.token,
+            request.amount,
+            vault::ActivityCounterparty::Private(recipient),
+            &pending_spent_inputs,
+            false,
+        )
+        .with_gateway_origin(request.gateway_origin);
     submit_self_broadcast_plan(
         Some(&activity),
         request.transaction_tracking.as_ref(),
-        request.chain_id,
+        payer,
         &request.effective_chain,
-        request.view_session.as_ref(),
-        request.vault_store.as_ref(),
-        request
-            .vault_password
-            .as_ref()
-            .map(|password| password.as_str()),
+        request.vault_password.as_deref().map(String::as_str),
         request.protected_software_seed_session.as_deref(),
         Some(request.spend_authorization),
         request.trezor_pin_matrix_provider,
-        request.public_account_uuid,
         Arc::clone(&request.session),
         TransactionRequest::default()
             .to(prepared.plan.call.to)

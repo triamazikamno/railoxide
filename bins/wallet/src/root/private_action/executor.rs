@@ -20,7 +20,7 @@ struct ExecutorUnshieldBinding {
     native_top_up: Option<DesktopNativeTopUpPlan>,
     delivery: DeliveryMode,
     funding: SelfBroadcastFundingMode,
-    payer: Option<String>,
+    payer: Option<PublicAccountMetadata>,
     gas_fee: SelfBroadcastGasFeeSelection,
     fee_token: Address,
     fee_mode: FeeHandlingMode,
@@ -69,7 +69,7 @@ impl ExecutorUnshieldBinding {
             native_top_up: draft.native_top_up.clone(),
             delivery: draft.delivery_mode,
             funding: draft.self_broadcast_funding,
-            payer: draft.self_broadcast_public_account_uuid.clone(),
+            payer: draft.self_broadcast_payer.clone(),
             gas_fee: draft.self_broadcast_gas_fee,
             fee_token: draft.fee_token,
             fee_mode: draft.fee_mode,
@@ -449,13 +449,11 @@ impl WalletRoot {
                 }
             }
             DeliveryMode::SelfBroadcast => {
-                let Some(account) = self.selected_self_broadcast_gas_payer_account(
-                    draft.self_broadcast_public_account_uuid.as_deref(),
-                ) else {
+                let Some(payer) = draft.self_broadcast_payer.clone() else {
                     return;
                 };
                 ExecutorDelivery::SelfBroadcast {
-                    sender: account.address,
+                    payer: Box::new(payer),
                     sponsored: false,
                 }
             }
@@ -595,8 +593,8 @@ impl WalletRoot {
                             },
                         }
                     }
-                    ExecutorDelivery::ManualExport => {
-                        unreachable!("manual delivery rejected before allocation")
+                    ExecutorDelivery::ManualExport | ExecutorDelivery::NativeShield { .. } => {
+                        unreachable!("unsupported unshield delivery")
                     }
                 };
                 let bounds = quote.approval_bounds(draft.custom_fee_amount)?;
@@ -1108,7 +1106,17 @@ mod tests {
                 native_top_up: None,
                 delivery: DeliveryMode::SelfBroadcast,
                 funding: SelfBroadcastFundingMode::PublicBalance,
-                payer: Some("public-gas-payer".into()),
+                payer: Some(PublicAccountMetadata {
+                    public_account_uuid: "public-gas-payer".into(),
+                    address: Address::repeat_byte(3),
+                    scope: wallet_ops::vault::PublicAccountScope::Global,
+                    source: PublicAccountSource::Imported,
+                    derivation_index: None,
+                    hardware_descriptor: None,
+                    label: None,
+                    status: PublicAccountStatus::Active,
+                    display_order: 0,
+                }),
                 gas_fee: SelfBroadcastGasFeeSelection::Auto,
                 fee_token: Address::repeat_byte(1),
                 fee_mode: FeeHandlingMode::DeductFromAmount,

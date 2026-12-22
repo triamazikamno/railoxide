@@ -449,17 +449,11 @@ impl WalletRoot {
             }
             return;
         };
-        let kind = progress.kind;
-        let key = progress.key;
         let behavior = private_broadcaster_progress_dialog_close_behavior(progress);
         self.publish_gateway_private_progress();
         match behavior {
             ProgressDialogCloseBehavior::AllAndClear => {
-                match kind {
-                    DeliveryFormKind::Send => self.close_send_form(key, cx),
-                    DeliveryFormKind::Unshield => self.close_unshield_form(key, cx),
-                }
-                window.close_all_dialogs(cx);
+                self.close_private_submission_dialogs(window, cx);
             }
             ProgressDialogCloseBehavior::TopAndClear => {
                 self.clear_private_broadcaster_progress_state();
@@ -478,5 +472,20 @@ impl WalletRoot {
                 }
             }
         }
+    }
+
+    /// Closing the whole stack bypasses the form dialog's own close callback.
+    pub(super) fn close_private_submission_dialogs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(progress) = &self.private_broadcaster_progress {
+            match progress.kind {
+                DeliveryFormKind::Send => self.close_send_form(progress.key, cx),
+                DeliveryFormKind::Unshield => self.close_unshield_form(progress.key, cx),
+            }
+        }
+        window.close_all_dialogs(cx);
     }
 }

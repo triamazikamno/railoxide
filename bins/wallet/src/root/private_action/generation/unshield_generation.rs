@@ -208,7 +208,6 @@ impl WalletRoot {
         } else {
             form.sponsored_incentive
         };
-        let self_broadcast_gas_payer_uuid = form.self_broadcast_gas_payer_uuid.clone();
         let self_broadcast_gas_fee = if delivery_mode == DeliveryMode::SelfBroadcast {
             match form.self_broadcast_gas_fee.selection(cx) {
                 Ok(selection) => selection,
@@ -244,10 +243,8 @@ impl WalletRoot {
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
                 self.effective_chain_configs.get(asset.chain_id),
-                self.selected_self_broadcast_gas_payer_account(
-                    self_broadcast_gas_payer_uuid.as_deref(),
-                )
-                .map(|account| &account.source),
+                self.form_gas_payer_account(DeliveryFormKind::Unshield, key)
+                    .map(|account| &account.source),
             )
         {
             self.set_unshield_form_error(key, reason, cx);
@@ -317,32 +314,23 @@ impl WalletRoot {
         let native_top_up =
             enabled_native_top_up_plan(form.native_top_up_enabled, form.native_top_up.as_ref());
 
-        let (
-            self_broadcast_public_account_uuid,
-            self_broadcast_gas_payer_display,
-            self_broadcast_gas_payer_source,
-        ) = if delivery_mode == DeliveryMode::SelfBroadcast {
-            let Some(uuid) = self_broadcast_gas_payer_uuid else {
-                self.set_unshield_form_error(key, "Choose a Public transaction signer", cx);
+        let self_broadcast_payer = if delivery_mode == DeliveryMode::SelfBroadcast {
+            let Some(account) = self.form_gas_payer_account(DeliveryFormKind::Unshield, key) else {
+                let message = if unwrap || native_top_up.is_some() {
+                    "Select a software or imported gas payer, or a broadcaster, for this executor action."
+                } else {
+                    "Choose an active Public transaction signer"
+                };
+                self.set_unshield_form_error(key, message, cx);
                 return None;
             };
-            let Some(account) = self.selected_self_broadcast_gas_payer_account(Some(uuid.as_ref()))
-            else {
-                self.set_unshield_form_error(key, "Choose an active Public transaction signer", cx);
-                return None;
-            };
-            let gas_payer_display = public_account_display_label(account).map_or_else(
-                || short_address(&account.address),
-                |label| format!("{label} · {}", short_address(&account.address)),
-            );
-            (
-                Some(uuid.to_string()),
-                Some(gas_payer_display),
-                Some(account.source),
-            )
+            Some(account.clone())
         } else {
-            (None, None, None)
+            None
         };
+        let self_broadcast_gas_payer_display = self_broadcast_payer
+            .as_ref()
+            .map(|payer| self.payer_review_label(payer));
 
         let sponsored_authorization_limit =
             if self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
@@ -402,9 +390,8 @@ impl WalletRoot {
             recipient,
             amount,
             native_top_up,
-            self_broadcast_public_account_uuid,
+            self_broadcast_payer,
             self_broadcast_gas_payer_display,
-            self_broadcast_gas_payer_source,
             fee_rows,
             fee_policy,
             favorites_only_broadcasters,

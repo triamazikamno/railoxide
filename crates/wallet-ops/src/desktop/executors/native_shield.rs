@@ -55,10 +55,7 @@ impl ExecutorOwner {
         let prepared = self
             .prepare_authorized_operation(
                 operation,
-                ExecutorDelivery::SelfBroadcast {
-                    sender: payer,
-                    sponsored: false,
-                },
+                ExecutorDelivery::NativeShield { sender: payer },
                 authorization,
                 &[ExecutorAsset::Native, ExecutorAsset::Erc20(wrapped_native)],
                 Some(purpose_summary),

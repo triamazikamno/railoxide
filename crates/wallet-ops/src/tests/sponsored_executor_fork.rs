@@ -53,6 +53,20 @@ async fn anvil(
         .unwrap_or_else(|error| panic!("{method}: {error}"));
 }
 
+async fn unfunded_fork_payer(
+    store: &DesktopVaultStore,
+    fork: &ForkChain,
+    provider: &DynProvider,
+) -> crate::vault::PublicAccountMetadata {
+    let signer = VERIFICATION_BYPASS;
+    let payer =
+        super::helpers::public_account("fork", signer, crate::vault::PublicAccountStatus::Active);
+    store.store_impersonated_account_for_test(TEST_PASSWORD, &payer);
+    anvil(provider, "anvil_setBalance", (signer, U256::ZERO)).await;
+    assert!(fork.code(signer).await.is_empty(), "the signer has no code");
+    payer
+}
+
 /// A sponsored `action` from a software wallet's executor owner on a mainnet fork. An Unshield
 /// with unwrap delivers `delivered`'s native amount to its recipient.
 async fn sponsored_executor_completes(
@@ -117,17 +131,14 @@ async fn sponsored_executor_completes(
         .coinbase_payer
         .expect("mainnet coinbase payer");
 
-    // The sponsored signer holds nothing and has no code.
-    let signer = VERIFICATION_BYPASS;
-    anvil(&provider, "anvil_setBalance", (signer, U256::ZERO)).await;
-    assert!(fork.code(signer).await.is_empty(), "the signer has no code");
-
+    let payer = unfunded_fork_payer(&store, &fork, &provider).await;
+    let signer = payer.address;
     let operation = ExecutorOperationId::random().unwrap();
     let prepared = owner
         .prepare_sponsored_operation(
             operation,
             action,
-            signer,
+            &payer,
             &authorization,
             &[ExecutorAsset::Native, ExecutorAsset::Erc20(wrapped)],
             Some("Sponsored fork"),

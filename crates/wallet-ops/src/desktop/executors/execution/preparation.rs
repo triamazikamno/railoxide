@@ -144,12 +144,12 @@ impl ExecutorOwner {
     }
 
     /// The only reservation entry that admits builder sponsorship: a sponsored Send or Unshield
-    /// whose outer transaction `sender` signs.
+    /// whose outer transaction `payer` signs.
     pub async fn prepare_sponsored_operation(
         &self,
         operation: ExecutorOperationId,
         action: crate::SponsoredActionKind,
-        sender: Address,
+        payer: &PublicAccountMetadata,
         authorization: &crate::DesktopPrivateSpendAuthorization,
         assets: &[ExecutorAsset],
         purpose_summary: Option<&str>,
@@ -166,7 +166,7 @@ impl ExecutorOwner {
         self.prepare_reserved_operation(
             operation,
             ExecutorDelivery::SelfBroadcast {
-                sender,
+                payer: Box::new(payer.clone()),
                 sponsored: true,
             },
             authorization,
@@ -182,6 +182,60 @@ impl ExecutorOwner {
         .await
     }
 
+    pub(super) fn require_delivery_payer(
+        &self,
+        delivery: &ExecutorDelivery,
+        authorization: &crate::DesktopPrivateSpendAuthorization,
+    ) -> Result<()> {
+        let hardware_native = match delivery {
+            ExecutorDelivery::SelfBroadcast { payer, sponsored } => {
+                if *sponsored && !crate::sponsored_signer_eligible(&payer.source) {
+                    return Err(crate::SponsorshipError::SignerIneligible.into());
+                }
+                self.vault
+                    .validate_self_broadcast_payer(&self.view, payer, self.chain.chain_id)?;
+                if let crate::DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) =
+                    authorization
+                    && !hardware.gas_payer_account()?.same_signer(payer)
+                {
+                    return Err(eyre!("reviewed gas payer changed"));
+                }
+                payer.source == PublicAccountSource::HardwareDerived
+            }
+            ExecutorDelivery::NativeShield { sender } => {
+                self.native_shield_payer_is_hardware(*sender, authorization)?
+            }
+            ExecutorDelivery::PublicBroadcaster(_) | ExecutorDelivery::ManualExport => false,
+        };
+        if hardware_native {
+            return Err(eyre!(
+                "Hardware-native Public accounts cannot pay gas for executor actions. Select a software or imported payer, or a broadcaster."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Native Shield retains its address check within the spender's Public accounts only.
+    fn native_shield_payer_is_hardware(
+        &self,
+        sender: Address,
+        authorization: &crate::DesktopPrivateSpendAuthorization,
+    ) -> Result<bool> {
+        let accounts = self
+            .vault
+            .list_public_accounts_for_session(&self.view, true)?;
+        if let crate::DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) = authorization {
+            let payer = hardware.gas_payer_account()?;
+            if payer.address != sender || !accounts.iter().any(|account| account.same_signer(payer))
+            {
+                return Err(eyre!("reviewed gas payer changed"));
+            }
+        }
+        Ok(accounts.iter().any(|account| {
+            account.address == sender && account.source == PublicAccountSource::HardwareDerived
+        }))
+    }
+
     fn reserve_operation(
         &self,
         operation: ExecutorOperationId,
@@ -189,7 +243,7 @@ impl ExecutorOwner {
         assets: &[ExecutorAsset],
         reservation: &OperationReservation<'_>,
     ) -> Result<crate::vault::ExecutorRecord> {
-        Ok(match reservation {
+        let record = match reservation {
             OperationReservation::Operation {
                 purpose_summary,
                 swap_approval,
@@ -205,7 +259,73 @@ impl ExecutorOwner {
             OperationReservation::SwapDestination(destination) => self
                 .store
                 .reserve_swap_destination(operation, delegate, *destination)?,
-        })
+        };
+        require_unfinished_operation(&record)?;
+        if record.is_retired() {
+            return Err(eyre!(
+                "executor reservation is retired; select it through recovery"
+            ));
+        }
+        Ok(record)
+    }
+
+    fn bind_authorized_addresses(
+        &self,
+        authorization: &crate::DesktopPrivateSpendAuthorization,
+        operation: ExecutorOperationId,
+        index: u32,
+        delegate: Address,
+    ) -> Result<Address> {
+        let spare = self
+            .store
+            .reserve_spare(delegate)
+            .inspect_err(|_| {
+                tracing::debug!(target: LOG_TARGET,
+                    "executor spare allocation deferred until the next authorized action"
+                );
+            })
+            .ok();
+        let spare_index = spare
+            .as_ref()
+            .and_then(|spare| spare.address().is_none().then_some(spare.index()));
+        let (address, spare_address) =
+            self.authorized_executor_addresses(authorization, operation, index, spare_index)?;
+        self.ensure_active()?;
+        self.store.bind_address(operation, address)?;
+        if let Some((index, address)) = spare_index.zip(spare_address) {
+            self.store.bind_spare_address(index, address)?;
+        }
+        self.notify_change();
+        Ok(address)
+    }
+
+    async fn inspect_reserved_executor(
+        &self,
+        record: &crate::vault::ExecutorRecord,
+        address: Address,
+        assets: &[ExecutorAsset],
+        client: &OperationHttpClient,
+    ) -> Result<std::sync::Arc<crate::desktop::executors::spare::CheckedExecutor>> {
+        if record.issued().is_empty() {
+            self.unused_inspection(record.index(), address, assets, client)
+                .await
+        } else {
+            self.while_active(inspect_for_signing(
+                &self.chain,
+                &self.http,
+                client,
+                address,
+                assets,
+            ))
+            .await
+            .map(|(inspection, observed)| {
+                std::sync::Arc::new(crate::desktop::executors::spare::CheckedExecutor {
+                    inspection,
+                    observed,
+                    revision: None,
+                })
+            })
+        }
     }
 
     /// [`Self::prepare_operation`] with the reservation `reservation` describes. A reservation
@@ -231,92 +351,25 @@ impl ExecutorOwner {
             .accepted_executor_profile()
             .ok_or_else(|| eyre!("executor execution is unavailable for this configuration"))?;
         let profile = delivery.admit_with(profile, allow_sponsored)?;
-        if let ExecutorDelivery::SelfBroadcast { sender, .. } = &delivery
-            && self
-                .vault
-                .list_public_accounts_for_session(&self.view, true)?
-                .iter()
-                .any(|account| {
-                    account.address == *sender
-                        && account.source == crate::vault::PublicAccountSource::HardwareDerived
-                })
-        {
-            return Err(eyre!(
-                "Hardware-native Public accounts cannot pay gas for executor actions. Select a software or imported payer, or a broadcaster."
-            ));
-        }
-        if let (
-            crate::DesktopPrivateSpendAuthorization::HardwareExecutor(hardware),
-            ExecutorDelivery::SelfBroadcast { sender, .. },
-        ) = (authorization, &delivery)
-        {
-            hardware.require_gas_payer(*sender)?;
-        }
+        self.require_delivery_payer(&delivery, authorization)?;
         let record = self.reserve_operation(operation, profile.delegate(), assets, &reservation)?;
-        require_unfinished_operation(&record)?;
-        if record.is_retired() {
-            return Err(eyre!(
-                "executor reservation is retired; select it through recovery"
-            ));
-        }
-        let spare = self
-            .store
-            .reserve_spare(profile.delegate())
-            .inspect_err(|_| {
-                tracing::debug!(target: LOG_TARGET,
-                    "executor spare allocation deferred until the next authorized action"
-                );
-            })
-            .ok();
-        let spare_index = spare
-            .as_ref()
-            .and_then(|spare| spare.address().is_none().then_some(spare.index()));
-        let (address, spare_address) = self.authorized_executor_addresses(
+        let address = self.bind_authorized_addresses(
             authorization,
             operation,
             record.index(),
-            spare_index,
+            profile.delegate(),
         )?;
-        self.ensure_active()?;
-        self.store.bind_address(operation, address)?;
-        if let Some((index, address)) = spare_index.zip(spare_address) {
-            self.store.bind_spare_address(index, address)?;
-        }
-        self.notify_change();
         drop(guard);
-        let result = if record.issued().is_empty() {
-            self.unused_inspection(record.index(), address, assets, client)
-                .await
-        } else {
-            self.while_active(inspect_for_signing(
-                &self.chain,
-                &self.http,
-                client,
-                address,
-                assets,
-            ))
-            .await
-            .map(|(inspection, observed)| {
-                std::sync::Arc::new(crate::desktop::executors::spare::CheckedExecutor {
-                    inspection,
-                    observed,
-                    revision: None,
-                })
-            })
-        };
-        let checked = result?;
+        let checked = self
+            .inspect_reserved_executor(&record, address, assets, client)
+            .await?;
         let inspection = &checked.inspection;
         let observed = checked.observed;
         let _guard = self.lock_activity().await;
         self.ensure_active()?;
         checked.ensure_valid()?;
+        self.require_delivery_payer(&delivery, authorization)?;
         let record = self.reserve_operation(operation, profile.delegate(), assets, &reservation)?;
-        require_unfinished_operation(&record)?;
-        if record.is_retired() {
-            return Err(eyre!(
-                "executor reservation is retired; select it through recovery"
-            ));
-        }
         if record.issued().is_empty()
             && (inspection.activity() != ExecutorActivity::NoObservedActivity
                 || observed.nonce() != U256::ZERO)

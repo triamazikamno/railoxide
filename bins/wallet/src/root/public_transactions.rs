@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
 use gpui::Context;
+use rand::seq::SliceRandom as _;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -140,6 +141,33 @@ impl WalletRoot {
         ))
     }
 
+    pub(super) fn self_broadcast_tracking_context(
+        &self,
+        chain_id: u64,
+        account: &wallet_ops::vault::PublicAccountMetadata,
+    ) -> Result<PublicTransactionTrackingContext, String> {
+        if self.public_transaction_submissions.closed {
+            return Err("Public transaction cleanup is in progress".to_owned());
+        }
+        if self
+            .public_account_for_uuid(Some(&account.public_account_uuid))
+            .is_some_and(|listed| listed.same_signer(account))
+        {
+            return self
+                .public_transaction_tracking_context(chain_id, &account.public_account_uuid);
+        }
+        let (scope, cache) = self
+            .activate_payer_balance(chain_id, account)
+            .ok_or_else(|| "The self-broadcast payer is no longer available".to_owned())?;
+        let spender = self
+            .current_public_balance_scope(chain_id)
+            .ok_or_else(|| "The spending wallet is no longer available".to_owned())?;
+        Ok(self
+            .public_transaction_tracker
+            .context(scope, account.clone(), cache)
+            .with_spender_balance(spender, &self.public_accounts, &self.public_balance_cache))
+    }
+
     pub(super) fn spawn_public_transaction_submission<T: Send + 'static>(
         &mut self,
         chain_id: u64,
@@ -173,6 +201,15 @@ impl WalletRoot {
         }
     }
 
+    pub(super) fn run_queued_public_balance_refreshes(&self, cx: &Context<'_, Self>) {
+        let mut tickets = self.public_balance_cache.take_queued_refreshes();
+        tickets.extend(self.queued_payer_refreshes());
+        tickets.shuffle(&mut rand::rng());
+        for ticket in tickets {
+            self.run_public_balance_refresh(ticket, None, cx);
+        }
+    }
+
     pub(super) fn watch_public_transactions(&self, cx: &Context<'_, Self>) {
         let mut changes = self.public_transaction_tracker.subscribe();
         let mut shutdown = self.root_shutdown.subscribe();
@@ -186,9 +223,7 @@ impl WalletRoot {
                     .update(cx, |root, cx| {
                         root.publish_gateway_desktop_state();
                         if !root.public_transaction_submissions.closed {
-                            for ticket in root.public_balance_cache.take_queued_refreshes() {
-                                root.run_public_balance_refresh(ticket, None, cx);
-                            }
+                            root.run_queued_public_balance_refreshes(cx);
                         }
                         cx.notify();
                     })

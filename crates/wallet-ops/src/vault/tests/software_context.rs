@@ -88,6 +88,45 @@ fn add_passphrase_context_with_ids(
     metadata
 }
 
+#[tokio::test]
+async fn self_broadcast_rejects_an_import_from_a_passphrase_owner_even_with_the_password() {
+    let (root, db, store) = desktop_store_with_vault();
+    let spender = Arc::new(import_wallet_with_metadata(&store, "base", "Base"));
+    let metadata = add_passphrase_context(&store, &db, spender.wallet_id());
+    let child = store
+        .load_view_session(TEST_PASSWORD, &metadata.wallet_uuid)
+        .unwrap();
+    let payer = store
+        .import_public_account(TEST_PASSWORD, &child, IMPORT_PRIVATE_KEY_ONE, None, false)
+        .unwrap();
+    assert_eq!(
+        store.additional_self_broadcast_accounts(&spender).unwrap(),
+        [] as [PublicAccountMetadata; 0]
+    );
+    let selection = crate::desktop::SelfBroadcastPayer {
+        vault_store: &store,
+        view_session: &spender,
+        account: &payer,
+        chain_id: 1,
+    };
+    assert!(
+        selection
+            .admit(
+                Some(TEST_PASSWORD),
+                None,
+                None,
+                None,
+                None,
+                crate::OperationHttpClient::direct_for_tests(),
+            )
+            .await
+            .is_err()
+    );
+    drop(store);
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn protected_seed_session_binds_context_and_vault_session_and_is_one_use() {
     let created = create_with_params(TEST_PASSWORD, test_kdf()).expect("create vault");

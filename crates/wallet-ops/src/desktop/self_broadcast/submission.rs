@@ -3,15 +3,12 @@ use super::*;
 pub(in crate::desktop) async fn submit_self_broadcast_plan(
     activity: Option<&ActivitySubmission>,
     transaction_tracking: Option<&crate::PublicTransactionTrackingContext>,
-    chain_id: u64,
+    payer: SelfBroadcastPayer<'_>,
     effective_chain: &settings::EffectiveChainConfig,
-    view_session: &vault::DesktopViewSession,
-    vault_store: &vault::DesktopVaultStore,
     vault_password: Option<&str>,
     protected_seed_session: Option<&vault::ProtectedSoftwareSeedSession>,
     spend_authorization: Option<DesktopPrivateSpendAuthorization>,
     trezor_pin_matrix_provider: Option<HardwareTrezorPinMatrixProvider>,
-    public_account_uuid: String,
     session: Arc<WalletSession>,
     transaction: TransactionRequest,
     pending_spent_inputs: Vec<Utxo>,
@@ -23,11 +20,10 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    let chain_id = payer.chain_id;
     let chain = effective_desktop_chain_config(chain_id, effective_chain)?;
-    let gas_payer = self_broadcast_gas_payer(vault_store, view_session, &public_account_uuid)?;
-    if let Some(activity) = activity {
-        activity.set_gas_payer(gas_payer);
-    }
+    let account = payer.account;
+    let gas_payer = account.address;
     // The pools resolve here, before the outer transaction is signed, isolated over `client`.
     let sensitive_route = chain
         .rpc_route
@@ -41,53 +37,19 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
             .isolated(client.clone()),
         http,
     );
-    let signer =
-        if let Some(authorization @ DesktopPrivateSpendAuthorization::HardwareExecutor(hardware)) =
-            spend_authorization.as_ref()
-            && hardware.is_gas_payment_for(&public_account_uuid)
-        {
-            let account = vault_store
-                .list_public_accounts_for_session(view_session, true)?
-                .into_iter()
-                .find(|account| {
-                    account.public_account_uuid == public_account_uuid
-                        && account.is_available_on_chain(chain_id)
-                })
-                .ok_or_else(|| eyre!("reviewed gas payer is unavailable"))?;
-            let owner = session
-                .executor_owner()
-                .ok_or_else(|| eyre!("Open the owning wallet and chain before signing"))?;
-            let (signer, guard) = Box::pin(owner.admit_authorized_gas_signer(
-                view_session,
-                &account,
-                authorization,
-                client,
-            ))
-            .await?;
-            VaultedPublicSigner::Executor(signer, guard)
-        } else {
-            admitted_public_signer(
-                vault_store,
-                view_session,
-                vault_password,
-                &public_account_uuid,
-                protected_seed_session,
-                None,
-                trezor_pin_matrix_provider,
-                session.executor_owner().as_ref(),
-                chain_id,
-                client,
-            )
-            .await?
-        };
+    let signer = payer
+        .admit(
+            vault_password,
+            protected_seed_session,
+            spend_authorization.as_ref(),
+            trezor_pin_matrix_provider,
+            session.executor_owner().as_ref(),
+            client,
+        )
+        .await?;
     // Gas-signer admission is the last consumer of the private/executor approval.
     drop(spend_authorization);
-    signer.while_active(async {
-    if signer.address() != gas_payer {
-        return Err(eyre!(
-            "selected public account signer address does not match account metadata"
-        ));
-    }
+    signer.inner.while_active(async {
     let executor = if let Some(owner) = session.executor_owner() {
         owner
             .transaction_identity(&transaction)?
@@ -238,7 +200,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                         let tx = self_broadcast_outcome_with_executor_state(tx, executor.as_ref());
                         return Ok(DesktopSelfBroadcastResult {
                             chain_id,
-                            public_account_uuid,
+                            public_account_uuid: account.public_account_uuid.clone(),
                             gas_payer,
                             gas_limit: winner.gas_limit,
                             rpc_gas_price: winner.rpc_gas_price,
@@ -455,7 +417,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_attempt(
     preflight: SelfBroadcastPreflight,
     query_rpc_pool: &QueryRpcPool,
     network_mode: WalletNetworkMode,
-    signer: &VaultedPublicSigner,
+    signer: &SelfBroadcastSigner<'_>,
     session: &WalletSession,
     pending_spent_inputs: &[Utxo],
     event_tx: Option<&SelfBroadcastSessionEventSender>,
@@ -510,26 +472,4 @@ pub(in crate::desktop) async fn submit_self_broadcast_attempt(
         ),
     );
     Ok(())
-}
-
-pub(in crate::desktop) fn self_broadcast_gas_payer(
-    vault_store: &vault::DesktopVaultStore,
-    view_session: &vault::DesktopViewSession,
-    public_account_uuid: &str,
-) -> Result<Address> {
-    self_broadcast_gas_payer_account(vault_store, view_session, public_account_uuid)
-        .map(|account| account.address)
-}
-
-pub(in crate::desktop) fn self_broadcast_gas_payer_account(
-    vault_store: &vault::DesktopVaultStore,
-    view_session: &vault::DesktopViewSession,
-    public_account_uuid: &str,
-) -> Result<vault::PublicAccountMetadata> {
-    vault_store
-        .list_active_public_accounts_for_session(view_session)
-        .wrap_err("load active public accounts")?
-        .into_iter()
-        .find(|account| account.public_account_uuid == public_account_uuid)
-        .ok_or_else(|| eyre!("selected gas payer is not an active Public account"))
 }

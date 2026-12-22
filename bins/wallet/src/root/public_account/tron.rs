@@ -36,6 +36,7 @@ use super::{next_public_account_label_number, public_account_display_label};
 use crate::root::device_auth::masked_input_with_device_auth;
 use crate::root::dialogs::PublicAccountDialogKind;
 use crate::root::public_action::format_gas_limit;
+use crate::root::public_balances::isolated_read_jitter;
 use crate::root::vault::vault_error_kind;
 use crate::root::{SelectedNetwork, WalletRoot, format_report_chain};
 
@@ -428,12 +429,15 @@ impl WalletRoot {
         ticket: PublicBalanceRefreshTicket,
         cx: &Context<'_, Self>,
     ) {
-        Self::run_balance_follow_up(
-            self.tron_public.balance_cache.clone(),
-            ticket,
-            cx,
-            |root, ticket, cx| root.run_tron_balance_refresh(ticket, cx),
-        );
+        let cache = self.tron_public.balance_cache.clone();
+        let delay = isolated_read_jitter();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            Self::apply_balance_ticket(&this, cx, &cache, ticket, |root, ticket, cx| {
+                root.run_tron_balance_refresh(ticket, cx);
+            });
+        })
+        .detach();
     }
 
     pub(in crate::root) fn apply_tron_balance_refresh_result(

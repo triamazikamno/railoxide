@@ -226,6 +226,20 @@ fn sponsorship_summary_requires_fresh_explicit_review_without_warning_notes() {
     assert!(!spend_authorization_can_use_cached_password(&summary));
 }
 
+fn sponsored_signer() -> PublicAccountMetadata {
+    PublicAccountMetadata {
+        public_account_uuid: "sponsored-signer".to_string(),
+        address: Address::from([0x44; 20]),
+        label: None,
+        source: PublicAccountSource::Imported,
+        scope: PublicAccountScope::Global,
+        derivation_index: None,
+        hardware_descriptor: None,
+        status: PublicAccountStatus::Active,
+        display_order: 0,
+    }
+}
+
 fn sponsored_balance_snapshot(amount: PublicBalanceAmount) -> PublicBalanceSnapshot {
     PublicBalanceSnapshot {
         chain_id: 1,
@@ -234,17 +248,7 @@ fn sponsored_balance_snapshot(amount: PublicBalanceAmount) -> PublicBalanceSnaps
             observed_at: None,
             refreshed_at: None,
             observed_block: None,
-            account: PublicAccountMetadata {
-                public_account_uuid: "sponsored-signer".to_string(),
-                address: Address::from([0x44; 20]),
-                label: None,
-                source: PublicAccountSource::Imported,
-                scope: PublicAccountScope::Global,
-                derivation_index: None,
-                hardware_descriptor: None,
-                status: PublicAccountStatus::Active,
-                display_order: 0,
-            },
+            account: sponsored_signer(),
             balances: vec![PublicBalanceEntry {
                 asset: PublicBalanceAsset {
                     id: PublicAssetId::Native,
@@ -597,6 +601,7 @@ fn sponsored_result(
         .expect("sponsorship payment");
     wallet_ops::DesktopSponsoredSelfBroadcastResult {
         prepared: wallet_ops::PreparedSponsoredCall {
+            payer: Arc::new(sponsored_signer()),
             chain_id: 1,
             action: SponsoredActionKind::Send,
             authorization: wallet_ops::sponsored_authorization(
@@ -607,7 +612,7 @@ fn sponsored_result(
                 payment,
                 1,
                 1,
-                Address::ZERO,
+                sponsored_signer().address,
             ),
             transaction_count: 1,
             input_count: 1,

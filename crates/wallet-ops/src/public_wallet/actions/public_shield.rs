@@ -9,6 +9,47 @@ pub async fn submit_public_shield(
     submit_public_shield_with_progress(request, http, client, |_| {}).await
 }
 
+async fn admit_shield_signer(
+    request: &mut PublicShieldRequest,
+    client: &OperationHttpClient,
+) -> Result<VaultedPublicSigner> {
+    if request.native_preparation.is_some()
+        && let Some(authorization @ crate::DesktopPrivateSpendAuthorization::HardwareExecutor(_)) =
+            request.authorization.as_ref()
+    {
+        // A Ledger or Trezor wallet approves the stealth account's execution with its payer.
+        let payer = request
+            .vault_store
+            .list_public_accounts_for_session(&request.view_session, true)?
+            .into_iter()
+            .find(|account| account.public_account_uuid == request.public_account_uuid)
+            .ok_or_else(|| eyre!("reviewed gas payer is unavailable"))?;
+        admitted_gas_payer_signer(
+            &request.vault_store,
+            &request.view_session,
+            authorization,
+            &payer,
+            request.executor_owner.as_ref(),
+            request.chain_id,
+            client,
+        )
+        .await
+    } else {
+        admitted_public_signer_authorized(
+            &request.vault_store,
+            &request.view_session,
+            request.authorization.as_ref(),
+            &request.public_account_uuid,
+            request.trezor_app_passphrase.take(),
+            request.trezor_pin_matrix_provider.take(),
+            request.executor_owner.as_ref(),
+            request.chain_id,
+            client,
+        )
+        .await
+    }
+}
+
 pub async fn submit_public_shield_with_progress(
     mut request: PublicShieldRequest,
     http: &HttpContext,
@@ -59,35 +100,7 @@ pub async fn submit_public_shield_with_progress(
     let pools = public_action_pools(&chain.rpc_route, http, client)?;
     let token = public_shield_token(request.asset, &chain)?;
     let addr_data = public_shield_recipient(&request.view_session)?;
-    let signer = if native_prepared
-        && let Some(authorization @ crate::DesktopPrivateSpendAuthorization::HardwareExecutor(_)) =
-            request.authorization.as_ref()
-    {
-        // A Ledger or Trezor wallet approves the stealth account's execution with its payer.
-        admitted_gas_payer_signer(
-            &request.vault_store,
-            &request.view_session,
-            authorization,
-            &request.public_account_uuid,
-            request.executor_owner.as_ref(),
-            request.chain_id,
-            client,
-        )
-        .await?
-    } else {
-        admitted_public_signer_authorized(
-            &request.vault_store,
-            &request.view_session,
-            request.authorization.as_ref(),
-            &request.public_account_uuid,
-            request.trezor_app_passphrase.take(),
-            request.trezor_pin_matrix_provider.take(),
-            request.executor_owner.as_ref(),
-            request.chain_id,
-            client,
-        )
-        .await?
-    };
+    let signer = admit_shield_signer(&mut request, client).await?;
     if let Some(preparation) = request.native_preparation.clone() {
         return Box::pin(submit_stealth_native_shield(
             request,

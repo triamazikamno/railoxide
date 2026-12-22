@@ -408,7 +408,10 @@
 //!   Self-broadcast funded by private sponsorship, on a network that offers it (Ethereum by
 //!   default), whose estimate card shows too little private wrapped native token for its fees:
 //!   0 available, 0.01 required. No gas quote is requested on open, so Max fee and Max tip
-//!   initially read unavailable. Refresh requests a live gas quote. `submitted` is the stand-in
+//!   initially read unavailable. Refresh requests a live gas quote. `payers` opens Self-broadcast
+//!   with Public balance and offers 15 stand-in imported accounts from two other wallets when
+//!   opted in. Use a scratch wallet without Public accounts to see the empty local picker.
+//!   The stand-ins have no balance or signing authority. `submitted` is the stand-in
 //!   estimate accepted by a broadcaster, whose button reads Submitted and is disabled. In both
 //!   forms, View status does nothing because this fixture does not create submission progress.
 //!   The forms' scheduled broadcaster and sponsorship estimates don't run, and sync snapshots
@@ -889,6 +892,8 @@ enum Delivery {
     PinConflict,
     /// Self-broadcast funded by private sponsorship, short of wrapped native token.
     Sponsored,
+    /// Self-broadcast with stand-in payers in other wallets.
+    Payers,
     /// The broadcaster accepted the submission.
     Submitted,
 }

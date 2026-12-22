@@ -1,6 +1,33 @@
-use super::*;
+use super::{
+    Address, Arc, ChainUtxoState, Context, DeliveryFormKind, SelfBroadcastGasFeeQuote,
+    SponsoredAssetFee, SponsoredFundingEstimateState, U256, UnshieldAssetKey, WalletRoot,
+    effective_fee_handling_mode, enabled_native_top_up_plan, expected_eip1559_fee_per_gas,
+    parse_address, parse_railgun_recipient, parse_send_amount, parse_unshield_amount,
+    quote_sponsored_send_authorization_limit, quote_sponsored_unshield_authorization_limit,
+    self_broadcast_initial_gas_values, self_broadcast_native_balance_amount,
+    sponsored_estimate_failure_state, sponsored_estimate_from_authorization_limit,
+    sponsored_incentive_from_text, unshield_form_max_entered_amount,
+    unshield_protocol_fee_amount_for_fee_mode,
+};
 
 impl WalletRoot {
+    pub(in crate::root) fn sponsored_signer_credit(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+    ) -> Option<(Address, U256)> {
+        let signer = self
+            .form_gas_payer_account(kind, key)
+            .filter(|account| wallet_ops::sponsored_signer_eligible(&account.source))?;
+        let uuid = &signer.public_account_uuid;
+        let balance = self_broadcast_native_balance_amount(
+            self.payer_balance_snapshot(key.chain_id, uuid).as_deref(),
+            key.chain_id,
+            uuid,
+        );
+        Some((signer.address, balance))
+    }
+
     pub(super) fn start_sponsored_send_estimate(
         &mut self,
         key: UnshieldAssetKey,
@@ -75,12 +102,8 @@ impl WalletRoot {
             .unwrap_or_else(|| SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas));
         let expected_fee_per_gas =
             expected_eip1559_fee_per_gas(gas_quote, max_fee_per_gas, max_priority_fee_per_gas);
-        let Some(signer) = self
-            .selected_self_broadcast_gas_payer_account(
-                form.self_broadcast_gas_payer_uuid.as_deref(),
-            )
-            .filter(|account| wallet_ops::sponsored_signer_eligible(&account.source))
-            .map(|account| account.address)
+        let Some((signer, signer_native_balance_snapshot)) =
+            self.sponsored_signer_credit(DeliveryFormKind::Send, key)
         else {
             self.clear_sponsored_funding_estimate_if_current(
                 DeliveryFormKind::Send,
@@ -90,16 +113,6 @@ impl WalletRoot {
             );
             return;
         };
-        let signer_native_balance_snapshot =
-            form.self_broadcast_gas_payer_uuid
-                .as_deref()
-                .map_or(U256::ZERO, |uuid| {
-                    self_broadcast_native_balance_amount(
-                        self.public_balance_snapshot.as_deref(),
-                        asset.chain_id,
-                        uuid,
-                    )
-                });
         let Some(effective_chain) = self.effective_chain_configs.get(asset.chain_id).cloned()
         else {
             self.clear_sponsored_funding_estimate_if_current(
@@ -252,12 +265,8 @@ impl WalletRoot {
             .unwrap_or_else(|| SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas));
         let expected_fee_per_gas =
             expected_eip1559_fee_per_gas(gas_quote, max_fee_per_gas, max_priority_fee_per_gas);
-        let Some(signer) = self
-            .selected_self_broadcast_gas_payer_account(
-                form.self_broadcast_gas_payer_uuid.as_deref(),
-            )
-            .filter(|account| wallet_ops::sponsored_signer_eligible(&account.source))
-            .map(|account| account.address)
+        let Some((signer, signer_native_balance_snapshot)) =
+            self.sponsored_signer_credit(DeliveryFormKind::Unshield, key)
         else {
             self.clear_sponsored_funding_estimate_if_current(
                 DeliveryFormKind::Unshield,
@@ -267,16 +276,6 @@ impl WalletRoot {
             );
             return;
         };
-        let signer_native_balance_snapshot =
-            form.self_broadcast_gas_payer_uuid
-                .as_deref()
-                .map_or(U256::ZERO, |uuid| {
-                    self_broadcast_native_balance_amount(
-                        self.public_balance_snapshot.as_deref(),
-                        asset.chain_id,
-                        uuid,
-                    )
-                });
         let Some(effective_chain) = self.effective_chain_configs.get(asset.chain_id).cloned()
         else {
             self.clear_sponsored_funding_estimate_if_current(

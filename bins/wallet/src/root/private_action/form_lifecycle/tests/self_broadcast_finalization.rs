@@ -169,3 +169,104 @@ fn close(root: &Entity<WalletRoot>, cx: &mut gpui::VisualTestContext) {
         root.close_private_broadcaster_progress_dialog(window, cx);
     });
 }
+
+fn queue_unshield_payer_refresh(
+    root: &mut WalletRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, WalletRoot>,
+) -> UnshieldAssetKey {
+    use crate::root::tests::public_accounts;
+
+    let (_, payer) = public_accounts::add_payer_wallet(root);
+    public_accounts::use_offline_payer_chain(root);
+    root.publish_gateway_desktop_state();
+    let asset = UnshieldAsset {
+        chain_id: 1,
+        token: Address::repeat_byte(0x55),
+        label: "WETH".into(),
+        decimals: Some(18),
+        total: U256::from(1_000),
+        poi_verified_total: U256::from(1_000),
+        max_batched: U256::from(1_000),
+        icon_path: None,
+    };
+    let key = UnshieldAssetKey::from_asset(&asset);
+    root.open_unshield_form(asset, window, cx);
+    let form = root.unshield_forms.get_mut(&key).unwrap();
+    form.delivery_mode = DeliveryMode::SelfBroadcast;
+    form.include_other_wallets = true;
+    form.unwrap = true;
+    form.self_broadcast_gas_payer_uuid = Some(Arc::from(payer.public_account_uuid.as_str()));
+    root.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
+    let (scope, cache) = root.activate_payer_balance(1, &payer).unwrap();
+    cache.invalidate_account(&scope, &payer, false, Some(12));
+    key
+}
+
+#[gpui::test]
+fn viewing_stealth_account_after_revert_retires_payer_reads(cx: &mut gpui::TestAppContext) {
+    use crate::root::tests::{test_self_broadcast_result, wallet_view_root};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+
+    let path = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(path.path(), &runtime, cx);
+    let (session, sessions) = start_ready_chain(&root, &runtime, cx);
+    let kind = DeliveryFormKind::Unshield;
+    let key = root.update_in(cx, |root, window, cx| {
+        let key = queue_unshield_payer_refresh(root, window, cx);
+        root.start_private_self_broadcast_progress(
+            kind,
+            key,
+            1,
+            "WETH".into(),
+            None,
+            "0xabc".into(),
+            None,
+            "Payer".into(),
+            false,
+            None,
+            None,
+        );
+        let operation = wallet_ops::vault::ExecutorOperationId::random().unwrap();
+        let target = crate::root::stealth_accounts::StealthAccountTarget::new(&session, operation);
+        root.private_broadcaster_progress
+            .as_mut()
+            .unwrap()
+            .stealth_account = Some(target);
+        root.finish_private_self_broadcast_progress(
+            kind,
+            key,
+            1,
+            wallet_ops::TransactionGenerationStage::WaitingForSelfBroadcastReceipt,
+            test_self_broadcast_result(false),
+            cx,
+        );
+        root.show_private_broadcaster_progress_dialog(window, cx);
+        key
+    });
+    cx.run_until_parked();
+    let position = cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .find_by_label("View stealth account")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(position, gpui::Modifiers::none());
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert!(!root.unshield_forms.contains_key(&key));
+        assert!(root.balance_reads.payers.borrow().is_empty());
+        assert!(root.queued_payer_refreshes().is_empty());
+    });
+    runtime.block_on(async {
+        session.stop().await.unwrap();
+        sessions.shutdown().await;
+    });
+    crate::root::tests::public_accounts::drain_payer_estimates(&runtime, cx);
+}

@@ -289,7 +289,12 @@ fn sponsored_route_executor(
     ) {
         (None, None, SponsoredRoute::Direct) => Ok(None),
         (Some(executor), Some((operation, _)), SponsoredRoute::Executor { .. })
-            if executor.operation() == operation =>
+            if executor.operation() == operation
+                && matches!(
+                    executor.delivery(),
+                    crate::ExecutorDelivery::SelfBroadcast { payer, sponsored: true }
+                        if payer.same_signer(&prepared.payer)
+                ) =>
         {
             Ok(Some(executor))
         }
@@ -334,6 +339,25 @@ fn sponsored_signing_binding(
     Ok(Some((owner, identity)))
 }
 
+/// Before exposing a signer to RPCs, check both the authorized address and the
+/// specific account that may sign for it. Apply this again to a prepared call.
+pub(crate) fn validate_sponsored_payer<'a>(
+    vault_store: &'a vault::DesktopVaultStore,
+    view_session: &'a Arc<vault::DesktopViewSession>,
+    payer: &'a vault::PublicAccountMetadata,
+    chain_id: u64,
+    gateway_origin: Option<&str>,
+    authorized_signer: Address,
+) -> Result<SelfBroadcastPayer<'a>> {
+    if !sponsored_signer_eligible(&payer.source) {
+        return Err(SponsorshipError::SignerIneligible.into());
+    }
+    if payer.address != authorized_signer {
+        return Err(SponsorshipError::AuthorizationMismatch.into());
+    }
+    SelfBroadcastPayer::for_action(vault_store, view_session, payer, chain_id, gateway_origin)
+}
+
 pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
     mut request: DesktopPreparedSponsoredSelfBroadcastRequest,
     activity: Option<&ActivitySubmission>,
@@ -352,18 +376,16 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
     if request.prepared.authorization.delivery != PrivateDeliveryMode::SelfBroadcast {
         return Err(SponsorshipError::DeliveryUnsupported.into());
     }
-    let reserved = sponsored_route_executor(request.executor.take(), &request.prepared)?;
-
-    let signer_address = self_broadcast_gas_payer(
+    let signer_address = request.prepared.authorization.signer;
+    let signer_account = validate_sponsored_payer(
         &request.vault_store,
         &request.view_session,
-        &request.public_account_uuid,
+        &request.prepared.payer,
+        request.chain_id,
+        None,
+        signer_address,
     )?;
-    if signer_address != request.prepared.authorization.signer {
-        return Err(eyre!(
-            "selected sponsored signer does not match the authorized signer"
-        ));
-    }
+    let reserved = sponsored_route_executor(request.executor.take(), &request.prepared)?;
     let payer = request
         .effective_chain
         .require_railgun()?
@@ -394,46 +416,21 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
 
     let vault_password = request.vault_password.take();
     let gas_payer_authorization = request.gas_payer_authorization.take();
-    let signer =
-        if let Some(authorization @ DesktopPrivateSpendAuthorization::HardwareExecutor(_)) =
-            gas_payer_authorization.as_ref()
-        {
-            // A hardware wallet's executor approval carries the reviewed payer it was given.
-            Box::pin(crate::public_wallet::admitted_gas_payer_signer(
-                &request.vault_store,
-                &request.view_session,
-                authorization,
-                &request.public_account_uuid,
-                request.session.executor_owner().as_ref(),
-                request.chain_id,
-                client,
-            ))
-            .await?
-        } else {
-            admitted_public_signer(
-                &request.vault_store,
-                &request.view_session,
-                vault_password.as_ref().map(|password| password.as_str()),
-                &request.public_account_uuid,
-                request.protected_software_seed_session.as_deref(),
-                None,
-                request.trezor_pin_matrix_provider,
-                request.session.executor_owner().as_ref(),
-                request.chain_id,
-                client,
-            )
-            .await?
-        };
+    let signer = Box::pin(signer_account.admit(
+        vault_password.as_deref().map(String::as_str),
+        request.protected_software_seed_session.as_deref(),
+        gas_payer_authorization.as_ref(),
+        request.trezor_pin_matrix_provider,
+        request.session.executor_owner().as_ref(),
+        client,
+    ))
+    .await?;
     // Gas-signer admission is the last consumer of the executor approval and payer password.
     drop(gas_payer_authorization);
     drop(vault_password);
     signer
+        .inner
         .while_active(async {
-            if signer.address() != signer_address {
-                return Err(eyre!(
-                    "selected public account signer address does not match account metadata"
-                ));
-            }
             let authorization = request.prepared.authorization;
             // Kept as prepared, so an executor's delegation authorization stays on it.
             let tx_req = self_broadcast_transaction_request(
@@ -476,7 +473,10 @@ pub(in crate::desktop) async fn submit_prepared_sponsored_self_broadcast(
                     }
                 }
             };
-            emit_refreshed_self_broadcast_hardware_session(request.event_tx.as_ref(), &signer);
+            emit_refreshed_self_broadcast_hardware_session(
+                request.event_tx.as_ref(),
+                &signer.inner,
+            );
             update_transaction_generation_stage(
                 request.progress_tx.as_ref(),
                 TransactionGenerationStage::WaitingForSelfBroadcastReceipt,

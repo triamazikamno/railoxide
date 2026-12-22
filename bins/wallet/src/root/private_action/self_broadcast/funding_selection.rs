@@ -1,4 +1,5 @@
 use super::*;
+use wallet_ops::vault::PublicAccountScope;
 
 impl WalletRoot {
     pub(in crate::root) fn set_self_broadcast_funding_mode(
@@ -6,7 +7,6 @@ impl WalletRoot {
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
         funding: SelfBroadcastFundingMode,
-        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match kind {
@@ -31,7 +31,7 @@ impl WalletRoot {
             }
         }
         // Sponsorship offers fewer signers; an ineligible selection stays unoffered, not swapped.
-        self.sync_self_broadcast_gas_payer_selects(window, cx);
+        self.sync_self_broadcast_gas_payer_selects(cx);
         self.debounce_sponsored_funding_estimate(kind, key, cx);
     }
 
@@ -110,66 +110,21 @@ impl WalletRoot {
 
     pub(in crate::root) fn active_self_broadcast_gas_payer_accounts(
         &self,
+        chain_id: u64,
     ) -> Vec<PublicAccountMetadata> {
         let accounts = self
             .public_accounts
             .iter()
             .filter(|account| {
                 account.status == PublicAccountStatus::Active
-                    && account.is_available_on_chain(self.last_evm_chain)
+                    && account.is_available_on_chain(chain_id)
             })
             .cloned();
         // Debug UI fixture: `sponsored-signers` adds a Ledger and a stealth account.
         #[cfg(debug_assertions)]
-        let accounts = accounts.chain(
-            crate::root::private_swap::ui_fixture_sponsored_signer_accounts(self.last_evm_chain),
-        );
+        let accounts = accounts
+            .chain(crate::root::private_swap::ui_fixture_sponsored_signer_accounts(chain_id));
         accounts.collect()
-    }
-
-    /// The active accounts the form's signer picker offers for its selected funding.
-    pub(in crate::root) fn self_broadcast_form_gas_payer_accounts(
-        &self,
-        kind: DeliveryFormKind,
-        key: UnshieldAssetKey,
-    ) -> Vec<PublicAccountMetadata> {
-        let funding = match kind {
-            DeliveryFormKind::Send => self
-                .send_forms
-                .get(&key)
-                .map(|form| form.self_broadcast_funding),
-            DeliveryFormKind::Unshield => self
-                .unshield_forms
-                .get(&key)
-                .map(|form| form.self_broadcast_funding),
-        };
-        self_broadcast_gas_payer_accounts_for_funding(
-            self.active_self_broadcast_gas_payer_accounts(),
-            effective_self_broadcast_funding_mode(
-                self.effective_chain_configs.get(key.chain_id),
-                funding.unwrap_or(SelfBroadcastFundingMode::PublicBalance),
-            ),
-        )
-    }
-
-    pub(in crate::root) fn default_self_broadcast_gas_payer_uuid(&self) -> Option<Arc<str>> {
-        default_self_broadcast_gas_payer_uuid(&self.active_self_broadcast_gas_payer_accounts())
-    }
-
-    pub(in crate::root) fn new_self_broadcast_gas_payer_select(
-        &self,
-        chain_id: u64,
-        selected_uuid: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Entity<SelectState<FullWidthSelectItems<SelfBroadcastGasPayerSelectItem>>> {
-        let accounts = self.active_self_broadcast_gas_payer_accounts();
-        let items = self_broadcast_gas_payer_select_items(&accounts, chain_id, &cx.weak_entity());
-        let selected_index = self_broadcast_gas_payer_select_index(&items, selected_uuid);
-        cx.new(|cx| {
-            SelectState::new(FullWidthSelectItems::new(items), selected_index, window, cx)
-                .searchable(true)
-        })
     }
 
     pub(in crate::root) fn new_private_action_asset_select(
@@ -198,61 +153,51 @@ impl WalletRoot {
 
     pub(in crate::root) fn sync_self_broadcast_gas_payer_selects(
         &mut self,
-        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let active = self.active_self_broadcast_gas_payer_accounts();
-        let chains = &self.effective_chain_configs;
-        let form_accounts = |chain_id, funding| {
-            self_broadcast_gas_payer_accounts_for_funding(
-                active.clone(),
-                effective_self_broadcast_funding_mode(chains.get(chain_id), funding),
+        for (kind, key) in self.payer_form_keys().collect::<Vec<_>>() {
+            self.sync_payer_choices(kind, key, cx);
+        }
+    }
+
+    fn payer_form_keys(&self) -> impl Iterator<Item = (DeliveryFormKind, UnshieldAssetKey)> {
+        self.send_forms
+            .keys()
+            .map(|key| (DeliveryFormKind::Send, *key))
+            .chain(
+                self.unshield_forms
+                    .keys()
+                    .map(|key| (DeliveryFormKind::Unshield, *key)),
             )
+    }
+
+    pub(in crate::root) fn gas_payer_owner_label(
+        &self,
+        account: &PublicAccountMetadata,
+    ) -> Option<&str> {
+        let PublicAccountScope::PrivateWallet { wallet_uuid } = &account.scope else {
+            return Some("Global");
         };
-        let mut changed = Vec::new();
-        for (key, form) in &mut self.send_forms {
-            let accounts = form_accounts(form.asset.chain_id, form.self_broadcast_funding);
-            let selected = normalized_self_broadcast_gas_payer_uuid(
-                form.self_broadcast_gas_payer_uuid.as_ref(),
-                &active,
-                &accounts,
-            );
-            if form.self_broadcast_gas_payer_uuid != selected {
-                changed.push((DeliveryFormKind::Send, *key));
-            }
-            form.self_broadcast_gas_payer_uuid.clone_from(&selected);
-            sync_self_broadcast_gas_payer_select_entity(
-                &form.self_broadcast_gas_payer_select,
-                &accounts,
-                form.asset.chain_id,
-                selected.as_ref(),
-                window,
-                cx,
-            );
+        #[cfg(debug_assertions)]
+        if let Some(label) = Self::ui_fixture_payer_label(wallet_uuid) {
+            return Some(label);
         }
-        for (key, form) in &mut self.unshield_forms {
-            let accounts = form_accounts(form.asset.chain_id, form.self_broadcast_funding);
-            let selected = normalized_self_broadcast_gas_payer_uuid(
-                form.self_broadcast_gas_payer_uuid.as_ref(),
-                &active,
-                &accounts,
-            );
-            if form.self_broadcast_gas_payer_uuid != selected {
-                changed.push((DeliveryFormKind::Unshield, *key));
-            }
-            form.self_broadcast_gas_payer_uuid.clone_from(&selected);
-            sync_self_broadcast_gas_payer_select_entity(
-                &form.self_broadcast_gas_payer_select,
-                &accounts,
-                form.asset.chain_id,
-                selected.as_ref(),
-                window,
-                cx,
-            );
+        self.wallet_metadata
+            .iter()
+            .find(|wallet| wallet.wallet_uuid == *wallet_uuid)
+            .map(|wallet| wallet.label.as_str())
+    }
+
+    pub(super) fn additional_payers(&self) -> Vec<PublicAccountMetadata> {
+        #[cfg(debug_assertions)]
+        if let Some(accounts) = Self::ui_fixture_additional_payers() {
+            return accounts;
         }
-        for (kind, key) in changed {
-            self.debounce_sponsored_funding_estimate(kind, key, cx);
-        }
+        self.vault_store
+            .as_ref()
+            .zip(self.view_session.as_ref())
+            .and_then(|(store, view)| store.additional_self_broadcast_accounts(view).ok())
+            .unwrap_or_default()
     }
 
     pub(in crate::root) fn revalidate_sponsored_estimates_for_public_balance_change(
@@ -261,87 +206,24 @@ impl WalletRoot {
         current: &PublicBalanceSnapshot,
         cx: &mut Context<'_, Self>,
     ) {
-        let mut changed = Vec::new();
-        for (key, form) in &self.send_forms {
-            if !form.generating
-                && form.asset.chain_id == current.chain_id
-                && form.delivery_mode == DeliveryMode::SelfBroadcast
-                && form.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
-                && form
-                    .self_broadcast_gas_payer_uuid
-                    .as_deref()
-                    .is_some_and(|uuid| {
-                        sponsored_signer_balance_snapshot_changed(
-                            previous,
-                            current,
-                            current.chain_id,
-                            uuid,
-                        )
+        let changed = self
+            .payer_form_keys()
+            .filter(|(kind, key)| {
+                key.chain_id == current.chain_id
+                    && self.payer_form(*kind, *key).is_some_and(|form| {
+                        form.sponsored_signer().is_some_and(|id| {
+                            sponsored_signer_balance_snapshot_changed(
+                                previous,
+                                current,
+                                key.chain_id,
+                                id,
+                            )
+                        })
                     })
-            {
-                changed.push((DeliveryFormKind::Send, *key));
-            }
-        }
-        for (key, form) in &self.unshield_forms {
-            if !form.generating
-                && form.asset.chain_id == current.chain_id
-                && form.delivery_mode == DeliveryMode::SelfBroadcast
-                && form.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
-                && form
-                    .self_broadcast_gas_payer_uuid
-                    .as_deref()
-                    .is_some_and(|uuid| {
-                        sponsored_signer_balance_snapshot_changed(
-                            previous,
-                            current,
-                            current.chain_id,
-                            uuid,
-                        )
-                    })
-            {
-                changed.push((DeliveryFormKind::Unshield, *key));
-            }
-        }
+            })
+            .collect::<Vec<_>>();
         for (kind, key) in changed {
             self.revalidate_sponsored_funding_estimate(kind, key, cx);
-        }
-    }
-
-    pub(in crate::root) fn sync_self_broadcast_gas_payer_select(
-        &mut self,
-        kind: DeliveryFormKind,
-        key: UnshieldAssetKey,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let accounts = self.self_broadcast_form_gas_payer_accounts(kind, key);
-        match kind {
-            DeliveryFormKind::Send => {
-                let Some(form) = self.send_forms.get_mut(&key) else {
-                    return;
-                };
-                sync_self_broadcast_gas_payer_select_entity(
-                    &form.self_broadcast_gas_payer_select,
-                    &accounts,
-                    form.asset.chain_id,
-                    form.self_broadcast_gas_payer_uuid.as_ref(),
-                    window,
-                    cx,
-                );
-            }
-            DeliveryFormKind::Unshield => {
-                let Some(form) = self.unshield_forms.get_mut(&key) else {
-                    return;
-                };
-                sync_self_broadcast_gas_payer_select_entity(
-                    &form.self_broadcast_gas_payer_select,
-                    &accounts,
-                    form.asset.chain_id,
-                    form.self_broadcast_gas_payer_uuid.as_ref(),
-                    window,
-                    cx,
-                );
-            }
         }
     }
 

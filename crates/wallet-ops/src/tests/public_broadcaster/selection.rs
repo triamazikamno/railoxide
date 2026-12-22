@@ -156,7 +156,11 @@ fn executor_delivery_targets_the_broadcasters_listed_delegate() {
         assert_eq!(admitted, target);
     }
     let self_broadcast = crate::ExecutorDelivery::SelfBroadcast {
-        sender: address(0x24),
+        payer: Box::new(public_account(
+            "payer",
+            address(0x24),
+            crate::vault::PublicAccountStatus::Active,
+        )),
         sponsored: false,
     };
     assert_eq!(self_broadcast.admit(primary).unwrap(), primary);

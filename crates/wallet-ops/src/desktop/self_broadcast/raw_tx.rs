@@ -15,7 +15,7 @@ pub(in crate::desktop) struct SelfBroadcastRawTxBroadcastResult {
 pub(in crate::desktop) async fn sign_send_self_broadcast_transaction(
     query_rpc_pool: &QueryRpcPool,
     network_mode: WalletNetworkMode,
-    signer: &VaultedPublicSigner,
+    signer: &SelfBroadcastSigner<'_>,
     tx_req: TransactionRequest,
     session: &WalletSession,
     pending_spent_inputs: &[Utxo],
@@ -37,12 +37,12 @@ pub(in crate::desktop) async fn sign_send_self_broadcast_transaction(
     let signed_tx = signer
         .sign_transaction_request(tx_req, "self-broadcast")
         .await?;
-    emit_refreshed_self_broadcast_hardware_session(event_tx, signer);
+    emit_refreshed_self_broadcast_hardware_session(event_tx, &signer.inner);
     let tx_hash = keccak256(&signed_tx);
     if let Some((owner, identity)) = &executor {
         owner.record_submission(*identity, tx_hash)?;
     }
-    signer.ensure_active()?;
+    signer.inner.ensure_active()?;
     before_broadcast(tx_hash)?;
     let provider_handles = self_broadcast_send_raw_transaction_to_rpc_pool(
         query_rpc_pool,

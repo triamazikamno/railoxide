@@ -154,7 +154,6 @@ impl WalletRoot {
         } else {
             form.sponsored_incentive
         };
-        let self_broadcast_gas_payer_uuid = form.self_broadcast_gas_payer_uuid.clone();
         let self_broadcast_gas_fee = if delivery_mode == DeliveryMode::SelfBroadcast {
             match form.self_broadcast_gas_fee.selection(cx) {
                 Ok(selection) => selection,
@@ -190,10 +189,8 @@ impl WalletRoot {
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship
             && let Some(reason) = sponsored_self_broadcast_availability_reason(
                 self.effective_chain_configs.get(asset.chain_id),
-                self.selected_self_broadcast_gas_payer_account(
-                    self_broadcast_gas_payer_uuid.as_deref(),
-                )
-                .map(|account| &account.source),
+                self.form_gas_payer_account(DeliveryFormKind::Send, key)
+                    .map(|account| &account.source),
             )
         {
             self.set_send_form_error(key, reason, cx);
@@ -260,32 +257,18 @@ impl WalletRoot {
             return None;
         }
 
-        let (
-            self_broadcast_public_account_uuid,
-            self_broadcast_gas_payer_display,
-            self_broadcast_gas_payer_source,
-        ) = if delivery_mode == DeliveryMode::SelfBroadcast {
-            let Some(uuid) = self_broadcast_gas_payer_uuid else {
-                self.set_send_form_error(key, "Choose a Public transaction signer", cx);
-                return None;
-            };
-            let Some(account) = self.selected_self_broadcast_gas_payer_account(Some(uuid.as_ref()))
-            else {
+        let self_broadcast_payer = if delivery_mode == DeliveryMode::SelfBroadcast {
+            let Some(account) = self.form_gas_payer_account(DeliveryFormKind::Send, key) else {
                 self.set_send_form_error(key, "Choose an active Public transaction signer", cx);
                 return None;
             };
-            let gas_payer_display = public_account_display_label(account).map_or_else(
-                || short_address(&account.address),
-                |label| format!("{label} · {}", short_address(&account.address)),
-            );
-            (
-                Some(uuid.to_string()),
-                Some(gas_payer_display),
-                Some(account.source),
-            )
+            Some(account.clone())
         } else {
-            (None, None, None)
+            None
         };
+        let self_broadcast_gas_payer_display = self_broadcast_payer
+            .as_ref()
+            .map(|payer| self.payer_review_label(payer));
 
         let sponsored_authorization_limit =
             if self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
@@ -333,9 +316,8 @@ impl WalletRoot {
             session,
             recipient,
             amount,
-            self_broadcast_public_account_uuid,
+            self_broadcast_payer,
             self_broadcast_gas_payer_display,
-            self_broadcast_gas_payer_source,
             fee_policy,
             favorites_only_broadcasters,
         })
@@ -391,9 +373,8 @@ impl WalletRoot {
             session,
             recipient,
             amount,
-            self_broadcast_public_account_uuid,
+            self_broadcast_payer,
             self_broadcast_gas_payer_display,
-            self_broadcast_gas_payer_source,
             fee_policy,
             favorites_only_broadcasters,
         } = draft;
@@ -426,12 +407,10 @@ impl WalletRoot {
             None
         };
         let transaction_tracking = if delivery_mode == DeliveryMode::SelfBroadcast {
-            let tracking = self_broadcast_public_account_uuid
-                .as_deref()
+            let tracking = self_broadcast_payer
+                .as_ref()
                 .ok_or_else(|| "Select a public gas payer before submitting".to_owned())
-                .and_then(|account| {
-                    self.public_transaction_tracking_context(asset.chain_id, account)
-                });
+                .and_then(|account| self.self_broadcast_tracking_context(asset.chain_id, account));
             match tracking {
                 Ok(context) => Some(context),
                 Err(error) => {
@@ -450,73 +429,41 @@ impl WalletRoot {
                     max_priority_fee_per_gas: limit.max_priority_fee_per_gas,
                 }
             });
-        let self_broadcast_vault_password = if delivery_mode == DeliveryMode::SelfBroadcast {
-            if self_broadcast_gas_payer_source == Some(PublicAccountSource::HardwareDerived)
-                || matches!(&spend_authorization, DesktopPrivateSpendAuthorization::HardwareExecutor(hardware)
-                    if self_broadcast_public_account_uuid.as_deref().is_some_and(|uuid| hardware.is_gas_payment_for(uuid)))
-            {
-                None
-            } else if let Some(password) = gas_payer_password {
-                Some(password)
-            } else {
-                match &spend_authorization {
-                    DesktopPrivateSpendAuthorization::VaultPassword(password) => {
-                        Some(password.clone())
-                    }
-                    DesktopPrivateSpendAuthorization::ProtectedSoftwareSeed {
-                        password, ..
-                    } => Some(password.clone()),
-                    // An executor-route sponsorship's approval carries its reviewed payer.
-                    DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) => {
-                        match self_broadcast_public_account_uuid
-                            .as_deref()
-                            .ok_or_else(|| eyre::eyre!("Select the reviewed gas payer"))
-                            .and_then(|uuid| hardware.gas_payer_password(uuid))
-                        {
-                            Ok(password) => Some(password),
-                            Err(error) => {
-                                self.set_send_form_error(key, error.to_string(), cx);
-                                return;
-                            }
-                        }
-                    }
-                    DesktopPrivateSpendAuthorization::PreauthorizedSigner(_)
-                    | DesktopPrivateSpendAuthorization::HardwarePublic => {
-                        self.set_send_form_error(
-                            key,
-                            SOFTWARE_SELF_BROADCAST_GAS_PAYER_PASSWORD_REQUIRED,
-                            cx,
-                        );
-                        return;
-                    }
-                }
+        let self_broadcast_vault_password = match payer_password(
+            self_broadcast_payer.as_ref(),
+            &spend_authorization,
+            gas_payer_password,
+        ) {
+            Ok(password) => password,
+            Err(error) => {
+                self.set_send_form_error(key, error, cx);
+                return;
             }
-        } else {
-            None
         };
-        let protected_seed_session = spend_authorization.protected_seed_session();
+        let protected_seed_session = spend_authorization.protected_seed_session().filter(|_| {
+            self_broadcast_payer
+                .as_ref()
+                .is_some_and(|payer| payer.is_scoped_to_wallet(view_session.wallet_id()))
+        });
 
-        if let Some(execution) = self
+        let gateway = self
             .send_forms
             .get(&key)
-            .and_then(|form| form.gateway_execution.as_ref())
-            && !execution.start()
-        {
+            .and_then(|form| form.gateway_execution.as_ref());
+        if gateway.is_some_and(|execution| !execution.start()) {
             return;
         }
         self.send_generation_seq = self.send_generation_seq.wrapping_add(1);
         let generation_id = self.send_generation_seq;
-        if let Some(execution) = self
-            .send_forms
-            .get(&key)
-            .and_then(|form| form.gateway_execution.as_ref())
-        {
+        if let Some(execution) = gateway {
             execution.bind_generation(generation_id);
         }
-        let gateway_origin = self
-            .send_forms
-            .get(&key)
-            .and_then(|form| form.gateway_execution.as_ref()?.origin());
+        let gateway_origin = gateway.and_then(GatewayDraftExecution::origin);
+        let progress_signer = payer_progress_label(
+            gateway,
+            self_broadcast_payer.as_ref(),
+            self_broadcast_gas_payer_display,
+        );
         let (progress_tx, progress_rx) = watch::channel(first_generation_stage(delivery_mode));
         let sponsored = delivery_mode == DeliveryMode::SelfBroadcast
             && self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship;
@@ -547,14 +494,14 @@ impl WalletRoot {
             form.cost_estimate_pending = false;
             form.estimating_cost = false;
             form.estimate_id = 0;
-            form.self_broadcast_estimated_native_gas_cost = None;
             form.error = None;
             form.result = None;
         }
         cx.notify();
 
-        let self_broadcast_requires_device_approval =
-            self_broadcast_gas_payer_source == Some(PublicAccountSource::HardwareDerived);
+        let self_broadcast_requires_device_approval = self_broadcast_payer
+            .as_ref()
+            .is_some_and(|payer| payer.source == PublicAccountSource::HardwareDerived);
         let mut route_tx = None;
         let mut payload_inputs_tx = None;
         match delivery_mode {
@@ -577,8 +524,7 @@ impl WalletRoot {
                 }
             }
             DeliveryMode::SelfBroadcast => {
-                let signer =
-                    self_broadcast_gas_payer_display.expect("self-broadcast signer was validated");
+                let signer = progress_signer.expect("self-broadcast signer was validated");
                 if sponsored {
                     self.start_private_self_broadcast_progress(
                         DeliveryFormKind::Send,
@@ -706,8 +652,7 @@ impl WalletRoot {
                     .map(|_| self.trezor_pin_matrix_provider_for_operation(window, cx));
                 #[cfg(not(feature = "hardware"))]
                 let trezor_pin_matrix_provider = None;
-                let public_account_uuid = self_broadcast_public_account_uuid
-                    .expect("self-broadcast signer was validated");
+                let payer = self_broadcast_payer.expect("self-broadcast signer was validated");
                 if sponsored {
                     let Some(effective_chain) = self.effective_chain_configs.get(chain_id).cloned()
                     else {
@@ -732,7 +677,7 @@ impl WalletRoot {
                         vault_password: self_broadcast_vault_password,
                         protected_software_seed_session: protected_seed_session,
                         trezor_pin_matrix_provider,
-                        public_account_uuid,
+                        payer,
                         token,
                         amount,
                         recipient,
@@ -767,7 +712,7 @@ impl WalletRoot {
                         vault_password: self_broadcast_vault_password,
                         protected_software_seed_session: protected_seed_session,
                         trezor_pin_matrix_provider,
-                        public_account_uuid,
+                        payer,
                         token,
                         fee_token,
                         amount,
@@ -840,8 +785,6 @@ impl WalletRoot {
                                     input_pin_after_attempt(form.input_pin.take(), result);
                             }
                             if let SendResult::SelfBroadcast(result) = &result {
-                                form.self_broadcast_estimated_native_gas_cost =
-                                    Some(result.estimated_native_gas_cost);
                                 self_broadcast_progress_result = Some((**result).clone());
                             }
                             if let SendResult::Sponsored(result) = &result {

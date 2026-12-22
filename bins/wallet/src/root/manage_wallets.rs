@@ -898,14 +898,13 @@ impl WalletRoot {
         self.wallet_metadata.clone_from(&visible_metadata);
         self.wallet_options = wallet_options_from_metadata(visible_metadata.clone());
         self.wallet_switch_generation = self.wallet_switch_generation.wrapping_add(1);
-        let preserve_hidden_delete_session = wallet_management_preserves_hidden_delete_session(
+        let selection = if wallet_management_preserves_hidden_delete_session(
             self.manage_wallets.hardware_delete_wallet_id.as_deref(),
             self.selected_wallet_id.as_deref(),
             self.view_session
                 .as_deref()
                 .map(DesktopViewSession::wallet_id),
-        );
-        let selection = if preserve_hidden_delete_session {
+        ) {
             WalletManagementSelection::KeepSelected
         } else {
             selected_wallet_after_metadata_refresh(
@@ -916,6 +915,7 @@ impl WalletRoot {
         match selection {
             WalletManagementSelection::KeepSelected => {
                 self.sync_wallet_select(window, cx);
+                self.sync_self_broadcast_gas_payer_selects(cx);
                 cx.notify();
                 true
             }

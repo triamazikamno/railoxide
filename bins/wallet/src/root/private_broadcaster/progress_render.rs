@@ -75,8 +75,7 @@ impl WalletRoot {
                 .on_click(move |_, window, cx| {
                     recovery_root.update(cx, |root, cx| {
                         if root.can_open_stealth_account(&target, cx) {
-                            root.close_private_broadcaster_progress_dialog(window, cx);
-                            window.close_all_dialogs(cx);
+                            root.close_private_submission_dialogs(window, cx);
                             root.open_stealth_account(&target, window, cx);
                         }
                     });

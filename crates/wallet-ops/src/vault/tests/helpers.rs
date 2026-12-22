@@ -46,6 +46,22 @@ pub(super) fn desktop_store_with_vault() -> (PathBuf, Arc<DbStore>, DesktopVault
     (root_dir, db, store)
 }
 
+impl DesktopVaultStore {
+    /// A fork can impersonate an address for which the test has no private key.
+    pub(crate) fn store_impersonated_account_for_test(
+        &self,
+        password: &str,
+        payer: &PublicAccountMetadata,
+    ) {
+        use crate::DesktopWalletVaultDbExt as _;
+        let view = self.unlock_view(password).unwrap();
+        let (key, data) = public_account_metadata_record_entry(&view, payer).unwrap();
+        self.db
+            .put_desktop_wallet_vault_record(&key, &data)
+            .unwrap();
+    }
+}
+
 pub(super) fn import_wallet_with_metadata(
     store: &DesktopVaultStore,
     wallet_id: &str,

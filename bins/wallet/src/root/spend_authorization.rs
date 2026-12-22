@@ -11,9 +11,9 @@ use gpui_component::{
 };
 use ui::dialog::WalletDialogExt as _;
 use wallet_ops::DesktopPrivateSpendAuthorization;
-use wallet_ops::vault::{
-    PublicAccountSource, SoftwareSeedSessionBinding, WalletSoftwareContextKind,
-};
+#[cfg(not(feature = "hardware"))]
+use wallet_ops::vault::PublicAccountSource;
+use wallet_ops::vault::{SoftwareSeedSessionBinding, WalletSoftwareContextKind};
 use zeroize::Zeroizing;
 
 use super::{WalletRoot, dialog_max_height, secondary_dialog_content_width};

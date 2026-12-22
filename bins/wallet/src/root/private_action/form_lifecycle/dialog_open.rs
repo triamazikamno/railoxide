@@ -7,16 +7,40 @@ use gpui_component::{
 use std::cell::Cell;
 
 impl WalletRoot {
-    pub(in crate::root) fn open_private_action_dialog(
+    fn track_private_action_dialog(
+        &mut self,
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
-        title_action: &'static str,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<()> {
+        // Only the builder owns this marker. Covering the form keeps it alive, but any
+        // removal (including close_all_dialogs without on_close) ends payer reads.
+        let dialog_alive = cx.new(|_| ());
+        self.private_action_form = Some(PrivateActionFormState {
+            dialog: dialog_alive.downgrade(),
+            focus: cx.focus_handle(),
+            review_locked_notes_focus: cx.focus_handle(),
+            kind,
+            key,
+            privacy_factors_open: false,
+        });
+        cx.observe_release(&dialog_alive, |root, (), _| root.reconcile_payer_balances())
+            .detach();
+        dialog_alive
+    }
+
+    pub(in crate::root) fn open_private_action_dialog(
+        &mut self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let dialog_alive = self.track_private_action_dialog(kind, key, cx);
         let root = cx.entity();
         let show_hint = Rc::new(Cell::new(false));
         window.open_wallet_dialog(cx, move |dialog, window, cx| {
+            let _ = &dialog_alive;
             let dialog_width = (window.viewport_size().width * 0.92).min(PRIVATE_ASSET_LIST_WIDTH);
             let content_width = secondary_dialog_content_width(dialog_width);
             let close_root = root.clone();
@@ -53,7 +77,7 @@ impl WalletRoot {
                     let (asset_select, asset_select_disabled) =
                         wallet.private_action_dialog_asset_select(kind, key);
                     let title = private_action_title_row(
-                        title_action,
+                        private_action_dialog_title(kind),
                         &asset_label,
                         icon_path,
                         asset_select,
@@ -170,6 +194,13 @@ impl WalletRoot {
                 (show.then(|| form.asset_select.clone()), disabled)
             }
         }
+    }
+}
+
+const fn private_action_dialog_title(kind: DeliveryFormKind) -> &'static str {
+    match kind {
+        DeliveryFormKind::Send => "Send",
+        DeliveryFormKind::Unshield => "Unshield",
     }
 }
 

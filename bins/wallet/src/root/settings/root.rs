@@ -440,8 +440,7 @@ impl WalletRoot {
             }
             if !self.selected_chain_has_railgun() {
                 self.active_wallet_tab = crate::root::shell::WalletTab::Public;
-                self.send_forms.clear();
-                self.unshield_forms.clear();
+                self.clear_private_forms();
                 self.private_action_form = None;
             }
             self.publish_gateway_desktop_state();

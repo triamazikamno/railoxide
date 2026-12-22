@@ -38,11 +38,18 @@ struct Registry {
 }
 
 struct Family {
+    payer: TrackedBalance,
+    // A second record for the same on-chain balance never owns the payer's hashes.
+    spender_balance: Option<Box<TrackedBalance>>,
+    hashes: Vec<B256>,
+    inclusion: Option<BlockNumHash>,
+}
+
+#[derive(Clone)]
+struct TrackedBalance {
     scope: PublicBalanceScope,
     account: PublicAccountMetadata,
     cache: PublicBalanceCache,
-    hashes: Vec<B256>,
-    inclusion: Option<BlockNumHash>,
     cache_scope_identity: Option<Arc<()>>,
 }
 
@@ -74,6 +81,7 @@ impl Default for PublicTransactionTracker {
 #[derive(Clone)]
 pub struct PublicTransactionTrackingContext {
     tracker: PublicTransactionTracker,
+    spender_balance: Option<Box<TrackedBalance>>,
     scope: PublicBalanceScope,
     account: PublicAccountMetadata,
     cache: PublicBalanceCache,
@@ -202,8 +210,8 @@ impl PublicTransactionTracker {
             .lock()
             .expect("public transaction registry poisoned");
         let owned = registry.families.iter().any(|family| {
-            family.scope.chain_id() == chain_id
-                && family.account.public_account_uuid == public_account_uuid
+            family.payer.scope.chain_id() == chain_id
+                && family.payer.account.public_account_uuid == public_account_uuid
                 && family.hashes.contains(&hash)
         });
         if !owned {
@@ -231,6 +239,7 @@ impl PublicTransactionTracker {
     ) -> PublicTransactionTrackingContext {
         PublicTransactionTrackingContext {
             tracker: self.clone(),
+            spender_balance: None,
             scope,
             account,
             cache,
@@ -238,7 +247,9 @@ impl PublicTransactionTracker {
     }
 
     /// Reapply outstanding work after scope changes, before refresh or local reuse.
-    /// Only the current wallet owner may supply scopes here. No notification is emitted.
+    /// The root supplies the current wallet's scope or a temporary desktop payer scope
+    /// validated against an opted-in form and the current session. Never restore scopes
+    /// from a transaction or refresh request. No notification is emitted.
     /// A changed cache namespace gets its pending state, inclusion minimum and observation
     /// fence restored without queuing a refresh. Account metadata changes alone, such as a
     /// label or status, only update the family; `retain_accounts` fences those.
@@ -260,20 +271,11 @@ impl PublicTransactionTracker {
         };
         for account in accounts {
             let mut changed = false;
-            for family in &mut registry.families {
-                if !family.matches_account(scope, account) {
-                    continue;
-                }
-                family.account = account.clone();
-                if family
-                    .cache_scope_identity
-                    .as_ref()
-                    .is_none_or(|previous| !Arc::ptr_eq(previous, &identity))
-                {
-                    family.scope = scope.clone();
-                    family.cache = cache.clone();
-                    family.cache_scope_identity = Some(identity.clone());
-                    changed = true;
+            for balance in registry.families.iter_mut().flat_map(|family| {
+                std::iter::once(&mut family.payer).chain(family.spender_balance.as_deref_mut())
+            }) {
+                if balance.matches_account(scope, account) {
+                    changed |= balance.rebind(scope, account, cache, &identity);
                 }
             }
             if changed {
@@ -296,7 +298,11 @@ impl Registry {
         let mut pending = false;
         let mut minimum: Option<u64> = None;
         for family in &self.families {
-            if !family.matches_account(scope, account) || family.hashes.is_empty() {
+            if family.hashes.is_empty()
+                || !family
+                    .balances()
+                    .any(|target| target.matches_account(scope, account))
+            {
                 continue;
             }
             found = true;
@@ -314,6 +320,46 @@ impl Registry {
 }
 
 impl Family {
+    fn balances(&self) -> impl Iterator<Item = &TrackedBalance> {
+        std::iter::once(&self.payer).chain(self.spender_balance.as_deref())
+    }
+}
+
+impl TrackedBalance {
+    fn new(
+        scope: PublicBalanceScope,
+        account: PublicAccountMetadata,
+        cache: PublicBalanceCache,
+    ) -> Self {
+        Self {
+            cache_scope_identity: cache.scope_identity(&scope),
+            scope,
+            account,
+            cache,
+        }
+    }
+
+    fn rebind(
+        &mut self,
+        scope: &PublicBalanceScope,
+        account: &PublicAccountMetadata,
+        cache: &PublicBalanceCache,
+        identity: &Arc<()>,
+    ) -> bool {
+        self.account.clone_from(account);
+        if self
+            .cache_scope_identity
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, identity))
+        {
+            return false;
+        }
+        self.scope.clone_from(scope);
+        self.cache.clone_from(cache);
+        self.cache_scope_identity = Some(Arc::clone(identity));
+        true
+    }
+
     fn matches_account(&self, scope: &PublicBalanceScope, account: &PublicAccountMetadata) -> bool {
         self.scope.chain_id() == scope.chain_id()
             && self.account.public_account_uuid == account.public_account_uuid
@@ -324,6 +370,32 @@ impl Family {
 }
 
 impl PublicTransactionTrackingContext {
+    /// An executor can use another wallet's import at the spender's hardware address.
+    /// Fence the spender's own active record too, without sharing signer or hash access.
+    #[must_use]
+    pub fn with_spender_balance(
+        mut self,
+        scope: PublicBalanceScope,
+        accounts: &[PublicAccountMetadata],
+        cache: &PublicBalanceCache,
+    ) -> Self {
+        if scope.chain_id() == self.scope.chain_id()
+            && let Some(local) = accounts.iter().find(|local| {
+                local.address == self.account.address
+                    && local.public_account_uuid != self.account.public_account_uuid
+                    && local.is_active_for_wallet(scope.wallet_uuid())
+                    && local.is_available_on_chain(scope.chain_id())
+            })
+        {
+            self.spender_balance = Some(Box::new(TrackedBalance::new(
+                scope,
+                local.clone(),
+                cache.clone(),
+            )));
+        }
+        self
+    }
+
     /// Check immediately before handoff in the root-owned managed submission job.
     pub(crate) fn ensure_open(&self) -> Result<()> {
         if self
@@ -355,12 +427,14 @@ impl PublicTransactionTrackingContext {
             .expect("public transaction registry poisoned");
         let id = registry.families.len();
         registry.families.push(Family {
-            scope: self.scope.clone(),
-            account: self.account.clone(),
-            cache: self.cache.clone(),
+            payer: TrackedBalance::new(
+                self.scope.clone(),
+                self.account.clone(),
+                self.cache.clone(),
+            ),
+            spender_balance: self.spender_balance.clone(),
             hashes: Vec::new(),
             inclusion: None,
-            cache_scope_identity: self.cache.scope_identity(&self.scope),
         });
         PublicTransactionFamily {
             tracker: self.tracker.clone(),
@@ -486,7 +560,7 @@ impl PublicTransactionFamily {
         }
         family.hashes.push(hash);
         family.inclusion = None;
-        let chain_id = family.scope.chain_id();
+        let chain_id = family.payer.scope.chain_id();
         registry
             .hashes
             .entry((chain_id, hash))
@@ -548,7 +622,7 @@ impl PublicTransactionFamily {
                 }
                 _ => other,
             };
-            let key = (family.scope.chain_id(), *hash);
+            let key = (family.payer.scope.chain_id(), *hash);
             // Preserve explicit dapp forwarding eligibility across family updates and drops.
             if hashes.get(&key) != Some(&PublicTransactionLookup::DiscoveryExhausted) {
                 changed |= hashes.insert(key, state) != Some(state);
@@ -561,7 +635,9 @@ impl PublicTransactionFamily {
 
     fn notify(&self, registry: &Registry) {
         let family = &registry.families[self.id];
-        registry.invalidate(&family.scope, &family.account, &family.cache, true);
+        for target in family.balances() {
+            registry.invalidate(&target.scope, &target.account, &target.cache, true);
+        }
         self.tracker.changes.send_replace(());
     }
 }
