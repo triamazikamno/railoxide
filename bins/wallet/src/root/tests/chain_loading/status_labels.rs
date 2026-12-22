@@ -24,6 +24,7 @@ fn chain_error_state_preserves_start_block_hint() {
     };
     let state = ChainUtxoState::Error {
         message: Arc::from("sync failed"),
+        no_endpoint: false,
         start_block: Some(24936250),
         ppoi_workflow_status,
     };
@@ -31,6 +32,15 @@ fn chain_error_state_preserves_start_block_hint() {
     assert_eq!(state.start_block(), Some(24936250));
     assert_eq!(state.ppoi_workflow_status(), ppoi_workflow_status);
     assert!(!state.renders_table());
+}
+
+#[test]
+fn only_a_missing_endpoint_flags_the_startup_error() {
+    let flagged = |error: RpcBrokerError| {
+        is_no_endpoint_error(&eyre::Report::new(error).wrap_err("start wallet sync"))
+    };
+    assert!(flagged(RpcBrokerError::NoEndpoint { chain_id: 137 }));
+    assert!(!flagged(RpcBrokerError::Timeout));
 }
 
 #[test]

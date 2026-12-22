@@ -85,7 +85,6 @@ const PRESETS: &[PresetSpec] = &[
         rpc_endpoints: &[
             "https://ethereum-public.nodies.app",
             "https://ethereum-rpc.publicnode.com",
-            "https://rpc.eth.gateway.fm",
             "https://public-eth.nownodes.io",
             "https://eth.api.pocket.network",
             "https://mainnet.rpc.sentio.xyz",

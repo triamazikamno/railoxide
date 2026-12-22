@@ -61,6 +61,26 @@ Self-broadcast and public-account actions may preflight or submit against multip
 
 Artifact gateways can observe artifact downloads, including timing and requested artifact paths. With the recommended Tor or proxy modes, those requests are routed through the selected network path. In direct mode, gateways can also observe your network address.
 
+## Connecting Your Own Node
+
+A public RPC sees which Public addresses you check on a chain, and when. If you unshield to an address and check its balance soon after, the timing can link that address to your private transaction. It can also link your Public addresses to each other. Tor hides your IP address but not this timing.
+
+If you run a node, select **Connect your own node** in first-start setup or in a chain's settings. It works for each chain separately and does this:
+
+- It adds a row for your node, which then gets the chain's balance reads, account reads and private sync reads.
+- It stops those reads on every endpoint not marked Direct. Endpoints already marked Direct keep their settings, so turn General and Sensitive off for them if you don't want them to get reads.
+- It leaves the Submit settings alone. The public RPCs still get the transactions you send, and a chain ID check before the wallet uses them. Leave Submit off for your node. A node announces transactions from its own IP address, which can be linked to you.
+
+If your node is offline, the wallet doesn't fall back to the public RPCs. Balances and sends on that chain can stop until the node is back.
+
+The wallet connects directly to an address on your computer or home network, because Tor can't reach it. It reaches any other address through Tor or your proxy, unless you mark the endpoint Direct. In Direct network mode, the wallet follows your system's proxy settings, even for a node on your computer, so a proxy set there can see those reads. It asks for confirmation before it first uses a Direct endpoint on another computer, but not for one on the same computer.
+
+A hosted RPC is not your own node, even if only you have its URL. Its operator would see all your Public addresses on the chain. The wallet can't tell the two apart, and it can't tell where a tunnel on your computer leads.
+
+Use an https address for a node on another computer if you can. Over http, others on the way can read and change the traffic. That can be a Tor exit, the proxy or, on a home network, another device. With https the traffic is encrypted and the wallet checks the node's certificate.
+
+A node that keeps no old history, such as one without logs from before Ethereum's merge, needs quick sync, indexed artifacts or an archive endpoint for the first private sync. Without any of them, that sync stops at the first blocks the node can't serve. An archive endpoint gets block hashes and Railgun contract logs, but no account addresses.
+
 ## Chain Data Sources
 
 The wallet trusts its RPC providers, indexers and artifact sources for the commitment and nullifier data it syncs, and does not cross-check them against each other or against the contract. A dishonest source can hide incoming funds or show notes that don't exist, so balances can be wrong. It can't spend or redirect your private funds this way, because the Railgun contract rejects proofs built on unknown data. The wallet simulates a send before submitting it, which catches bad data unless the same provider also fakes the simulation. A self-broadcast send can then be mined and fail, and your public account still pays its gas.

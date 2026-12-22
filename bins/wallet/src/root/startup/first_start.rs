@@ -4,30 +4,37 @@
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, Window, div, img, prelude::FluentBuilder as _, px, rgb,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    img, prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_component::{
-    Disableable, IconName, Sizable, WindowExt,
+    ActiveTheme as _, Disableable, Icon, IconName, Sizable, WindowExt,
     alert::Alert,
     button::ButtonVariants,
     checkbox::Checkbox,
     input::{InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
     radio::{Radio, RadioGroup},
-    scroll::ScrollableElement,
+    scroll::{Scrollbar, ScrollbarMode},
     switch::Switch,
     tag::Tag,
+    tooltip::Tooltip,
 };
-use railgun_ui::{DEFAULT_CHAINS, built_in_chain_ids, chain_icon_asset_path, chain_name};
+use gpui_kit::base::AccordionTrigger;
+use railgun_ui::{DEFAULT_CHAINS, PUBLIC_CHAINS, chain_icon_asset_path};
 use ui::clipboard::clipboard_with_toast;
-use ui::controls::{app_button, app_button_base, app_muted_text, app_strong_text, app_text};
+use ui::controls::{
+    app_button, app_button_base, app_button_label, app_muted_text, app_strong_text, app_text,
+};
 use ui::dialog::WalletDialogExt as _;
+use ui::endpoint_locality::{EndpointLocality, endpoint_locality};
 use ui::hint::hint_card;
 use ui::theme;
 use wallet_ops::settings::{
-    NetworkModeSetting, PROXY_URL_REQUIRED, PoiReadSourceSetting, WalletFirstStart,
-    load_first_start, load_wallet_settings, save_first_start,
+    NetworkModeSetting, PROXY_URL_REQUIRED, PoiReadSourceSetting, RpcEndpointSetting,
+    WalletFirstStart, WalletSettings, load_first_start, load_wallet_settings, save_first_start,
 };
 use wallet_ops::vault::DesktopVaultStore;
 
@@ -41,6 +48,7 @@ use crate::root::settings::{
     settings_dialog_dimensions, settings_text_input, settings_warning_banner,
 };
 use crate::root::shell::render_wallet_hero_screen;
+use crate::root::ui_helpers::{network_mention, network_name};
 
 /// Bump with any change to `NOTICE_POINTS`, so every data folder shows the notice again.
 const FIRST_START_NOTICE_VERSION: u32 = 1;
@@ -61,11 +69,29 @@ const NETWORK_MODES: [NetworkModeSetting; 3] = [
     NetworkModeSetting::Direct,
 ];
 
+/// Icons shown beside the collapsed public-only chains.
+const PREVIEWED_CHAINS: usize = 5;
+
+/// Leaves room for the public-only list's scrollbar and keeps both groups' switches aligned.
+const CHAIN_ROW_RIGHT_INSET: Pixels = px(20.0);
+
+const OWN_NODE_TOOLTIP: &str = "Balance and account reads on this chain go only to your own node. The wallet checks the connection after setup.";
+
+/// In Direct mode requests follow the system's proxy settings.
+const OWN_NODE_DIRECT_MODE_TOOLTIP: &str = "Balance and account reads on this chain go only to your own node, but a proxy set in your system can still see them. The wallet checks the connection after setup.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FirstStartStep {
     Notice,
     Connection,
     Chains,
+}
+
+/// Marks a chain whose endpoints differ from its presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChainEndpointTag {
+    OwnNode,
+    CustomRpc,
 }
 
 pub(super) struct FirstStartSetup {
@@ -79,6 +105,9 @@ pub(super) struct FirstStartSetup {
     editor: Entity<WalletSettingsEditor>,
     /// Created on first render, which has the window an input needs.
     proxy: Option<SyncedStringFieldState>,
+    /// The chains step collapses its public-only chains until the user opens them.
+    public_chains_open: bool,
+    public_chains_scroll: ScrollHandle,
     error: Option<SharedString>,
     _editor_observer: Subscription,
 }
@@ -149,6 +178,8 @@ impl WalletStartupRoot {
             existing_vault,
             editor,
             proxy: None,
+            public_chains_open: false,
+            public_chains_scroll: ScrollHandle::new(),
             error: None,
             _editor_observer: editor_observer,
         });
@@ -250,6 +281,27 @@ impl WalletStartupRoot {
         }
     }
 
+    /// Opens a chain picked in the own-node menu. Its group opens too, so its tag shows afterwards.
+    fn open_own_node_chain(
+        &mut self,
+        chain_id: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(setup) = self.setup.as_mut() else {
+            return;
+        };
+        if let Some(index) = PUBLIC_CHAINS.iter().position(|id| *id == chain_id) {
+            setup.public_chains_open = true;
+            setup.public_chains_scroll.scroll_to_item(index);
+        }
+        let editor = setup.editor.clone();
+        cx.notify();
+        editor.update(cx, |editor, cx| {
+            editor.open_setup_chain_dialog(chain_id, window, cx);
+        });
+    }
+
     fn first_start_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(setup) = self.setup.as_mut() else {
             return;
@@ -342,7 +394,7 @@ impl WalletStartupRoot {
             FirstStartStep::Chains => (
                 Some("Step 3 of 3"),
                 "Chains",
-                Self::render_first_start_chains(root.clone(), setup, cx),
+                Self::render_first_start_chains(&root, setup, cx),
                 !invalid,
             ),
         };
@@ -591,58 +643,25 @@ impl WalletStartupRoot {
     }
 
     fn render_first_start_chains(
-        root: Entity<Self>,
+        root: &Entity<Self>,
         setup: &FirstStartSetup,
         cx: &Context<'_, Self>,
     ) -> gpui::Div {
         let editor = setup.editor.read(cx);
-        let enabled = editor.draft.chains.enabled_chain_ids();
-        let railgun_only_disabled = non_railgun_chains_to_disable(&enabled).is_empty();
-        let railgun_only_editor = setup.editor.clone();
+        let draft = &editor.draft;
+        let enabled = draft.chains.enabled_chain_ids();
         let validation_error = editor.validation_error.clone();
         // Settings requires one enabled chain, so the only one left can't be switched off.
         let locked = match enabled.as_slice() {
             [only] if railgun_ui::is_built_in_chain(*only) => Some(*only),
             _ => None,
         };
-        let rows = built_in_chain_ids().map(|chain_id| {
-            let checked = enabled.contains(&chain_id);
-            let name = chain_name(chain_id).unwrap_or("Unknown chain");
-            let editor = setup.editor.clone();
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .py(px(6.0))
-                .child(
-                    div()
-                        .size(px(20.0))
-                        .flex_none()
-                        .when_some(chain_icon_asset_path(chain_id), |slot, path| {
-                            slot.child(img(path).size(px(20.0)))
-                        }),
-                )
-                .child(app_text(name).flex_1().min_w(px(0.0)))
-                .when(DEFAULT_CHAINS.contains(&chain_id), |row| {
-                    row.child(Tag::secondary().small().rounded_full().child("Railgun"))
-                })
-                .child(
-                    Switch::new(SharedString::from(format!("first-start-chain-{chain_id}")))
-                        .accessibility_label(format!("Enable {name}"))
-                        .checked(checked)
-                        .disabled(locked == Some(chain_id))
-                        .on_change(move |enabled, _window, cx| {
-                            let enabled = *enabled;
-                            editor.update(cx, |editor, cx| {
-                                editor.set_draft_chain_enabled(chain_id, enabled, cx);
-                            });
-                        }),
-                )
-        });
+        let settings_root = root.clone();
         div()
             .flex()
             .flex_col()
             .gap_3()
+            .child(render_own_node_alert(root, draft, cx))
             .child(
                 div()
                     .flex()
@@ -662,20 +681,11 @@ impl WalletStartupRoot {
                     ))
                     .child(div().flex_1())
                     .child(
-                        app_button("first-start-railgun-chains-only", "Railgun chains only")
-                            .outline()
-                            .small()
-                            .disabled(railgun_only_disabled)
-                            .on_click(move |_event, _window, cx| {
-                                railgun_only_editor.update(cx, disable_non_railgun_chains);
-                            }),
-                    )
-                    .child(
                         app_button("first-start-custom-rpcs", "Custom RPCs…")
                             .outline()
                             .small()
                             .on_click(move |_event, window, cx| {
-                                root.update(cx, |root, cx| {
+                                settings_root.update(cx, |root, cx| {
                                     root.open_first_start_settings(
                                         Some(CHAINS_PAGE_INDEX),
                                         window,
@@ -685,16 +695,7 @@ impl WalletStartupRoot {
                             }),
                     ),
             )
-            // The list scrolls on its own so the step's header and footer stay in view.
-            .child(
-                div()
-                    .max_h(px(360.0))
-                    .flex()
-                    .flex_col()
-                    .pr(px(12.0))
-                    .overflow_y_scrollbar()
-                    .children(rows),
-            )
+            .child(render_chain_list(root, setup, &enabled, locked, cx))
             .when(locked.is_some(), |list| {
                 list.child(
                     app_muted_text("At least one chain must stay enabled.").whitespace_normal(),
@@ -710,30 +711,404 @@ impl WalletStartupRoot {
     }
 }
 
-/// The enabled built-in chains outside Railgun that "Railgun chains only" switches off. Empty
-/// when none is enabled or no Railgun chain is, since Settings requires one enabled chain.
-fn non_railgun_chains_to_disable(enabled: &[u64]) -> Vec<u64> {
-    if !enabled
-        .iter()
-        .any(|chain_id| DEFAULT_CHAINS.contains(chain_id))
-    {
-        return Vec::new();
-    }
-    enabled
-        .iter()
-        .copied()
-        .filter(|chain_id| {
-            railgun_ui::is_built_in_chain(*chain_id) && !DEFAULT_CHAINS.contains(chain_id)
+/// The built-in chains in one frame, with the public-only ones collapsed until opened. `locked` is
+/// the only chain left on, which can't be switched off.
+fn render_chain_list(
+    root: &Entity<WalletStartupRoot>,
+    setup: &FirstStartSetup,
+    enabled: &[u64],
+    locked: Option<u64>,
+    cx: &Context<'_, WalletStartupRoot>,
+) -> gpui::Div {
+    let draft = &setup.editor.read(cx).draft;
+    let row = |&chain_id: &u64| {
+        render_chain_row(
+            setup.editor.clone(),
+            draft,
+            chain_id,
+            enabled.contains(&chain_id),
+            locked == Some(chain_id),
+        )
+    };
+    let border = cx.theme().border;
+    div()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(rgb(theme::SURFACE))
+        .child(
+            div()
+                .px(px(12.0))
+                .py(px(6.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .border_b_1()
+                .border_color(border)
+                .bg(rgb(theme::SURFACE_ELEVATED))
+                .child(app_strong_text("Railgun"))
+                .child(app_muted_text("Private and public balances")),
+        )
+        .child(
+            div()
+                .pl(px(12.0))
+                .pr(CHAIN_ROW_RIGHT_INSET)
+                .py(px(4.0))
+                .border_b_1()
+                .border_color(border)
+                .children(DEFAULT_CHAINS.iter().map(row)),
+        )
+        .child(render_public_chains_header(root, setup, enabled, cx))
+        .when(setup.public_chains_open, |list| {
+            list.child(
+                div()
+                    .relative()
+                    // Keeps the wheel from scrolling the page behind as well.
+                    .occlude()
+                    .border_t_1()
+                    .border_color(border)
+                    // Ends mid-row, so it is clear that the list scrolls.
+                    .child(
+                        div()
+                            .id("first-start-public-chains-list")
+                            .max_h(px(184.0))
+                            .pl(px(12.0))
+                            .pr(CHAIN_ROW_RIGHT_INSET)
+                            .overflow_y_scroll()
+                            .track_scroll(&setup.public_chains_scroll)
+                            .children(PUBLIC_CHAINS.iter().map(row)),
+                    )
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::vertical(&setup.public_chains_scroll)
+                                .mode(ScrollbarMode::Always)
+                                .viewport_from_layout(),
+                        ),
+                    ),
+            )
         })
-        .collect()
 }
 
-fn disable_non_railgun_chains(
+fn render_chain_row(
+    editor: Entity<WalletSettingsEditor>,
+    draft: &WalletSettings,
+    chain_id: u64,
+    enabled: bool,
+    locked: bool,
+) -> gpui::Div {
+    let name = network_name(chain_id);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py(px(6.0))
+        .child(render_chain_icon(chain_id, px(20.0)))
+        .child(app_text(name.clone()).flex_1().min_w(px(0.0)))
+        .children(render_chain_endpoint_tag(draft, chain_id))
+        .child(
+            Switch::new(SharedString::from(format!("first-start-chain-{chain_id}")))
+                .accessibility_label(format!("Enable {name}"))
+                .checked(enabled)
+                .disabled(locked)
+                .on_change(move |enabled, _window, cx| {
+                    let enabled = *enabled;
+                    editor.update(cx, |editor, cx| {
+                        editor.set_draft_chain_enabled(chain_id, enabled, cx);
+                    });
+                }),
+        )
+}
+
+fn render_chain_icon(chain_id: u64, size: Pixels) -> gpui::Div {
+    div()
+        .size(size)
+        .flex_none()
+        .when_some(chain_icon_asset_path(chain_id), |slot, path| {
+            slot.child(img(path).size(size))
+        })
+}
+
+/// Opens and closes the public-only chains. "Turn all off" sits in it, so it works while closed.
+fn render_public_chains_header(
+    root: &Entity<WalletStartupRoot>,
+    setup: &FirstStartSetup,
+    enabled: &[u64],
+    cx: &Context<'_, WalletStartupRoot>,
+) -> impl IntoElement {
+    let open = setup.public_chains_open;
+    let total = PUBLIC_CHAINS.len();
+    let on = PUBLIC_CHAINS
+        .iter()
+        .filter(|chain_id| enabled.contains(chain_id))
+        .count();
+    let (hover, focus) = (cx.theme().list_hover, cx.theme().primary);
+    let root = root.clone();
+    let editor = setup.editor.clone();
+    AccordionTrigger::new("first-start-public-chains")
+        .open(open)
+        .tab_index(0)
+        .aria_label(format!("Public only chains, {on} of {total} on"))
+        // Its border shows focus, and the padding is one pixel less to keep it in line.
+        .px(px(11.0))
+        .py(px(5.0))
+        .flex()
+        .items_center()
+        .gap_2()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .bg(rgb(theme::SURFACE_ELEVATED))
+        .hover(move |style| style.bg(hover))
+        .focus_visible(move |style| style.border_color(focus))
+        .child(app_strong_text("Public only").flex_none())
+        .child(app_muted_text(format!("{on} of {total} on")).flex_none())
+        .when(!open, |header| {
+            header
+                .children(
+                    PUBLIC_CHAINS[..PREVIEWED_CHAINS]
+                        .iter()
+                        .map(|&chain_id| render_chain_icon(chain_id, px(14.0))),
+                )
+                .child(app_muted_text(format!("+{}", total - PREVIEWED_CHAINS)).flex_none())
+        })
+        .child(div().flex_1())
+        .child(
+            app_button_base("first-start-toggle-public-chains")
+                .child(app_button_label(if on == 0 {
+                    "Turn all on"
+                } else {
+                    "Turn all off"
+                }))
+                .outline()
+                .xsmall()
+                .disabled(on > 0 && !any_railgun_chain(enabled))
+                .on_click(move |_event, _window, cx| {
+                    cx.stop_propagation();
+                    editor.update(cx, toggle_public_chains);
+                }),
+        )
+        .child(
+            Icon::new(if open {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            })
+            .xsmall()
+            .text_color(cx.theme().muted_foreground),
+        )
+        .on_change(move |open, _event, _window, cx| {
+            root.update(cx, |root, cx| {
+                root.update_first_start(cx, |setup| setup.public_chains_open = open);
+            });
+        })
+}
+
+fn is_local_endpoint(endpoint: &RpcEndpointSetting) -> bool {
+    matches!(
+        endpoint_locality(&endpoint.url),
+        Some(EndpointLocality::SameComputer | EndpointLocality::LocalNetwork)
+    )
+}
+
+const fn accepts_reads(endpoint: &RpcEndpointSetting) -> bool {
+    endpoint.general || endpoint.sensitive
+}
+
+/// None while the chain uses its presets, which an empty list means. Archive endpoints don't
+/// count, since they never get account addresses.
+fn chain_endpoint_tag(
+    endpoints: &[RpcEndpointSetting],
+    mode: NetworkModeSetting,
+) -> Option<ChainEndpointTag> {
+    if endpoints.is_empty() {
+        return None;
+    }
+    let reached_directly =
+        |endpoint: &RpcEndpointSetting| endpoint.direct || mode == NetworkModeSetting::Direct;
+    let readers: Vec<_> = endpoints
+        .iter()
+        .filter(|endpoint| accepts_reads(endpoint))
+        .collect();
+    let reads_stay_local = !readers.is_empty()
+        && readers
+            .iter()
+            .all(|endpoint| is_local_endpoint(endpoint) && reached_directly(endpoint));
+    let submits_locally = endpoints
+        .iter()
+        .any(|endpoint| endpoint.submit && is_local_endpoint(endpoint));
+    Some(if reads_stay_local && !submits_locally {
+        ChainEndpointTag::OwnNode
+    } else {
+        ChainEndpointTag::CustomRpc
+    })
+}
+
+fn render_chain_endpoint_tag(draft: &WalletSettings, chain_id: u64) -> Option<gpui::AnyElement> {
+    let chain = draft.chains.per_chain.get(&chain_id)?;
+    let mode = draft.network.mode;
+    let tag = match chain_endpoint_tag(&chain.rpc_endpoints, mode)? {
+        ChainEndpointTag::OwnNode => div()
+            .id(SharedString::from(format!(
+                "first-start-own-node-{chain_id}"
+            )))
+            .flex_none()
+            .tooltip(move |window, cx| {
+                Tooltip::new(own_node_tooltip(mode))
+                    .max_w(rems(20.0))
+                    .build(window, cx)
+            })
+            .child(
+                Tag::success()
+                    .small()
+                    .rounded_full()
+                    .gap_1()
+                    .child(Icon::new(IconName::Check).xsmall())
+                    .child("Own node"),
+            )
+            .into_any_element(),
+        ChainEndpointTag::CustomRpc => Tag::secondary()
+            .small()
+            .rounded_full()
+            .child("Custom RPC")
+            .into_any_element(),
+    };
+    Some(tag)
+}
+
+const fn own_node_tooltip(mode: NetworkModeSetting) -> &'static str {
+    match mode {
+        NetworkModeSetting::Direct => OWN_NODE_DIRECT_MODE_TOOLTIP,
+        NetworkModeSetting::Tor | NetworkModeSetting::Proxy => OWN_NODE_TOOLTIP,
+    }
+}
+
+const fn own_node_note(mode: NetworkModeSetting) -> &'static str {
+    match mode {
+        NetworkModeSetting::Tor => {
+            "Public RPCs see which of your public addresses you check, and when. Tor hides your IP address, but the timing can link those addresses to your private transactions. Reading a chain from your own node avoids this."
+        }
+        NetworkModeSetting::Proxy => {
+            "Public RPCs see which of your public addresses you check, and when. Even through a proxy, the timing can link those addresses to your private transactions. Reading a chain from your own node avoids this."
+        }
+        NetworkModeSetting::Direct => {
+            "Public RPCs see your IP address, which of your public addresses you check, and when. That can link those addresses to each other and to your private transactions. Reading a chain from your own node avoids this."
+        }
+    }
+}
+
+/// Suggests an own node. Its menu opens an enabled built-in chain on the setup draft. Drawn by
+/// hand in the colors of an info `Alert`, which can't hold a button.
+fn render_own_node_alert(
+    root: &Entity<WalletStartupRoot>,
+    draft: &WalletSettings,
+    cx: &Context<'_, WalletStartupRoot>,
+) -> gpui::Div {
+    let enabled = draft.chains.enabled_chain_ids();
+    let listed = |chains: &[u64]| -> Vec<u64> {
+        chains
+            .iter()
+            .copied()
+            .filter(|chain_id| enabled.contains(chain_id))
+            .collect()
+    };
+    let railgun = listed(DEFAULT_CHAINS);
+    let public = listed(PUBLIC_CHAINS);
+    let info = cx.theme().info;
+    let root = root.clone();
+    div()
+        .p(px(12.0))
+        .flex()
+        .gap(px(10.0))
+        .rounded_md()
+        .border_1()
+        .border_color(info.opacity(0.4))
+        .bg(info.opacity(0.08))
+        .child(
+            div()
+                .pt(px(2.0))
+                .flex_none()
+                .child(Icon::new(IconName::Info).small().text_color(info)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(app_strong_text("Do you run your own node?").text_color(info))
+                .child(app_text(own_node_note(draft.network.mode)).whitespace_normal())
+                .child(
+                    div().pt(px(6.0)).flex().child(
+                        app_button("first-start-connect-own-node", "Connect your own node")
+                            .info()
+                            .outline()
+                            .small()
+                            .dropdown_caret(true)
+                            .disabled(railgun.is_empty() && public.is_empty())
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let menu = own_node_menu_group(
+                                    menu.scrollable(true),
+                                    "Railgun",
+                                    &railgun,
+                                    &root,
+                                );
+                                own_node_menu_group(menu, "Public only", &public, &root)
+                            }),
+                    ),
+                ),
+        )
+}
+
+fn own_node_menu_group(
+    menu: PopupMenu,
+    label: &'static str,
+    chains: &[u64],
+    root: &Entity<WalletStartupRoot>,
+) -> PopupMenu {
+    if chains.is_empty() {
+        return menu;
+    }
+    chains
+        .iter()
+        .fold(menu.separator().label(label), |menu, &chain_id| {
+            menu.item(own_node_menu_item(root.clone(), chain_id))
+        })
+}
+
+fn own_node_menu_item(root: Entity<WalletStartupRoot>, chain_id: u64) -> PopupMenuItem {
+    PopupMenuItem::element(move |_window, _cx| network_mention(chain_id, px(16.0).into()))
+        .accessibility_label(network_name(chain_id))
+        .on_click(move |_event, window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_own_node_chain(chain_id, window, cx);
+            });
+        })
+}
+
+fn any_railgun_chain(enabled: &[u64]) -> bool {
+    DEFAULT_CHAINS
+        .iter()
+        .any(|chain_id| enabled.contains(chain_id))
+}
+
+/// Turns every public-only chain off, or on when none is on. Does nothing when turning them off
+/// would leave no Railgun chain on, since Settings requires one enabled chain.
+fn toggle_public_chains(
     editor: &mut WalletSettingsEditor,
     cx: &mut Context<'_, WalletSettingsEditor>,
 ) {
-    for chain_id in non_railgun_chains_to_disable(&editor.draft.chains.enabled_chain_ids()) {
-        editor.set_draft_chain_enabled(chain_id, false, cx);
+    let enabled = editor.draft.chains.enabled_chain_ids();
+    let turn_on = !PUBLIC_CHAINS
+        .iter()
+        .any(|chain_id| enabled.contains(chain_id));
+    if !turn_on && !any_railgun_chain(&enabled) {
+        return;
+    }
+    for &chain_id in PUBLIC_CHAINS {
+        editor.set_draft_chain_enabled(chain_id, turn_on, cx);
     }
 }
 
@@ -781,9 +1156,10 @@ fn render_official_publisher_info() -> impl IntoElement {
 mod tests {
     use std::path::PathBuf;
 
-    use gpui::{AnyWindowHandle, TestAppContext};
+    use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+    use gpui_kit::test::TestWindowExt;
     use wallet_ops::AppSettingsDbExt as _;
-    use wallet_ops::settings::{WALLET_SETTINGS_KEY, WalletSettings, save_wallet_settings};
+    use wallet_ops::settings::{WALLET_SETTINGS_KEY, save_wallet_settings};
 
     use super::*;
     use crate::root::shell::WalletAppOptions;
@@ -1025,9 +1401,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn railgun_chains_only_keeps_just_the_enabled_railgun_chains(cx: &mut TestAppContext) {
+    fn public_chains_toggle_together_and_keep_one_chain_enabled(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
-        let harness = Harness::new("railgun-only");
+        let harness = Harness::new("public-chains");
         let (handle, root) = harness.open(cx);
         acknowledge_and_continue(handle, &root, cx);
         in_window(handle, &root, cx, |root, window, cx| {
@@ -1044,19 +1420,249 @@ mod tests {
             .filter(|chain_id| DEFAULT_CHAINS.contains(chain_id))
             .collect();
         assert_ne!(railgun, Vec::<u64>::new());
-        let other = built_in_chain_ids()
-            .find(|chain_id| !DEFAULT_CHAINS.contains(chain_id))
-            .unwrap();
-        editor.update(cx, |editor, cx| {
-            editor.set_draft_chain_enabled(other, true, cx);
-        });
-        assert!(enabled(cx).contains(&other));
-        // Without a Railgun chain the action would leave none enabled, so it does nothing.
-        assert_eq!(non_railgun_chains_to_disable(&[other]), Vec::<u64>::new());
+        let with_public = enabled(cx);
 
-        editor.update(cx, disable_non_railgun_chains);
+        editor.update(cx, toggle_public_chains);
         assert_eq!(enabled(cx), railgun);
-        assert_eq!(non_railgun_chains_to_disable(&railgun), Vec::<u64>::new());
+        editor.update(cx, toggle_public_chains);
+        assert_eq!(enabled(cx), with_public);
+
+        // Without a Railgun chain the action would leave none enabled, so it does nothing.
+        editor.update(cx, |editor, cx| {
+            for chain_id in &railgun {
+                editor.set_draft_chain_enabled(*chain_id, false, cx);
+            }
+        });
+        let public = enabled(cx);
+        editor.update(cx, toggle_public_chains);
+        assert_eq!(enabled(cx), public);
+        assert_eq!(public.len(), PUBLIC_CHAINS.len());
+    }
+
+    #[gpui::test]
+    fn public_chain_from_the_own_node_menu_is_shown_after_its_dialog(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let harness = Harness::new("own-node-public");
+        let (handle, root) = harness.open(cx);
+        acknowledge_and_continue(handle, &root, cx);
+        in_window(handle, &root, cx, |root, window, cx| {
+            root.first_start_continue(window, cx);
+        });
+        let chain_id = *PUBLIC_CHAINS.last().unwrap();
+        let switch = SharedString::from(format!("first-start-chain-{chain_id}"));
+        let cx = VisualTestContext::from_window(handle, cx).into_mut();
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find(switch.clone())
+                    .is_some_and(|switch| switch.visible())
+            })
+        };
+        assert!(!shown(cx));
+        in_window(handle, &root, cx, |root, window, cx| {
+            root.open_own_node_chain(chain_id, window, cx);
+        });
+        click(cx, "chain-discard");
+        assert!(shown(cx));
+
+        // A window too short for the step, so the page behind the list can scroll too.
+        cx.simulate_resize(gpui::size(px(1400.0), px(860.0)));
+        let list = root.read_with(cx, |root, _| {
+            root.setup.as_ref().unwrap().public_chains_scroll.clone()
+        });
+        cx.update(TestWindowExt::render_frame);
+        let (offset, bounds) = (list.offset(), list.bounds());
+        let wheel = |delta: f32, cx: &mut VisualTestContext| {
+            let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(delta)));
+            cx.update(|window, cx| window.scroll(switch.clone(), delta, cx));
+        };
+        // The list is at its end, so only the page could move down.
+        wheel(-60.0, cx);
+        assert_eq!(list.bounds(), bounds);
+        wheel(60.0, cx);
+        assert_eq!(list.bounds(), bounds);
+        assert_eq!(list.offset().y, offset.y + px(60.0));
+    }
+
+    fn dialog_open(cx: &mut VisualTestContext) -> bool {
+        cx.update(WindowExt::has_active_dialog)
+    }
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn open_first_menu_chain(cx: &mut VisualTestContext) {
+        click(cx, "first-start-connect-own-node");
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            // The "Railgun" label takes index 0.
+            window.within("popup-menu").click(1_usize, cx);
+        });
+        cx.run_until_parked();
+        assert!(dialog_open(cx));
+    }
+
+    /// Types into the node row, which has focus because the action is already applied.
+    fn connect_first_menu_chain(url: &str, cx: &mut VisualTestContext) {
+        open_first_menu_chain(cx);
+        cx.update(TestWindowExt::render_frame);
+        cx.simulate_input(url);
+        click(cx, "chain-save");
+    }
+
+    #[gpui::test]
+    fn own_node_menu_edits_one_chain_in_the_setup_draft(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let harness = Harness::new("own-node");
+        let (handle, root) = harness.open(cx);
+        acknowledge_and_continue(handle, &root, cx);
+        in_window(handle, &root, cx, |root, window, cx| {
+            root.first_start_continue(window, cx);
+        });
+        let editor = root.read_with(cx, |root, _| root.setup.as_ref().unwrap().editor.clone());
+        // The menu leaves out the disabled chain, so its first chain is the next one.
+        let (disabled, chain_id) = (DEFAULT_CHAINS[0], DEFAULT_CHAINS[1]);
+        editor.update(cx, |editor, cx| {
+            editor.set_draft_chain_enabled(disabled, false, cx);
+        });
+        let store = root_store(&root, cx);
+        let record = || {
+            store
+                .db()
+                .get_app_settings_record(WALLET_SETTINGS_KEY)
+                .unwrap()
+        };
+        let untouched_record = record();
+
+        let cx = VisualTestContext::from_window(handle, cx).into_mut();
+        let draft = |cx: &VisualTestContext| editor.read_with(cx, |editor, _| editor.draft.clone());
+        let before = draft(cx);
+        connect_first_menu_chain("ws://127.0.0.1:8545", cx);
+        assert!(dialog_open(cx), "a rejected URL keeps the chain open");
+        assert_eq!(draft(cx), before);
+        click(cx, "chain-discard");
+        assert!(!dialog_open(cx));
+        assert_eq!(draft(cx), before);
+
+        connect_first_menu_chain("http://127.0.0.1:8545", cx);
+        assert!(!dialog_open(cx));
+        let connected = draft(cx);
+        let (node, public) = connected.chains.per_chain[&chain_id]
+            .rpc_endpoints
+            .split_first()
+            .unwrap();
+        assert_eq!(
+            *node,
+            endpoint("http://127.0.0.1:8545", "direct general sensitive")
+        );
+        assert_ne!(public, []);
+        assert!(
+            public
+                .iter()
+                .all(|public| public.submit && !public.general && !public.sensitive)
+        );
+
+        // With its own endpoints the chain opens as it is, without a blank row that blocks Done.
+        open_first_menu_chain(cx);
+        click(cx, "chain-save");
+        assert!(!dialog_open(cx));
+        assert_eq!(draft(cx), connected);
+
+        // Reset is confirmed in a second dialog, and both close.
+        open_first_menu_chain(cx);
+        click(cx, "chain-reset");
+        cx.update(|window, cx| window.press("enter", cx));
+        cx.run_until_parked();
+        assert!(!dialog_open(cx));
+        assert_eq!(draft(cx).chains.per_chain.get(&chain_id), None);
+
+        connect_first_menu_chain("http://127.0.0.1:8545", cx);
+        // The runtime never runs, so a task started by any step above would still be alive.
+        assert_eq!(harness.startup_tasks(), 0);
+        assert_eq!(record(), untouched_record);
+        in_window(handle, &root, cx, |root, window, cx| {
+            root.first_start_continue(window, cx);
+        });
+        assert_eq!(
+            load_wallet_settings(store.db().as_ref()).unwrap(),
+            connected
+        );
+    }
+
+    /// An endpoint with only the flags named in `flags` on.
+    fn endpoint(url: &str, flags: &str) -> RpcEndpointSetting {
+        RpcEndpointSetting {
+            url: url.to_owned(),
+            direct: flags.contains("direct"),
+            general: flags.contains("general"),
+            sensitive: flags.contains("sensitive"),
+            submit: flags.contains("submit"),
+        }
+    }
+
+    #[test]
+    fn own_node_tag_needs_every_read_to_go_directly_to_a_local_node() {
+        use ChainEndpointTag::{CustomRpc, OwnNode};
+        use NetworkModeSetting::{Direct, Tor};
+
+        const NODE: &str = "http://127.0.0.1:8545";
+        const LAN: &str = "http://192.168.1.20:8545";
+        const HOSTED: &str = "https://rpc.example.org";
+
+        let node = endpoint(NODE, "direct general sensitive");
+        let lan = endpoint(LAN, "direct general sensitive");
+        let undirected = endpoint(NODE, "general sensitive");
+        let submit = endpoint(HOSTED, "submit");
+        let cases = [
+            (Tor, vec![], None),
+            (Tor, vec![node.clone(), submit.clone()], Some(OwnNode)),
+            (Tor, vec![lan, submit.clone()], Some(OwnNode)),
+            (
+                Direct,
+                vec![undirected.clone(), submit.clone()],
+                Some(OwnNode),
+            ),
+            (Tor, vec![undirected, submit.clone()], Some(CustomRpc)),
+            (
+                Tor,
+                vec![endpoint(HOSTED, "direct general sensitive"), submit],
+                Some(CustomRpc),
+            ),
+            (
+                Tor,
+                vec![endpoint(NODE, "direct general sensitive submit")],
+                Some(CustomRpc),
+            ),
+            // A local endpoint that only submits still announces transactions from home.
+            (
+                Tor,
+                vec![node.clone(), endpoint(LAN, "direct submit")],
+                Some(CustomRpc),
+            ),
+            (
+                Tor,
+                vec![node.clone(), endpoint(HOSTED, "general submit")],
+                Some(CustomRpc),
+            ),
+            (
+                Tor,
+                vec![node, endpoint(HOSTED, "sensitive submit")],
+                Some(CustomRpc),
+            ),
+        ];
+        for (mode, endpoints, expected) in cases {
+            assert_eq!(
+                chain_endpoint_tag(&endpoints, mode),
+                expected,
+                "{mode:?} {endpoints:?}"
+            );
+        }
     }
 
     #[gpui::test]

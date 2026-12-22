@@ -230,6 +230,7 @@ async fn wallet_sync_lifecycle_reset_inventory_survives_loading_and_error_withou
 
     let error = ChainUtxoState::Error {
         message: Arc::from("sync failed after chain registration"),
+        no_endpoint: false,
         start_block: Some(1),
         ppoi_workflow_status: WalletPpoiWorkflowStatus::default(),
     };

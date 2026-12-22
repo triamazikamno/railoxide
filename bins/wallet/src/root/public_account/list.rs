@@ -566,8 +566,10 @@ impl WalletRoot {
             );
         let refresh_controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_3()
+            .gap_x_3()
+            .gap_y_1()
             .mt_1()
             .child(
                 // The status line above already reads "Refreshing…".
@@ -610,11 +612,18 @@ impl WalletRoot {
                             cx.notify();
                         });
                     }),
-            );
+            )
+            .when(stale, |controls| {
+                controls.children(self.listed_chain_settings_link(root, "public-chain-settings"))
+            });
         div()
             .flex()
+            // A long stale reason wraps in its column; a window too narrow for that column
+            // moves the button below it.
+            .flex_wrap()
             .items_center()
-            .gap_6()
+            .gap_x_6()
+            .gap_y_2()
             .flex_none()
             .bg(cx.theme().background)
             .border_color(cx.theme().border)
@@ -633,14 +642,14 @@ impl WalletRoot {
             )
             .child(
                 div()
-                    .min_w_0()
+                    .flex_1()
+                    .min_w(dimension(200.0))
                     .flex()
                     .flex_col()
                     .child(caption("Last refreshed".into()))
-                    .child(status.text_sm().truncate())
+                    .child(status.text_sm().whitespace_normal())
                     .child(refresh_controls),
             )
-            .child(div().flex_1())
             .when(!tron, |strip| {
                 strip.child(self.render_stealth_accounts_button(root, cx))
             })
@@ -675,16 +684,18 @@ impl WalletRoot {
         if self.tron_selected() {
             return railgun_ui::TRON_NAME.to_owned();
         }
-        self.effective_chain_configs
-            .get(self.last_evm_chain)
-            .map_or_else(
-                || {
-                    railgun_ui::chain_name(self.last_evm_chain)
-                        .unwrap_or("selected chain")
-                        .to_owned()
-                },
-                |chain| chain.name.clone(),
-            )
+        self.evm_chain_name(self.last_evm_chain)
+    }
+
+    pub(in crate::root) fn evm_chain_name(&self, chain_id: u64) -> String {
+        self.effective_chain_configs.get(chain_id).map_or_else(
+            || {
+                railgun_ui::chain_name(chain_id)
+                    .unwrap_or("selected chain")
+                    .to_owned()
+            },
+            |chain| chain.name.clone(),
+        )
     }
 
     pub(in crate::root) fn render_public_list_controls(
@@ -956,6 +967,7 @@ impl WalletRoot {
 
     fn inactive_balance_warning(
         &self,
+        root: &Entity<Self>,
         failed: &std::collections::BTreeSet<String>,
         cx: &App,
     ) -> Option<gpui::Div> {
@@ -967,14 +979,31 @@ impl WalletRoot {
             failed,
         );
         (freshness.stale || freshness.failed).then(|| {
-            app_muted_text(
-                self.listed_balance_error(PublicAccountStatus::Inactive)
-                    .unwrap_or("Some inactive balances could not be read")
-                    .to_owned(),
-            )
-            .text_color(cx.theme().warning)
-            .whitespace_normal()
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    app_muted_text(
+                        self.listed_balance_error(PublicAccountStatus::Inactive)
+                            .unwrap_or("Some inactive balances could not be read")
+                            .to_owned(),
+                    )
+                    .min_w_0()
+                    .text_color(cx.theme().warning)
+                    .whitespace_normal(),
+                )
+                .children(self.listed_chain_settings_link(root, "public-inactive-chain-settings"))
         })
+    }
+
+    /// `None` on Tron, whose settings aren't in the chain editor.
+    fn listed_chain_settings_link(
+        &self,
+        root: &Entity<Self>,
+        id: &'static str,
+    ) -> Option<impl IntoElement> {
+        (!self.tron_selected()).then(|| Self::chain_settings_link(root, id, self.last_evm_chain))
     }
 
     fn render_public_account_section(
@@ -1105,7 +1134,7 @@ impl WalletRoot {
         let mut rows = div().w_full().flex().flex_col();
         let failed = self.listed_failed_accounts();
         if inactive {
-            rows = rows.children(self.inactive_balance_warning(&failed, cx));
+            rows = rows.children(self.inactive_balance_warning(root, &failed, cx));
         }
         if accounts.is_empty() {
             let tron = self.tron_selected();

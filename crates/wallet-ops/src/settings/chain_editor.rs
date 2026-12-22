@@ -200,8 +200,9 @@ fn inherited_draft(settings: &WalletSettings, id: u64) -> Result<ChainDraft, Str
         chain.contracts = ChainContractSettings::default();
         chain.finality_depth = None;
         chain.gas = ChainGasSettings::default();
-    } else {
-        inherited.chains.per_chain.remove(&id);
+    } else if let Some(chain) = inherited.chains.per_chain.get_mut(&id) {
+        // Kept enabled even for a testnet, so the only enabled chain still validates.
+        *chain = ChainSettingsOverride::default();
     }
     let chain = super::build_effective_chain_configs(&inherited)
         .map_err(|error| error.to_string())?
@@ -232,7 +233,7 @@ fn inherited_draft(settings: &WalletSettings, id: u64) -> Result<ChainDraft, Str
     if !chain.built_in {
         return Ok(draft);
     }
-    // With the override removed above, a built-in chain resolves to its preset endpoints.
+    // With the override cleared above, a built-in chain resolves to its preset endpoints.
     draft.rpc_endpoints = presets::EvmPreset::for_chain(id).map_or_default(|preset| {
         preset
             .rpc_endpoints

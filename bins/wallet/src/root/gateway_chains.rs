@@ -82,19 +82,18 @@ impl WalletRoot {
                 if completion.await.is_err() {
                     return;
                 }
-                let _ = this.update_in(cx, |root, window, cx| {
-                    let startup = root
-                        .settings_editor
-                        .as_ref()
-                        .and_then(|editor| editor.read(cx).startup_root.clone());
-                    let http = root.reusable_network_context();
-                    if let Some(startup) = startup {
-                        window.close_all_dialogs(cx);
-                        let _ = startup.update(cx, |startup, cx| {
-                            startup.retry_startup_with_network_context(Some(http), window, cx);
-                        });
-                    }
+                let restart = this.read_with(cx, |root, cx| {
+                    let editor = root.settings_editor.as_ref()?;
+                    let startup = editor.read(cx).startup_root.clone()?;
+                    Some((startup, root.reusable_network_context()))
                 });
+                // The restart reads this root, so it runs after the read above releases it.
+                if let Ok(Some((startup, http))) = restart {
+                    let _ = startup.update_in(cx, |startup, window, cx| {
+                        window.close_all_dialogs(cx);
+                        startup.retry_startup_with_network_context(Some(http), window, cx);
+                    });
+                }
             })
             .detach();
         }

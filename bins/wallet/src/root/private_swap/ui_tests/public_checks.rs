@@ -285,6 +285,7 @@ fn public_check_loads_idle_destination_and_explains_retry(cx: &mut TestAppContex
                 137,
                 ChainUtxoState::Error {
                     message: "private details".into(),
+                    no_endpoint: false,
                     start_block: None,
                     ppoi_workflow_status: wallet_ops::WalletPpoiWorkflowStatus::default(),
                 },

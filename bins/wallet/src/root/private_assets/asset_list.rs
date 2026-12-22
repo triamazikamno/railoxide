@@ -106,8 +106,12 @@ impl WalletRoot {
             return Self::render_private_pending_status_card(root, &summary).into_any_element();
         }
         match self.chain_states.get(&self.last_evm_chain) {
-            Some(ChainUtxoState::Error { message, .. }) => self
-                .render_chain_error_body(root, message.as_ref())
+            Some(ChainUtxoState::Error {
+                message,
+                no_endpoint,
+                ..
+            }) => self
+                .render_chain_error_body(root, message.as_ref(), *no_endpoint)
                 .into_any_element(),
             Some(ChainUtxoState::Loading { progress }) => ui::private_assets::private_message_with(
                 app_muted_shimmer_text(loading_summary(progress.latest())),
@@ -118,14 +122,17 @@ impl WalletRoot {
                 state @ ChainUtxoState::Syncing {
                     snapshot, progress, ..
                 },
-            ) => self.render_private_asset_snapshot(
-                root,
-                snapshot,
-                state.private_action_forms_available(),
-                true,
-                progress.latest(),
-                cx,
-            ),
+            ) => {
+                let content = self.render_private_asset_snapshot(
+                    root,
+                    snapshot,
+                    state.private_action_forms_available(),
+                    true,
+                    progress.latest(),
+                    cx,
+                );
+                self.render_below_chain_head_notice(root, content)
+            }
             Some(state @ ChainUtxoState::Ready { snapshot, .. }) => self
                 .render_private_asset_snapshot(
                     root,
@@ -140,6 +147,30 @@ impl WalletRoot {
                     .into_any_element()
             }
         }
+    }
+
+    fn render_below_chain_head_notice(
+        &self,
+        root: &Entity<Self>,
+        content: gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        let Some(notice) = self.render_chain_head_notice(root) else {
+            return content;
+        };
+        div()
+            .size_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .child(
+                notice
+                    .w(crate::root::PRIVATE_ASSET_LIST_WIDTH)
+                    .max_w_full()
+                    .mx_auto(),
+            )
+            .child(div().flex_1().min_h(px(0.0)).child(content))
+            .into_any_element()
     }
 
     fn render_private_asset_snapshot(

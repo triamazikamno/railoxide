@@ -311,7 +311,7 @@ fn inactive_tron_refresh_shows_time_even_without_funds_or_resources(cx: &mut Tes
         .unwrap();
     let _entered = runtime.enter();
     let (root, cx) = wallet_view_root(&path, &runtime, cx);
-    let time = root.update_in(cx, |root, window, cx| {
+    let (uuid, time) = root.update_in(cx, |root, window, cx| {
         let store = root.vault_store.clone().unwrap();
         let session = root.view_session.clone().unwrap();
         let derived = store
@@ -341,10 +341,27 @@ fn inactive_tron_refresh_shows_time_even_without_funds_or_resources(cx: &mut Tes
             root.public_summary_status(),
             ("Not fetched".to_owned(), false)
         );
-        leaked_selector(format!("public-refreshed-{uuid}"))
+        let time = leaked_selector(format!("public-refreshed-{uuid}"));
+        (uuid, time)
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds(time).is_some());
+
+    // The chain editor has no Tron settings, so a failed read must not link to an EVM chain's.
+    root.update(cx, |root, cx| {
+        let scope = root
+            .public_balance_scope_for_route(root.tron_public.route.clone().unwrap())
+            .unwrap();
+        let ticket = root
+            .tron_public
+            .balance_cache
+            .begin_refresh(&scope, [&uuid])
+            .unwrap();
+        root.apply_tron_balance_refresh_result(ticket, Ok(Err(eyre::eyre!("offline"))), cx);
+        assert!(root.listed_failed_accounts().contains(&uuid));
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("public-inactive-chain-settings").is_none());
     cx.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();

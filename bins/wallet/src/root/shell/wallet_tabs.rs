@@ -1,5 +1,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use gpui_component::{
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+};
 
 /// The sidebar's width collapsed to its icons.
 const COLLAPSED_SIDEBAR_WIDTH: gpui::Pixels = px(48.0);
@@ -150,14 +154,94 @@ impl WalletRoot {
         }
     }
 
+    /// A link that opens `chain_id`'s settings. `id` is also its debug selector.
+    pub(in crate::root) fn chain_settings_link(
+        root: &Entity<Self>,
+        id: &'static str,
+        chain_id: u64,
+    ) -> Button {
+        let root = root.clone();
+        app_button(id, "Chain settings…")
+            .debug_selector(move || id.to_owned())
+            .link()
+            .xsmall()
+            .compact()
+            .on_click(move |_event, window, cx| {
+                root.update(cx, |root, cx| root.open_chain_editor(chain_id, window, cx));
+            })
+    }
+
+    /// Says that the selected chain's private sync waits for a chain head, while it has none.
+    pub(in crate::root) fn render_chain_head_notice(
+        &self,
+        root: &Entity<Self>,
+    ) -> Option<gpui::Div> {
+        let chain_id = self.last_evm_chain;
+        let waiting = matches!(
+            self.chain_states.get(&chain_id),
+            Some(ChainUtxoState::Syncing { sync_tip, .. }) if sync_tip.head_block.is_none()
+        );
+        waiting.then(|| {
+            let message = format!(
+                "Waiting for {}'s latest block. The wallet will keep trying. If you use your own \
+                 node, check that it's running.",
+                self.evm_chain_name(chain_id)
+            );
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Alert::info("wallet-chain-head-notice", message)
+                        .small()
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .child(Self::chain_settings_link(
+                    root,
+                    "wallet-chain-head-settings",
+                    chain_id,
+                ))
+        })
+    }
+
     pub(in crate::root) fn render_chain_error_body(
         &self,
         root: &Entity<Self>,
         message: &str,
+        no_endpoint: bool,
     ) -> gpui::Div {
         let can_retry =
             matches!(self.vault_state, VaultState::ViewUnlocked) && self.view_session.is_some();
         let retry_root = root.clone();
+        let chain_id = self.last_evm_chain;
+        let message = if no_endpoint {
+            format!(
+                "Can't read {} data. Its RPC endpoints aren't responding or are for another \
+                 chain.\nIf you use your own node, check that it's running.",
+                self.evm_chain_name(chain_id)
+            )
+        } else {
+            message.to_owned()
+        };
+        let retry = can_retry.then(|| {
+            app_button("wallet-chain-retry-sync", "Retry sync")
+                .outline()
+                .small()
+                .on_click(move |_event, _window, cx| {
+                    retry_root.update(cx, |root, cx| {
+                        if root.view_session.is_none() {
+                            return;
+                        }
+                        let chain_id = root.last_evm_chain;
+                        let overrides = chain_load_overrides();
+                        root.start_chain_load(chain_id, &overrides, true, cx);
+                    });
+                })
+        });
+        let settings = no_endpoint
+            .then(|| Self::chain_settings_link(root, "wallet-chain-error-settings", chain_id));
 
         div()
             .size_full()
@@ -171,23 +255,16 @@ impl WalletRoot {
                     .max_w(px(520.0))
                     .text_color(rgb(theme::DANGER))
                     .text_align(gpui::TextAlign::Center)
-                    .child(SharedString::from(message.to_owned())),
+                    .child(SharedString::from(message)),
             )
-            .when(can_retry, |this| {
+            .when(can_retry || no_endpoint, |this| {
                 this.child(
-                    app_button("wallet-chain-retry-sync", "Retry sync")
-                        .outline()
-                        .small()
-                        .on_click(move |_event, _window, cx| {
-                            retry_root.update(cx, |root, cx| {
-                                if root.view_session.is_none() {
-                                    return;
-                                }
-                                let chain_id = root.last_evm_chain;
-                                let overrides = chain_load_overrides();
-                                root.start_chain_load(chain_id, &overrides, true, cx);
-                            });
-                        }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(retry)
+                        .children(settings),
                 )
             })
     }

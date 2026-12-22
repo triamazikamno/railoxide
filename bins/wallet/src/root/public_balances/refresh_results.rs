@@ -59,23 +59,23 @@ impl WalletRoot {
             let previous = self.public_balance_snapshot.clone();
             self.public_balance_snapshot = self.public_balance_cache.snapshot(&scope).map(Arc::new);
             restore_focus = self.revalidate_public_asset_focus(focused_asset);
-            // Keep the latest failure; rows decide whether it still applies, so another
-            // account's success doesn't clear it.
-            if let Some(error) = &error {
-                if active {
-                    self.public_balance_error = Some(Arc::from(if join_failed {
-                        format!("Public balance refresh failed: {error}")
+            // A success clears the section's reason, even another account's: rows still stale
+            // then show the general text instead of a failure that may be over.
+            let stored_error = |failed: &str| -> Option<Arc<str>> {
+                error.as_ref().map(|error| {
+                    Arc::from(if join_failed {
+                        format!("{failed}: {error}")
                     } else {
                         error.clone()
-                    }));
-                }
-                if inactive {
-                    self.public_inactive_balance_error = Some(Arc::from(if join_failed {
-                        format!("Inactive public balance refresh failed: {error}")
-                    } else {
-                        error.clone()
-                    }));
-                }
+                    })
+                })
+            };
+            if active {
+                self.public_balance_error = stored_error("Public balance refresh failed");
+            }
+            if inactive {
+                self.public_inactive_balance_error =
+                    stored_error("Inactive public balance refresh failed");
             }
             if active
                 && succeeded

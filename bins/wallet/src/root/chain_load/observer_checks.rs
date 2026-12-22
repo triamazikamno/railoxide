@@ -131,6 +131,7 @@ impl WalletRoot {
             chain_id,
             ChainUtxoState::Error {
                 message: terminal.message,
+                no_endpoint: false,
                 start_block: Some(terminal.start_block),
                 ppoi_workflow_status: ppoi_workflow_status.unwrap_or(previous_ppoi_workflow_status),
             },

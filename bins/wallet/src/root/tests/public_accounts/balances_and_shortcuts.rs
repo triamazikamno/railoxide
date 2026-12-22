@@ -264,7 +264,7 @@ fn failed_account_refresh_stays_stale_after_another_account_succeeds(cx: &mut Te
         assert!(!stale("account-1"));
         let (status, marked) = root.public_summary_status();
         assert!(marked);
-        assert!(status.contains("rpc down"), "{status}");
+        assert_eq!(status, "Stale · some balances could not be read");
         // The total counts both read accounts and says it leaves out the other twelve.
         let freshness = public_section_freshness(
             snapshot,
@@ -286,6 +286,63 @@ fn failed_account_refresh_stays_stale_after_another_account_succeeds(cx: &mut Te
         assert_eq!(gateway.selected_account.as_deref(), Some("account-0"));
         assert!(gateway.balance_error);
     });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[gpui::test]
+fn a_partial_refresh_clears_the_unreadable_block_reason(cx: &mut TestAppContext) {
+    const UNREADABLE: &str = "Can't read Optimism's latest block.";
+    let path = temp_wallet_db_root("public-refresh-partial");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1224.), gpui::px(900.)));
+    root.update(cx, |root, cx| {
+        use_public_only_test_chains(root);
+        root.active_wallet_tab = WalletTab::Public;
+        root.public_form.open_section = PublicAccountStatus::Inactive;
+        let scope = root.current_public_balance_scope(10).unwrap();
+        // One Active and one Inactive account.
+        for index in [0, 14] {
+            let account = root.public_accounts[index].clone();
+            let mut refresh = |root: &mut WalletRoot, result: eyre::Result<_>| {
+                let ticket = root
+                    .public_balance_cache
+                    .begin_refresh(&scope, [&account.public_account_uuid])
+                    .unwrap();
+                root.apply_public_balance_refresh_result(ticket, Ok(result), None, cx);
+            };
+            refresh(root, Err(eyre::eyre!(UNREADABLE)));
+            assert_eq!(root.listed_balance_error(account.status), Some(UNREADABLE));
+            let mut partial = observed_native_balance(&account);
+            partial.observed_at = None;
+            partial.observed_block = None;
+            partial.balances[0].amount = PublicBalanceAmount::Unavailable;
+            refresh(
+                root,
+                Ok(PublicBalanceSnapshot {
+                    chain_id: 10,
+                    refreshed_at: SystemTime::now(),
+                    accounts: vec![partial],
+                }),
+            );
+            assert_eq!(root.listed_balance_error(account.status), None);
+        }
+        assert_eq!(
+            root.public_summary_status(),
+            ("Stale · some balances could not be read".to_owned(), true)
+        );
+    });
+    // Both sections still report stale balances, so both link to the chain's settings.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("public-chain-settings").is_some());
+    assert!(cx.debug_bounds("public-inactive-chain-settings").is_some());
     cx.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();

@@ -36,7 +36,11 @@ impl WalletRoot {
         // build has any.
         let fixture_rows = crate::root::private_swap::ui_fixture_shows_utxos();
         match self.chain_states.get(&self.last_evm_chain) {
-            Some(ChainUtxoState::Error { message, .. }) if !fixture_rows => div()
+            Some(ChainUtxoState::Error {
+                message,
+                no_endpoint,
+                ..
+            }) if !fixture_rows => div()
                 .size_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
@@ -46,7 +50,7 @@ impl WalletRoot {
                     div()
                         .flex_1()
                         .min_h(px(0.0))
-                        .child(self.render_chain_error_body(root, message.as_ref())),
+                        .child(self.render_chain_error_body(root, message.as_ref(), *no_endpoint)),
                 ),
             Some(ChainUtxoState::Ready {
                 snapshot, session, ..
@@ -69,6 +73,7 @@ impl WalletRoot {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .children(self.render_chain_head_notice(root))
                 .child(self.render_utxo_controls(root))
                 .child(
                     div()

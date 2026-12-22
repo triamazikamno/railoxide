@@ -78,6 +78,24 @@ fn shared_chain_editor_commits_discards_resets_and_preserves_stale_settings(
         wallet_ops::settings::load_wallet_settings(store.db().as_ref()).unwrap(),
         saved
     );
+    // Test runs over the active network, so a staged network change disables it until discarded.
+    let test_disabled = |cx: &mut VisualTestContext| {
+        click(cx, "edit-chain-1");
+        let disabled = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("chain-pricing-test").disabled() == Some(true)
+        });
+        click(cx, "chain-discard");
+        disabled
+    };
+    cx.update(|_, cx| {
+        owner.update(cx, |editor, cx| {
+            editor.set_draft_network_mode(NetworkModeSetting::Direct, cx);
+        });
+    });
+    assert!(test_disabled(cx));
+    cx.update(|_, cx| owner.update(cx, WalletSettingsEditor::discard_changes));
+    assert!(!test_disabled(cx));
     let stored = || wallet_ops::settings::load_wallet_settings(store.db().as_ref()).unwrap();
     // Done stages the chain in the Settings draft, and only the footer's commit persists it.
     let commit_staged = |cx: &mut VisualTestContext, expected: &WalletSettings| {

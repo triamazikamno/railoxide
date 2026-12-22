@@ -16,7 +16,7 @@ use super::lifecycle::{InstalledObserverCompletion, InstalledObserverToken};
 use super::status::syncing_progress;
 use super::{
     ChainProgressProjection, ChainSyncProgress, ChainUtxoState, WalletReadinessDisposition,
-    chain_progress_update_is_current, ppoi_validation_completion_is_current,
+    chain_progress_update_is_current, is_no_endpoint_error, ppoi_validation_completion_is_current,
     retain_auxiliary_stream, wallet_readiness_disposition,
 };
 
@@ -174,6 +174,7 @@ impl WalletRoot {
                     root.fail_chain_load_startup(
                         scope,
                         previous_start_block,
+                        is_no_endpoint_error(&error),
                         || {
                             let message = format_report_chain(&error);
                             tracing::error!(
@@ -193,6 +194,7 @@ impl WalletRoot {
                     root.fail_chain_load_startup(
                         scope,
                         previous_start_block,
+                        false,
                         || Arc::from(format!("wallet UTXO task failed: {error}")),
                         cx,
                     );
@@ -283,6 +285,7 @@ impl WalletRoot {
         &mut self,
         scope: &ChainLoadScope,
         previous_start_block: Option<u64>,
+        no_endpoint: bool,
         message: impl FnOnce() -> Arc<str>,
         cx: &mut Context<'_, Self>,
     ) {
@@ -303,6 +306,7 @@ impl WalletRoot {
             chain_id,
             ChainUtxoState::Error {
                 message: message(),
+                no_endpoint,
                 start_block: previous_start_block,
                 ppoi_workflow_status: WalletPpoiWorkflowStatus::default(),
             },
@@ -397,6 +401,7 @@ impl WalletRoot {
             },
             WalletReadinessDisposition::Error(message) => ChainUtxoState::Error {
                 message,
+                no_endpoint: false,
                 start_block: Some(session.start_block),
                 ppoi_workflow_status: initial_ppoi_workflow_status,
             },

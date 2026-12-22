@@ -5,8 +5,9 @@ use gpui_component::WindowExt;
 use tokio::sync::{oneshot, watch};
 use wallet_ops::{
     DesktopWalletSyncStartPolicy, HttpContext, ListUtxosOutput, PoiArtifactCacheProgress,
-    SyncProgressStage, SyncProgressUnit, SyncProgressUpdate, ViewWalletChainSessionRequest,
-    WalletPpoiWorkflowStatus, WalletReadiness, WalletSyncTip, vault::WalletSource,
+    RpcBrokerError, SyncProgressStage, SyncProgressUnit, SyncProgressUpdate,
+    ViewWalletChainSessionRequest, WalletPpoiWorkflowStatus, WalletReadiness, WalletSyncTip,
+    vault::WalletSource,
 };
 
 use super::utxo::should_focus_utxo_table;
@@ -73,6 +74,8 @@ pub(super) enum ChainUtxoState {
     },
     Error {
         message: Arc<str>,
+        /// The sync couldn't start because no read endpoint of the chain could be used.
+        no_endpoint: bool,
         start_block: Option<u64>,
         ppoi_workflow_status: WalletPpoiWorkflowStatus,
     },
@@ -143,6 +146,14 @@ pub(super) fn wallet_readiness_disposition(
             WalletReadinessDisposition::Error(Arc::from("wallet sync session stopped"))
         }
     }
+}
+
+/// Whether a sync startup failed because no read endpoint of the chain could be used.
+pub(super) fn is_no_endpoint_error(error: &eyre::Report) -> bool {
+    matches!(
+        error.downcast_ref::<RpcBrokerError>(),
+        Some(RpcBrokerError::NoEndpoint { .. })
+    )
 }
 
 pub(super) fn chain_load_start_is_allowed(

@@ -106,6 +106,34 @@ fn save_draft(settings: &WalletSettings, draft: ChainDraft) -> WalletSettings {
 }
 
 #[test]
+fn testnet_stays_editable_as_the_only_enabled_chain() {
+    const SEPOLIA: u64 = 11_155_111;
+    let mut settings = WalletSettings::default();
+    for (id, chain) in &mut settings.chains.per_chain {
+        chain.enabled = *id == SEPOLIA;
+    }
+    let mut draft = chain_editor_draft(&settings, SEPOLIA).unwrap();
+    assert_eq!(save_draft(&settings, draft.clone()), settings);
+
+    let local = RpcEndpointDraft::new("http://127.0.0.1:8545".into());
+    draft.rpc_endpoints.push(local.clone());
+    let changed = save_draft(&settings, draft);
+    let reopened = chain_editor_draft(&changed, SEPOLIA).unwrap();
+    assert!(reopened.rpc_endpoints.contains(&local));
+    assert_eq!(changed.chains.enabled_chain_ids(), [SEPOLIA]);
+    assert!(build_effective_chain_configs(&changed).is_ok());
+
+    let reset = ChainEditorCommand::Reset {
+        chain_id: SEPOLIA.to_string(),
+    };
+    let error = chain_editor_mutation(&changed, &reset)
+        .unwrap()
+        .prepare(&changed)
+        .unwrap_err();
+    assert!(error.to_string().contains("at least one supported chain"));
+}
+
+#[test]
 fn populated_defaults_save_as_inheritance_and_restored_values_remove_overrides() {
     let mut settings = WalletSettings::default();
     settings.gas.gas_limit_buffer += 123;

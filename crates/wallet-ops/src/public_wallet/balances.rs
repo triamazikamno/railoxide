@@ -164,14 +164,7 @@ pub async fn refresh_public_balances_at_least(
         .await
         .wrap_err("public balance isolated route unavailable")?;
     let route = RpcRoute::from(sensitive.isolated(client));
-    let head = RpcRead::from_method_params("eth_blockNumber", Value::Array(Vec::new()), chain_id)?;
-    let observed_block = submit_public_balance_reads(http, route.clone(), vec![head])
-        .await?
-        .pop()
-        .and_then(std::result::Result::ok)
-        .and_then(|result| serde_json::from_value::<U64>(result.into_value()).ok())
-        .map(|number| number.to::<u64>())
-        .ok_or_else(|| eyre!("public balance block number read failed"))?;
+    let observed_block = read_latest_block(http, route.clone(), effective_chain).await?;
     if minimum.is_some_and(|minimum| observed_block < minimum) {
         return Err(eyre!(
             "public balance observed block does not satisfy minimum block"
@@ -223,6 +216,32 @@ pub async fn refresh_public_balances_at_least(
         observed_at,
         Some(observed_block),
     ))
+}
+
+/// The wallet shows this error as it is, so a failed read names the chain and not the cause.
+async fn read_latest_block(
+    http: &HttpContext,
+    route: RpcRoute,
+    chain: &EffectiveChainConfig,
+) -> Result<u64> {
+    let chain_id = chain.chain_id;
+    let head = RpcRead::from_method_params("eth_blockNumber", Value::Array(Vec::new()), chain_id)?;
+    submit_public_balance_reads(http, route, vec![head])
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(chain_id, %error, "public balance block number request failed");
+        })
+        .ok()
+        .and_then(|mut results| results.pop())
+        .and_then(std::result::Result::ok)
+        .and_then(|result| serde_json::from_value::<U64>(result.into_value()).ok())
+        .map(|number| number.to::<u64>())
+        .ok_or_else(|| {
+            eyre!(
+                "Can't read {}'s latest block. If you use your own node, check that it's running.",
+                chain.name
+            )
+        })
 }
 
 async fn submit_public_balance_reads(

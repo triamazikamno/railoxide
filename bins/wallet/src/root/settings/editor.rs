@@ -116,9 +116,7 @@ impl WalletSettingsEditor {
     /// Marks an editor owned by first-start setup, before any network context exists.
     pub(in crate::root) fn set_pre_start(&mut self, cx: &mut Context<'_, Self>) {
         self.pre_start = true;
-        self.chain_editor.update(cx, |editor, cx| {
-            editor.set_probe_disabled_reason(Some("Test is available after setup.".into()), cx);
-        });
+        self.refresh_chain_editor(cx);
         cx.notify();
     }
 

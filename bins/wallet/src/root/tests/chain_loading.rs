@@ -6,10 +6,10 @@ use crate::root::chain_load::{
     WalletSyncLifecycleCleanupTask, WalletSyncLifecycleCleanupWaitGroup,
     chain_load_start_is_allowed, chain_progress_update_is_current,
     destructive_cache_reset_admission_is_allowed, installed_observer_is_exact_current,
-    installed_observer_terminal_transition, ppoi_validation_completion_is_current,
-    ppoi_validation_toast_scope_is_current, retain_auxiliary_stream, wait_for_wallet_sync_cleanups,
-    wallet_readiness_disposition, wallet_sync_maintenance_allows_start,
-    wallet_sync_start_is_admitted,
+    installed_observer_terminal_transition, is_no_endpoint_error,
+    ppoi_validation_completion_is_current, ppoi_validation_toast_scope_is_current,
+    retain_auxiliary_stream, wait_for_wallet_sync_cleanups, wallet_readiness_disposition,
+    wallet_sync_maintenance_allows_start, wallet_sync_start_is_admitted,
 };
 use crate::root::maintenance::{PublicSyncResetCompletion, public_sync_reset_restart_is_safe};
 use crate::root::shell::{
@@ -23,9 +23,9 @@ use crate::root::vault::{
 };
 use wallet_ops::{
     PoiArtifactCacheAttemptId, PoiArtifactCacheGraphProgress, PoiArtifactCachePhase,
-    PoiArtifactCacheProgress, WalletIndexedCatchUpSource, WalletIndexedCatchUpStatus,
-    WalletNetworkMode, WalletPpoiWorkflowStatus, WalletReadiness, WalletReadinessError,
-    WalletSessionStore, WalletSyncTip,
+    PoiArtifactCacheProgress, RpcBrokerError, WalletIndexedCatchUpSource,
+    WalletIndexedCatchUpStatus, WalletNetworkMode, WalletPpoiWorkflowStatus, WalletReadiness,
+    WalletReadinessError, WalletSessionStore, WalletSyncTip,
 };
 
 use std::time::Duration;

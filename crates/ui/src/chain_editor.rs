@@ -1,12 +1,14 @@
 //! Chain management presentation. Hosts own authority, validation, persistence, and networking.
 use crate::controls::{
-    app_button, app_input, app_input_group, app_muted_text, app_strong_text, app_text,
+    AppNoticeTone, app_button, app_input, app_input_group, app_muted_text, app_notice,
+    app_strong_text, app_text,
 };
 use crate::dialog::{WalletDialogExt as _, action_first_footer, confirm_footer};
+use crate::endpoint_locality::{EndpointLocality, endpoint_locality};
 use crate::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_LINE_HEIGHT};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityId, EventEmitter,
+    FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder as _, px,
     relative, rgb,
 };
@@ -61,6 +63,7 @@ pub struct ChainEditor {
     fields: BTreeMap<ChainField, FieldInput>,
     /// One URL input per RPC endpoint with its flags. The input owns the URL until collection.
     rpc_endpoints: Vec<(Entity<InputState>, RpcEndpointDraft)>,
+    node_row: Option<NodeRow>,
     existing: bool,
     pending: bool,
     /// The host committed a different revision while this draft was open.
@@ -72,6 +75,14 @@ pub struct ChainEditor {
 }
 
 impl EventEmitter<ChainEditorEvent> for ChainEditor {}
+
+/// The endpoint row that "Connect your own node" added, keyed by its input so it can move.
+#[derive(Clone, Copy)]
+struct NodeRow {
+    input: EntityId,
+    /// The user set Direct by hand, so the address no longer decides it.
+    direct_set: bool,
+}
 
 /// The two collapsible groups whose open state the editor owns.
 #[derive(Clone, Copy)]
@@ -127,6 +138,7 @@ impl ChainEditor {
             chain_id: None,
             fields: BTreeMap::new(),
             rpc_endpoints: Vec::new(),
+            node_row: None,
             existing: false,
             pending: false,
             stale: false,
@@ -250,6 +262,7 @@ impl ChainEditor {
         self.chain_id = None;
         self.fields.clear();
         self.rpc_endpoints.clear();
+        self.node_row = None;
         self.existing = false;
     }
 
@@ -314,6 +327,7 @@ impl ChainEditor {
             .iter()
             .map(|endpoint| (new_input(&endpoint.url, window, cx), endpoint.clone()))
             .collect();
+        self.node_row = None;
         let chain_id = new_input(&draft.chain_id, window, cx);
         if existing {
             // The row that opened this editor is gone, so keep focus on the editor root.
@@ -362,31 +376,65 @@ impl ChainEditor {
             self.send(command, cx);
             return;
         }
+        let ok_text = self.save_label(&draft, cx);
+        self.confirm_direct(
+            count,
+            submitting > 0,
+            ok_text,
+            window,
+            cx,
+            move |this, cx| {
+                this.send(command.clone(), cx);
+            },
+        );
+    }
+
+    /// Runs `on_ok` once the user accepts, unless the host committed another revision meanwhile.
+    fn confirm_direct(
+        &self,
+        direct: usize,
+        submitting: bool,
+        ok_text: &'static str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        on_ok: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
+    ) {
         let editor = cx.entity();
         // A host commit while the dialog is open makes this draft stale; don't stamp it.
         let revision = self.snapshot.revision.clone();
-        let ok_text = self.save_label(&draft, cx);
-        confirm_direct_endpoints(window, cx, count, submitting > 0, ok_text, move |cx| {
-            let command = command.clone();
+        confirm_direct_endpoints(window, cx, direct, submitting, ok_text, move |cx| {
             editor.update(cx, |this, cx| {
                 if this.snapshot.revision == revision {
-                    this.send(command, cx);
+                    on_ok(this, cx);
                 }
             });
         });
     }
 
-    /// Endpoints the draft reaches directly that the opened draft did not, archive included.
+    /// Endpoints on other computers that the draft reaches directly and the opened draft did
+    /// not, archive included.
     fn newly_direct(&self, draft: &ChainDraft) -> usize {
         let Some(opened) = &self.opened_draft else {
             return 0;
         };
-        let added = newly_flagged(draft, opened, |endpoint| endpoint.direct);
+        let added = newly_flagged(draft, opened, direct_to_another_computer);
         let archive = draft.value(ChainField::ArchiveRpcUrl).trim();
         let archive_was_direct =
             opened.archive_rpc_direct && opened.value(ChainField::ArchiveRpcUrl).trim() == archive;
-        let archive_added = draft.archive_rpc_direct && !archive.is_empty() && !archive_was_direct;
+        let archive_added = draft.archive_rpc_direct
+            && !archive.is_empty()
+            && !archive_was_direct
+            && !on_same_computer(archive);
         added + usize::from(archive_added)
+    }
+
+    /// The part of `newly_direct` that Test contacts, which is only General endpoints.
+    fn newly_direct_for_test(&self, draft: &ChainDraft) -> usize {
+        self.opened_draft.as_ref().map_or(0, |opened| {
+            let mut tested = draft.clone();
+            tested.rpc_endpoints.retain(|endpoint| endpoint.general);
+            newly_flagged(&tested, opened, direct_to_another_computer)
+        })
     }
 
     /// Direct endpoints with Submit on that the opened draft did not submit to directly.
@@ -413,15 +461,46 @@ impl ChainEditor {
     fn collected_endpoints(&self, cx: &App) -> Vec<RpcEndpointDraft> {
         self.rpc_endpoints
             .iter()
-            .filter_map(|(input, endpoint)| {
-                let url = input.read(cx).value().trim().to_owned();
-                (!url.is_empty()).then(|| {
-                    let mut endpoint = endpoint.clone();
-                    endpoint.url = url;
-                    endpoint
-                })
-            })
+            .map(|(input, endpoint)| self.row_endpoint(input, endpoint, cx))
+            .filter(|endpoint| !endpoint.url.is_empty())
             .collect()
+    }
+
+    fn is_node_row(&self, input: &Entity<InputState>) -> bool {
+        self.node_row
+            .is_some_and(|row| row.input == input.entity_id())
+    }
+
+    /// A row's endpoint with its typed URL. Until the user sets Direct on the node row, its
+    /// address decides that flag.
+    fn row_endpoint(
+        &self,
+        input: &Entity<InputState>,
+        endpoint: &RpcEndpointDraft,
+        cx: &App,
+    ) -> RpcEndpointDraft {
+        let mut endpoint = endpoint.clone();
+        input.read(cx).value().trim().clone_into(&mut endpoint.url);
+        if self
+            .node_row
+            .is_some_and(|row| row.input == input.entity_id() && !row.direct_set)
+        {
+            endpoint.direct = endpoint_locality(&endpoint.url) != Some(EndpointLocality::Remote);
+        }
+        endpoint
+    }
+
+    fn node_endpoint(&self, cx: &App) -> Option<RpcEndpointDraft> {
+        self.rpc_endpoints
+            .iter()
+            .find(|(input, _)| self.is_node_row(input))
+            .map(|(input, endpoint)| self.row_endpoint(input, endpoint, cx))
+    }
+
+    /// The node row while it has no URL. Collecting would drop it, so it blocks Save.
+    fn blank_node_endpoint(&self, cx: &App) -> Option<RpcEndpointDraft> {
+        self.node_endpoint(cx)
+            .filter(|endpoint| endpoint.url.is_empty())
     }
 
     /// Whether a filled endpoint row has `flag` on, or none when no row has a URL yet.
@@ -430,14 +509,34 @@ impl ChainEditor {
         (!endpoints.is_empty()).then(|| endpoints.iter().any(|endpoint| flag.get(endpoint)))
     }
 
+    /// Whether to report that no endpoint has `flag` on. Typing the node row's URL may fix it.
+    fn shows_missing(&self, flag: EndpointFlag, cx: &App) -> bool {
+        let coverage = self.endpoint_coverage(flag, cx);
+        match self.blank_node_endpoint(cx) {
+            Some(node) => coverage != Some(true) && !flag.get(&node),
+            None => coverage == Some(false),
+        }
+    }
+
     /// Reads the draft's own source once. Save stays available whatever the result is.
-    fn start_probe(&mut self, cx: &mut Context<'_, Self>) {
+    fn start_probe(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(source) = self.draft_pricing_source(cx) else {
             return;
         };
         let Some(draft) = self.collected_draft(cx) else {
             return;
         };
+        let count = self.newly_direct_for_test(&draft);
+        if count == 0 {
+            self.send_probe(draft, source, cx);
+            return;
+        }
+        self.confirm_direct(count, false, "Test", window, cx, move |this, cx| {
+            this.send_probe(draft.clone(), source.clone(), cx);
+        });
+    }
+
+    fn send_probe(&mut self, draft: ChainDraft, source: String, cx: &mut Context<'_, Self>) {
         self.send(ChainEditorCommand::Probe { draft }, cx);
         self.probe_source = Some(source);
     }
@@ -520,8 +619,39 @@ impl ChainEditor {
 
     fn remove_endpoint(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         if index < self.rpc_endpoints.len() {
-            self.rpc_endpoints.remove(index);
+            let (input, _) = self.rpc_endpoints.remove(index);
+            if self.is_node_row(&input) {
+                self.node_row = None;
+            }
         }
+        cx.notify();
+    }
+
+    /// Adds a row for the user's own node and leaves the public endpoints only their Submit flag.
+    /// Does nothing without an open saved chain, or while the row it added is still there.
+    pub fn connect_own_node(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.existing || self.node_row.is_some() {
+            return;
+        }
+        for (_, endpoint) in &mut self.rpc_endpoints {
+            if !endpoint.direct {
+                endpoint.general = false;
+                endpoint.sensitive = false;
+            }
+        }
+        let input = new_input("", window, cx);
+        input.update(cx, |input, cx| {
+            input.set_placeholder("http://127.0.0.1:8545", window, cx);
+            input.focus(window, cx);
+        });
+        self.node_row = Some(NodeRow {
+            input: input.entity_id(),
+            direct_set: false,
+        });
+        let mut endpoint = RpcEndpointDraft::new(String::new());
+        endpoint.direct = true;
+        endpoint.submit = false;
+        self.rpc_endpoints.insert(0, (input, endpoint));
         cx.notify();
     }
 
@@ -539,7 +669,8 @@ impl ChainEditor {
         flag: EndpointFlag,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some((_, endpoint)) = self.rpc_endpoints.get_mut(index) {
+        if let Some((input, endpoint)) = self.rpc_endpoints.get(index) {
+            let mut endpoint = self.row_endpoint(input, endpoint, cx);
             let on = match flag {
                 EndpointFlag::Direct => &mut endpoint.direct,
                 EndpointFlag::General => &mut endpoint.general,
@@ -551,6 +682,16 @@ impl ChainEditor {
             if flag == EndpointFlag::Direct && endpoint.direct {
                 endpoint.submit = false;
             }
+            let node_row = self
+                .node_row
+                .as_mut()
+                .filter(|row| row.input == input.entity_id());
+            if flag == EndpointFlag::Direct
+                && let Some(row) = node_row
+            {
+                row.direct_set = true;
+            }
+            self.rpc_endpoints[index].1 = endpoint;
         }
         cx.notify();
     }
@@ -1080,49 +1221,110 @@ impl ChainEditor {
                 })
                 .whitespace_normal(),
             )
-            .children(
-                (self.endpoint_coverage(EndpointFlag::General, cx) == Some(false)).then(|| {
-                    Alert::error(
-                        "chain-no-general",
-                        "Turn General on for at least one endpoint to save this chain.",
-                    )
-                    .small()
-                }),
+            .children(self.shows_missing(EndpointFlag::General, cx).then(|| {
+                Alert::error(
+                    "chain-no-general",
+                    "Turn General on for at least one endpoint to save this chain.",
+                )
+                .small()
+            }))
+            .children(self.shows_missing(EndpointFlag::Sensitive, cx).then(|| {
+                Alert::error(
+                    "chain-no-sensitive",
+                    "Turn Sensitive on for at least one endpoint to save this chain. \
+                     Balance reads, transaction preparation and other account-specific reads \
+                     need one.",
+                )
+                .small()
+            }))
+            .children(self.shows_missing(EndpointFlag::Submit, cx).then(|| {
+                Alert::error(
+                    "chain-no-submit",
+                    "Turn Submit on for at least one endpoint to save this chain. \
+                     Transactions need one to be sent.",
+                )
+                .small()
+            }))
+    }
+
+    /// What reading from the own node means, while no public endpoint gets this chain's reads.
+    fn own_node_explanation(&self, cx: &App) -> Option<String> {
+        let reads = |endpoint: &RpcEndpointDraft| endpoint.general || endpoint.sensitive;
+        self.node_endpoint(cx).filter(reads)?;
+        let mut others = self
+            .rpc_endpoints
+            .iter()
+            .filter(|(input, _)| !self.is_node_row(input))
+            .map(|(input, endpoint)| self.row_endpoint(input, endpoint, cx))
+            .filter(|endpoint| !endpoint.url.is_empty() && reads(endpoint))
+            .peekable();
+        let other_direct = if others.peek().is_some() {
+            "Other endpoints marked Direct with General or Sensitive on can still get reads, and \
+             they see your IP address. Those with Sensitive on can also see your public \
+             addresses. "
+        } else {
+            ""
+        };
+        others.all(|endpoint| endpoint.direct).then(|| {
+            format!(
+                "Reads on this chain now go to your node. {other_direct}If your node is \
+                 offline, balances and sends here can stop until it's back. Transactions go \
+                 through the endpoints with Submit on. Leave Submit off for your node, so they \
+                 aren't announced from its IP address, which can be linked to you."
             )
-            .children(
-                (self.endpoint_coverage(EndpointFlag::Sensitive, cx) == Some(false)).then(|| {
-                    Alert::error(
-                        "chain-no-sensitive",
-                        "Turn Sensitive on for at least one endpoint to save this chain. \
-                         Balance reads, transaction preparation and other account-specific reads \
-                         need one.",
-                    )
-                    .small()
-                }),
-            )
-            .children(
-                (self.endpoint_coverage(EndpointFlag::Submit, cx) == Some(false)).then(|| {
-                    Alert::error(
-                        "chain-no-submit",
-                        "Turn Submit on for at least one endpoint to save this chain. \
-                         Transactions need one to be sent.",
-                    )
-                    .small()
-                }),
-            )
+        })
+    }
+
+    /// Advice for the node row's address, or none when it is on this computer.
+    fn node_address_advice(&self, node: &RpcEndpointDraft) -> Option<String> {
+        match endpoint_locality(&node.url)? {
+            EndpointLocality::SameComputer => None,
+            EndpointLocality::LocalNetwork => Some(
+                "Use an https address if you can. Over http, other devices on your network can \
+                 read and change the traffic."
+                    .to_owned(),
+            ),
+            EndpointLocality::Remote => {
+                let route = if node.direct || self.snapshot.direct_network {
+                    ""
+                } else {
+                    "This address isn't on your computer or home network, so the wallet reaches \
+                     it through Tor or your proxy. "
+                };
+                Some(format!(
+                    "{route}Use only a node you run. A hosted RPC would see all your public \
+                     addresses on this chain. Use an https address if you can. Over http, others \
+                     on the way can read and change the traffic."
+                ))
+            }
+        }
+    }
+
+    fn render_node_address_advice(&self, node: &RpcEndpointDraft, cx: &App) -> Option<gpui::Div> {
+        let text = self.node_address_advice(node)?;
+        Some(
+            if endpoint_locality(&node.url) == Some(EndpointLocality::Remote) {
+                div()
+                    .debug_selector(|| "chain-own-node-remote".into())
+                    .child(Alert::warning("chain-own-node-remote", text).small())
+            } else {
+                node_notice("chain-own-node-local", text, cx)
+            },
+        )
     }
 
     fn render_endpoint_rows(&self, cx: &Context<'_, Self>) -> gpui::Div {
         let last = self.rpc_endpoints.len().saturating_sub(1);
         let mut list = div().flex().flex_col().gap_2().min_w_0();
         for (index, (input, endpoint)) in self.rpc_endpoints.iter().enumerate() {
+            let endpoint = self.row_endpoint(input, endpoint, cx);
             let flags = EndpointFlag::ALL.iter().fold(
                 div().flex().flex_none().items_center().gap_1(),
                 |group, &flag| {
                     group.child(endpoint_flag_button(
                         format!("chain-endpoint-{index}-{}", flag.key()),
                         flag,
-                        flag.get(endpoint),
+                        flag.get(&endpoint),
                         self.pending,
                         cx.listener(move |this, _, _, cx| {
                             this.toggle_endpoint_flag(index, flag, cx);
@@ -1166,17 +1368,43 @@ impl ChainEditor {
                         cx.listener(move |this, _, _, cx| this.remove_endpoint(index, cx)),
                     )),
             );
+            if self.is_node_row(input) {
+                // Here rather than below the list, where a dialog could cut it off unseen.
+                list = list
+                    .children(self.render_node_address_advice(&endpoint, cx))
+                    .children(
+                        self.own_node_explanation(cx)
+                            .map(|text| node_notice("chain-own-node-info", text, cx)),
+                    );
+            }
         }
-        list.child(
-            div().flex().child(
+        list.child(self.render_endpoint_actions(cx))
+    }
+
+    fn render_endpoint_actions(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
                 app_button("chain-add-endpoint", "Add endpoint")
                     .debug_selector(|| "chain-add-endpoint".into())
                     .icon(IconName::Plus)
                     .small()
                     .disabled(self.pending)
                     .on_click(cx.listener(|this, _, window, cx| this.add_endpoint(window, cx))),
-            ),
-        )
+            )
+            .when(self.existing && self.node_row.is_none(), |row| {
+                row.child(
+                    app_button("chain-connect-own-node", "Connect your own node")
+                        .debug_selector(|| "chain-connect-own-node".into())
+                        .small()
+                        .disabled(self.pending)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.connect_own_node(window, cx);
+                        })),
+                )
+            })
     }
 
     fn render_advanced_section(&self, cx: &Context<'_, Self>) -> Collapsible {
@@ -1597,7 +1825,7 @@ impl ChainEditor {
                     // The spinner takes the icon slot, so the slot has to exist while
                     // the test runs. This icon itself is never drawn.
                     .when(testing, |button| button.icon(IconName::Loader))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_probe(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.start_probe(window, cx))),
             )
     }
 
@@ -1667,6 +1895,7 @@ impl ChainEditor {
                     .disabled(
                         unavailable
                             || self.stale
+                            || self.blank_node_endpoint(cx).is_some()
                             || [
                                 EndpointFlag::General,
                                 EndpointFlag::Sensitive,
@@ -1826,6 +2055,19 @@ pub fn move_row<T>(rows: &mut [T], index: usize, up: bool) {
     {
         rows.swap(index, target);
     }
+}
+
+/// A notice under the node row.
+fn node_notice(selector: &'static str, text: String, cx: &App) -> gpui::Div {
+    app_notice(AppNoticeTone::Info, text, cx).debug_selector(|| selector.into())
+}
+
+fn on_same_computer(url: &str) -> bool {
+    endpoint_locality(url) == Some(EndpointLocality::SameComputer)
+}
+
+fn direct_to_another_computer(endpoint: &RpcEndpointDraft) -> bool {
+    endpoint.direct && !on_same_computer(&endpoint.url)
 }
 
 /// Endpoints `flagged` in the draft whose URL was not `flagged` in the opened draft.
@@ -2159,5 +2401,7 @@ fn pricing_items(preset: bool, symbol: &str) -> Vec<PricingItem> {
     items
 }
 
+#[cfg(test)]
+mod own_node_tests;
 #[cfg(test)]
 mod pricing_tests;

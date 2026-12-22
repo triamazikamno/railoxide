@@ -2,7 +2,7 @@ use super::{
     Context, SettingsApplyMode, WalletSettings, WalletSettingsEditor, Window, WindowExt,
     classify_settings_apply_mode,
 };
-use gpui::{AppContext as _, Entity, SharedString};
+use gpui::{App, AppContext as _, Entity, SharedString};
 use railgun_ui::chain_editor::{
     ChainDraft, ChainEditorCommand, ChainEditorSnapshot, ChainField, NativeUsdProbe,
 };
@@ -20,10 +20,6 @@ impl super::WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        use gpui::{
-            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
-            Styled as _, div,
-        };
         let Some(settings) = self.settings_editor.clone() else {
             return;
         };
@@ -37,23 +33,7 @@ impl super::WalletRoot {
                 chain_editor_snapshot(&settings.saved, Some(chain_id)),
             )
         });
-        let dialog_editor = editor.clone();
-        let width = (window.viewport_size().width * 0.92).min(window.rem_size() * 40.0);
-        let height = (window.viewport_size().height * 0.65).min(window.rem_size() * 28.0);
-        window.open_wallet_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Chain settings")
-                .w(width)
-                .on_ok(crate::root::ui_helpers::confirm_focused_control)
-                .child(
-                    // The list renders at its natural height, so the dialog body scrolls it.
-                    div()
-                        .id("chain-settings-dialog-body")
-                        .h(height)
-                        .overflow_y_scroll()
-                        .child(dialog_editor.clone()),
-                )
-        });
+        show_chain_dialog(editor.clone(), window, cx);
         editor.update(cx, |editor, cx| {
             editor.set_pricing_status(
                 self.public_broadcaster_anchor_cache.native_usd_statuses(),
@@ -80,6 +60,30 @@ impl super::WalletRoot {
         })
         .detach();
     }
+}
+
+/// Shows `editor` in the dialog that edits a single chain.
+fn show_chain_dialog(editor: Entity<ChainEditor>, window: &mut Window, cx: &mut App) {
+    use gpui::{
+        InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+        div,
+    };
+    let width = (window.viewport_size().width * 0.92).min(window.rem_size() * 40.0);
+    let height = (window.viewport_size().height * 0.65).min(window.rem_size() * 28.0);
+    window.open_wallet_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title("Chain settings")
+            .w(width)
+            .on_ok(crate::root::ui_helpers::confirm_focused_control)
+            .child(
+                // The list renders at its natural height, so the dialog body scrolls it.
+                div()
+                    .id("chain-settings-dialog-body")
+                    .h(height)
+                    .overflow_y_scroll()
+                    .child(editor.clone()),
+            )
+    });
 }
 
 /// Search keywords for the Chains page: the name and ID of every listed chain, including draft-only
@@ -110,6 +114,37 @@ pub(in crate::root) fn chains_page_keywords(settings: &WalletSettings) -> Vec<Sh
 }
 
 impl WalletSettingsEditor {
+    /// Opens one chain of the draft for first-start setup. On preset endpoints it starts with
+    /// "Connect your own node" applied.
+    pub(in crate::root) fn open_setup_chain_dialog(
+        &self,
+        chain_id: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let editor = cx.new(|cx| {
+            let mut editor = ChainEditor::new(ChainEditorSnapshot::default(), cx);
+            editor.set_staging(true, cx);
+            editor.set_probe_disabled_reason(self.probe_disabled_reason(), cx);
+            editor
+        });
+        Self::subscribe_chain_editor(&editor, true, window, cx);
+        show_chain_dialog(editor.clone(), window, cx);
+        let snapshot = chain_editor_snapshot(&self.draft, Some(chain_id));
+        let on_presets = self
+            .draft
+            .chains
+            .per_chain
+            .get(&chain_id)
+            .is_none_or(|chain| chain.rpc_endpoints.is_empty());
+        editor.update(cx, |editor, cx| {
+            editor.receive(snapshot, window, cx);
+            if on_presets {
+                editor.connect_own_node(window, cx);
+            }
+        });
+    }
+
     /// Routes `view`'s commands here. A staging view edits the Settings draft; otherwise each
     /// confirmed chain is committed at once.
     pub(in crate::root) fn subscribe_chain_editor(
@@ -132,6 +167,13 @@ impl WalletSettingsEditor {
                 } else {
                     editor.handle_chain_editor_command(&event.revision, &event.command, window, cx)
                 };
+                // Setup's dialog stages one chain, so a successful command ends it, along with
+                // the confirmation that may have sent it.
+                let in_setup_dialog = staging && *view != editor.chain_editor;
+                if in_setup_dialog && result.is_ok() {
+                    window.close_all_dialogs(cx);
+                    return;
+                }
                 view.update(cx, |view, cx| view.receive(result, window, cx));
             },
         )
@@ -141,11 +183,25 @@ impl WalletSettingsEditor {
     /// Shows the draft's chains in the Settings page editor, so staged edits stay listed and
     /// its revision matches the draft that staging checks against.
     pub(in crate::root) fn refresh_chain_editor(&self, cx: &mut Context<'_, Self>) {
+        let reason = self.probe_disabled_reason();
+        self.chain_editor.update(cx, |editor, cx| {
+            editor.set_probe_disabled_reason(reason, cx);
+        });
         // A snapshot fails only when encoding fails; the list then keeps its last state.
         if let Ok(snapshot) = chain_editor_snapshot(&self.draft, None) {
             self.chain_editor
                 .update(cx, |editor, cx| editor.refresh(snapshot, cx));
         }
+    }
+
+    /// Why the native USD Test is unavailable. It runs over the active network, which is the
+    /// saved one, so staged network changes disable it.
+    fn probe_disabled_reason(&self) -> Option<SharedString> {
+        if self.pre_start {
+            return Some("Test is available after setup.".into());
+        }
+        (self.draft.network != self.saved.network)
+            .then(|| "Apply your network changes to use Test.".into())
     }
 
     /// Applies a Settings page chain command to the draft. The footer's Save or Apply commits it.
