@@ -194,9 +194,9 @@ fn queue_unshield_payer_refresh(
     root.open_unshield_form(asset, window, cx);
     let form = root.unshield_forms.get_mut(&key).unwrap();
     form.delivery_mode = DeliveryMode::SelfBroadcast;
-    form.include_other_wallets = true;
+    form.gas_payer.include_other_wallets = true;
     form.unwrap = true;
-    form.self_broadcast_gas_payer_uuid = Some(Arc::from(payer.public_account_uuid.as_str()));
+    form.gas_payer.selected_uuid = Some(Arc::from(payer.public_account_uuid.as_str()));
     root.sync_payer_choices(DeliveryFormKind::Unshield, key, cx);
     let (scope, cache) = root.activate_payer_balance(1, &payer).unwrap();
     cache.invalidate_account(&scope, &payer, false, Some(12));

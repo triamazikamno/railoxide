@@ -194,9 +194,9 @@ fn executor_payers_follow_the_spender_and_explain_sponsorship_exclusions(
         form.delivery_mode = DeliveryMode::SelfBroadcast;
         root.sync_payer_choices(kind, key, cx);
         let form = &root.unshield_forms[&key];
-        assert!(form.self_broadcast_gas_payer_uuid.is_none());
+        assert!(form.gas_payer.selected_uuid.is_none());
         assert_eq!(
-            form.payer_choices.accounts,
+            form.gas_payer.choices.accounts,
             [] as [PublicAccountMetadata; 0]
         );
         assert!(root.public_refreshing_accounts().is_empty());
@@ -209,7 +209,8 @@ fn executor_payers_follow_the_spender_and_explain_sponsorship_exclusions(
         root.sync_payer_choices(kind, key, cx);
         assert!(
             root.unshield_forms[&key]
-                .payer_choices
+                .gas_payer
+                .choices
                 .hidden_for_sponsorship
         );
         assert_eq!(
@@ -249,7 +250,7 @@ fn unwrap_with_a_hardware_payer_explains_the_refusal_on_the_form(cx: &mut gpui::
         form.unwrap = true;
         form.delivery_mode = DeliveryMode::SelfBroadcast;
         form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
-        form.self_broadcast_gas_payer_uuid = Some("account-1".into());
+        form.gas_payer.selected_uuid = Some("account-1".into());
         let quote = SelfBroadcastGasFeeQuote::from_rpc_gas_price(100);
         form.self_broadcast_gas_fee.quote = Some(quote);
         form.sponsored_estimate_pending = false;

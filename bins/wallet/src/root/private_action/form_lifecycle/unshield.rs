@@ -234,7 +234,7 @@ impl WalletRoot {
             window,
             cx,
         );
-        let gas_payer_select = Self::new_payer_picker(DeliveryFormKind::Unshield, key, window, cx);
+        let gas_payer = GasPayerState::new(DeliveryFormKind::Unshield, key, window, cx);
         let gas_fee_editor = Eip1559GasFeeEditorState::new(window, cx);
         let sponsored_custom_incentive_input =
             new_prefilled_input(window, cx, "incentive %", "25".to_owned());
@@ -388,10 +388,7 @@ impl WalletRoot {
                 native_top_up: None,
                 native_top_up_enabled: false,
                 delivery_mode: DeliveryMode::PublicBroadcaster,
-                self_broadcast_gas_payer_uuid: None,
-                include_other_wallets: false,
-                payer_choices: PayerChoices::default(),
-                self_broadcast_gas_payer_select: gas_payer_select,
+                gas_payer,
                 self_broadcast_gas_fee: gas_fee_editor,
                 self_broadcast_funding: SelfBroadcastFundingMode::PublicBalance,
                 sponsored_incentive: SponsoredIncentive::Standard,
@@ -595,7 +592,7 @@ impl WalletRoot {
         if form.generating || form.delivery_mode == mode || form.gateway_execution.is_some() {
             return;
         }
-        if mode == DeliveryMode::SelfBroadcast && !form.payer_choices.available() {
+        if mode == DeliveryMode::SelfBroadcast && !form.gas_payer.choices.available() {
             return;
         }
         if self.confirm_leaving_input_pin(
@@ -617,9 +614,7 @@ impl WalletRoot {
         form.delivery_mode = mode;
         form.custom_fee_amount = None;
         if mode == DeliveryMode::SelfBroadcast {
-            form.self_broadcast_gas_payer_uuid = form
-                .payer_choices
-                .selection_on_open(form.self_broadcast_gas_payer_uuid.as_ref());
+            form.gas_payer.select_on_open();
         }
         form.error = None;
         form.result = None;

@@ -245,7 +245,8 @@ fn interrupt_gateway_send(
                 root.send_forms
                     .get_mut(&key)
                     .unwrap()
-                    .self_broadcast_gas_payer_uuid = Some("account-2".into());
+                    .gas_payer
+                    .selected_uuid = Some("account-2".into());
             });
             dialog.update(cx, |dialog, cx| {
                 dialog.hardware_failed("Device disconnected".into(), window, cx);

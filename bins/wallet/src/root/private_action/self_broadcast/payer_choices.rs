@@ -37,14 +37,6 @@ impl PayerChoices {
             .find(|account| account.public_account_uuid == id)
     }
 
-    /// Re-entering Self-broadcast retains only a signer still offered in the picker.
-    pub(in crate::root) fn selection_on_open(
-        &self,
-        selected: Option<&Arc<str>>,
-    ) -> Option<Arc<str>> {
-        normalized_self_broadcast_gas_payer_uuid(selected, &self.accounts, &self.accounts)
-    }
-
     fn build(
         local: &[PublicAccountMetadata],
         additional: &[PublicAccountMetadata],
@@ -91,25 +83,62 @@ impl PayerChoices {
     }
 }
 
-pub(super) struct PayerForm<'a> {
-    choices: &'a PayerChoices,
-    selected: Option<&'a Arc<str>>,
-    picker: &'a Entity<PayerPicker>,
-    expanded: bool,
-    gateway: bool,
-    generating: bool,
-    delivery: DeliveryMode,
-    funding: SelfBroadcastFundingMode,
-    executor_wallet: Option<WalletSource>,
+pub(in crate::root) struct GasPayerState {
+    pub(in crate::root) selected_uuid: Option<Arc<str>>,
+    pub(in crate::root) include_other_wallets: bool,
+    pub(in crate::root) choices: PayerChoices,
+    pub(in crate::root) picker: Entity<PayerPicker>,
 }
 
-impl PayerForm<'_> {
-    const fn can_toggle_scope(&self) -> bool {
-        !self.gateway && !self.generating && (self.expanded || self.choices.can_expand)
+impl GasPayerState {
+    pub(in crate::root) fn new(
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        window: &mut Window,
+        cx: &mut Context<'_, WalletRoot>,
+    ) -> Self {
+        let picker = cx.new(|cx| PayerPicker::new(window, cx));
+        cx.subscribe_in(
+            &picker,
+            window,
+            move |root, _, event, window, cx| match event {
+                PayerEvent::Select(id) => {
+                    if root.payer_form(kind, key).is_some_and(|form| {
+                        !form.gateway && form.payer.choices.account(id).is_some()
+                    }) {
+                        root.set_self_broadcast_gas_payer(
+                            kind,
+                            key,
+                            Some(Arc::clone(id)),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                PayerEvent::Expand(include) => root.set_payer_scope(kind, key, *include, cx),
+            },
+        )
+        .detach();
+        Self {
+            selected_uuid: None,
+            include_other_wallets: false,
+            choices: PayerChoices::default(),
+            picker,
+        }
+    }
+
+    /// Re-entering Self-broadcast retains only a signer still offered in the picker.
+    pub(in crate::root) fn select_on_open(&mut self) {
+        let accounts = &self.choices.accounts;
+        self.selected_uuid = normalized_self_broadcast_gas_payer_uuid(
+            self.selected_uuid.as_ref(),
+            accounts,
+            accounts,
+        );
     }
 
     fn signer_changed(&self, choices: &PayerChoices, selected: Option<&Arc<str>>) -> bool {
-        if self.selected != selected {
+        if self.selected_uuid.as_ref() != selected {
             return true;
         }
         let Some(id) = selected else { return false };
@@ -119,11 +148,35 @@ impl PayerForm<'_> {
             _ => true,
         }
     }
+}
+
+pub(super) struct PayerForm<'a> {
+    payer: &'a GasPayerState,
+    gateway: bool,
+    generating: bool,
+    delivery: DeliveryMode,
+    funding: SelfBroadcastFundingMode,
+    executor_wallet: Option<WalletSource>,
+}
+
+impl PayerForm<'_> {
+    const fn can_toggle_scope(&self) -> bool {
+        !self.gateway
+            && !self.generating
+            && (self.payer.include_other_wallets || self.payer.choices.can_expand)
+    }
+
+    fn is_sponsored(&self, root: &WalletRoot, chain_id: u64) -> bool {
+        effective_self_broadcast_funding_mode(
+            root.effective_chain_configs.get(chain_id),
+            self.funding,
+        ) == SelfBroadcastFundingMode::PrivateSponsorship
+    }
 
     pub(super) fn sponsored_signer(&self) -> Option<&str> {
         match (self.delivery, self.funding, self.generating) {
             (DeliveryMode::SelfBroadcast, SelfBroadcastFundingMode::PrivateSponsorship, false) => {
-                self.selected.map(AsRef::as_ref)
+                self.payer.selected_uuid.as_deref()
             }
             _ => None,
         }
@@ -140,10 +193,7 @@ impl WalletRoot {
             DeliveryFormKind::Send => {
                 let form = self.send_forms.get(&key)?;
                 Some(PayerForm {
-                    choices: &form.payer_choices,
-                    selected: form.self_broadcast_gas_payer_uuid.as_ref(),
-                    picker: &form.self_broadcast_gas_payer_select,
-                    expanded: form.include_other_wallets,
+                    payer: &form.gas_payer,
                     gateway: form.gateway_execution.is_some(),
                     generating: form.generating,
                     delivery: form.delivery_mode,
@@ -154,10 +204,7 @@ impl WalletRoot {
             DeliveryFormKind::Unshield => {
                 let form = self.unshield_forms.get(&key)?;
                 Some(PayerForm {
-                    choices: &form.payer_choices,
-                    selected: form.self_broadcast_gas_payer_uuid.as_ref(),
-                    picker: &form.self_broadcast_gas_payer_select,
-                    expanded: form.include_other_wallets,
+                    payer: &form.gas_payer,
                     gateway: form.gateway_execution.is_some(),
                     generating: form.generating,
                     delivery: form.delivery_mode,
@@ -169,13 +216,15 @@ impl WalletRoot {
         }
     }
 
-    pub(in crate::root) fn self_broadcast_form_gas_payer_accounts(
-        &self,
+    fn gas_payer_mut(
+        &mut self,
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
-    ) -> &[PublicAccountMetadata] {
-        self.payer_form(kind, key)
-            .map_or(&[], |form| form.choices.accounts.as_slice())
+    ) -> Option<&mut GasPayerState> {
+        match kind {
+            DeliveryFormKind::Send => Some(&mut self.send_forms.get_mut(&key)?.gas_payer),
+            DeliveryFormKind::Unshield => Some(&mut self.unshield_forms.get_mut(&key)?.gas_payer),
+        }
     }
 
     // Stored drafts can outlive the dialog that authorized their payer reads.
@@ -194,10 +243,10 @@ impl WalletRoot {
             .live_payer_dialog()
             .filter(|(_, key)| key.chain_id == chain)?;
         let form = self.payer_form(kind, key)?;
-        if !form.expanded || form.gateway {
+        if !form.payer.include_other_wallets || form.gateway {
             return None;
         }
-        form.choices.account(id)
+        form.payer.choices.account(id)
     }
 
     pub(in crate::root) fn form_gas_payer_account(
@@ -206,60 +255,76 @@ impl WalletRoot {
         key: UnshieldAssetKey,
     ) -> Option<&PublicAccountMetadata> {
         let form = self.payer_form(kind, key)?;
-        let id = form.selected?;
+        let id = form.payer.selected_uuid.as_deref()?;
         let spender = self.view_session.as_ref()?.wallet_id();
         let local = self
             .selected_self_broadcast_gas_payer_account(Some(id))
             .filter(|account| account.is_scoped_to_wallet(spender));
-        let account = if form.gateway || !form.expanded {
+        let account = if form.gateway || !form.payer.include_other_wallets {
             local?
         } else {
-            let retained = form.choices.account(id)?;
+            let retained = form.payer.choices.account(id)?;
             if retained.is_scoped_to_wallet(spender) {
                 local.filter(|current| current.same_signer(retained))?
             } else {
                 retained
             }
         };
-        let sponsored = effective_self_broadcast_funding_mode(
-            self.effective_chain_configs.get(key.chain_id),
-            form.funding,
-        ) == SelfBroadcastFundingMode::PrivateSponsorship;
         account
-            .eligible_self_broadcast_payer(key.chain_id, sponsored, form.executor_wallet)
+            .eligible_self_broadcast_payer(
+                key.chain_id,
+                form.is_sponsored(self, key.chain_id),
+                form.executor_wallet,
+            )
             .then_some(account)
     }
 
-    pub(in crate::root) fn new_payer_picker(
+    pub(in crate::root) fn set_self_broadcast_gas_payer(
+        &mut self,
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
-        window: &mut Window,
+        public_account_uuid: Option<Arc<str>>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
-    ) -> Entity<PayerPicker> {
-        let picker = cx.new(|cx| PayerPicker::new(window, cx));
-        cx.subscribe_in(
-            &picker,
-            window,
-            move |root, _, event, window, cx| match event {
-                PayerEvent::Select(id) => {
-                    if root
-                        .payer_form(kind, key)
-                        .is_some_and(|form| !form.gateway && form.choices.account(id).is_some())
-                    {
-                        root.set_self_broadcast_gas_payer(
-                            kind,
-                            key,
-                            Some(Arc::clone(id)),
-                            window,
-                            cx,
-                        );
-                    }
-                }
-                PayerEvent::Expand(include) => root.set_payer_scope(kind, key, *include, cx),
-            },
-        )
-        .detach();
-        picker
+    ) {
+        let Some(form) = self.payer_form(kind, key) else {
+            return;
+        };
+        if form.generating || form.payer.selected_uuid == public_account_uuid {
+            return;
+        }
+        let Some(payer) = self.gas_payer_mut(kind, key) else {
+            return;
+        };
+        payer.selected_uuid = public_account_uuid;
+        self.clear_payer_outcome(kind, key);
+        self.update_payer_picker(kind, key, cx);
+        self.payer_changed(kind, key, Some(window), cx);
+    }
+
+    pub(in crate::root) fn choose_random_self_broadcast_gas_payer(
+        &mut self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(form) = self.payer_form(kind, key) else {
+            return;
+        };
+        let candidates = self
+            .random_payer_candidates(
+                &form.payer.choices.accounts,
+                form.payer.selected_uuid.as_deref(),
+                key.chain_id,
+                form.is_sponsored(self, key.chain_id),
+            )
+            .collect::<Vec<_>>();
+        let Some(account) = candidates.choose(&mut rand::rng()) else {
+            return;
+        };
+        let account_uuid = Arc::from(account.public_account_uuid.as_str());
+        self.set_self_broadcast_gas_payer(kind, key, Some(account_uuid), window, cx);
     }
 
     pub(in crate::root) fn set_payer_scope(
@@ -272,33 +337,37 @@ impl WalletRoot {
         let Some(form) = self.payer_form(kind, key) else {
             return;
         };
-        if !form.can_toggle_scope() || form.expanded == include {
+        if !form.can_toggle_scope() || form.payer.include_other_wallets == include {
             return;
         }
-        let scope = match kind {
-            DeliveryFormKind::Send => self
-                .send_forms
-                .get_mut(&key)
-                .map(|form| &mut form.include_other_wallets),
-            DeliveryFormKind::Unshield => self
-                .unshield_forms
-                .get_mut(&key)
-                .map(|form| &mut form.include_other_wallets),
+        let Some(payer) = self.gas_payer_mut(kind, key) else {
+            return;
         };
-        let Some(scope) = scope else { return };
-        *scope = include;
+        payer.include_other_wallets = include;
         if self.sync_payer_choices(kind, key, cx) {
             self.clear_payer_outcome(kind, key);
         }
         cx.notify();
     }
 
-    /// Clear the previous outcome on a payer edit, never on a background refresh.
-    pub(in crate::root::private_action) fn clear_payer_outcome(
+    fn payer_changed(
         &mut self,
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
+        window: Option<&Window>,
+        cx: &mut Context<'_, Self>,
     ) {
+        if kind == DeliveryFormKind::Unshield
+            && let Some(form) = self.unshield_forms.get_mut(&key)
+        {
+            form.executor_review = None;
+        }
+        self.debounce_sponsored_funding_estimate(kind, key, cx);
+        self.refresh_selected_payer(kind, key, window, cx);
+    }
+
+    /// Clear the previous outcome on a payer edit, never on a background refresh.
+    fn clear_payer_outcome(&mut self, kind: DeliveryFormKind, key: UnshieldAssetKey) {
         match kind {
             DeliveryFormKind::Send => {
                 if let Some(form) = self.send_forms.get_mut(&key) {
@@ -354,57 +423,27 @@ impl WalletRoot {
         if form.gateway {
             return false;
         }
-        let funding = effective_self_broadcast_funding_mode(
-            self.effective_chain_configs.get(key.chain_id),
-            form.funding,
-        );
         let (choices, selected) = PayerChoices::build(
             &self.active_self_broadcast_gas_payer_accounts(key.chain_id),
             &self.additional_payers(),
             key.chain_id,
-            funding == SelfBroadcastFundingMode::PrivateSponsorship,
+            form.is_sponsored(self, key.chain_id),
             form.executor_wallet,
-            form.expanded,
-            form.selected,
+            form.payer.include_other_wallets,
+            form.payer.selected_uuid.as_ref(),
         );
-        let changed = form.signer_changed(&choices, selected.as_ref());
-        self.apply_payer_choices(kind, key, choices, selected, changed);
+        let Some(payer) = self.gas_payer_mut(kind, key) else {
+            return false;
+        };
+        let changed = payer.signer_changed(&choices, selected.as_ref());
+        payer.choices = choices;
+        payer.selected_uuid = selected;
         self.reconcile_payer_balances();
         self.update_payer_picker(kind, key, cx);
         if changed {
-            self.debounce_sponsored_funding_estimate(kind, key, cx);
-            self.refresh_selected_payer(kind, key, None, cx);
+            self.payer_changed(kind, key, None, cx);
         }
         changed
-    }
-
-    fn apply_payer_choices(
-        &mut self,
-        kind: DeliveryFormKind,
-        key: UnshieldAssetKey,
-        choices: PayerChoices,
-        selected: Option<Arc<str>>,
-        changed: bool,
-    ) {
-        match kind {
-            DeliveryFormKind::Send => {
-                let Some(form) = self.send_forms.get_mut(&key) else {
-                    return;
-                };
-                form.payer_choices = choices;
-                form.self_broadcast_gas_payer_uuid = selected;
-            }
-            DeliveryFormKind::Unshield => {
-                let Some(form) = self.unshield_forms.get_mut(&key) else {
-                    return;
-                };
-                form.payer_choices = choices;
-                form.self_broadcast_gas_payer_uuid = selected;
-                if changed {
-                    form.executor_review = None;
-                }
-            }
-        }
     }
 
     pub(in crate::root) fn update_payer_picker(
@@ -416,10 +455,10 @@ impl WalletRoot {
         let Some(form) = self.payer_form(kind, key) else {
             return;
         };
-        let accounts = &form.choices.accounts;
+        let accounts = &form.payer.choices.accounts;
         let mut items =
             self_broadcast_gas_payer_select_items(accounts, key.chain_id, &cx.weak_entity());
-        if form.expanded {
+        if form.payer.include_other_wallets {
             for (item, account) in items.iter_mut().zip(accounts) {
                 item.owner = self.gas_payer_owner_label(account).map(Arc::from);
                 if let PublicAccountScope::PrivateWallet { wallet_uuid } = &account.scope {
@@ -428,12 +467,12 @@ impl WalletRoot {
             }
             items.sort_by(|a, b| (&a.owner, &a.owner_id).cmp(&(&b.owner, &b.owner_id)));
         }
-        form.picker.update(cx, |picker, cx| {
+        form.payer.picker.update(cx, |picker, cx| {
             picker.set_items(
                 items,
-                form.selected.map(AsRef::as_ref),
-                form.expanded,
-                form.choices.can_expand,
+                form.payer.selected_uuid.as_deref(),
+                form.payer.include_other_wallets,
+                form.payer.choices.can_expand,
                 cx,
             );
         });

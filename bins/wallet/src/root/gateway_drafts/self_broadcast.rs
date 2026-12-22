@@ -367,7 +367,7 @@ impl WalletRoot {
                     return false;
                 };
                 (
-                    &form.self_broadcast_gas_payer_uuid,
+                    &form.gas_payer.selected_uuid,
                     form.self_broadcast_funding,
                     form.sponsored_incentive,
                     &form.self_broadcast_gas_fee,
@@ -394,7 +394,7 @@ impl WalletRoot {
                     return false;
                 }
                 (
-                    &form.self_broadcast_gas_payer_uuid,
+                    &form.gas_payer.selected_uuid,
                     form.self_broadcast_funding,
                     form.sponsored_incentive,
                     &form.self_broadcast_gas_fee,
@@ -456,7 +456,7 @@ impl WalletRoot {
                 form.delivery_mode = DeliveryMode::SelfBroadcast;
                 form.selected_fee_token = prepared.asset.token;
                 form.fee_mode = prepared.fee_mode;
-                form.self_broadcast_gas_payer_uuid =
+                form.gas_payer.selected_uuid =
                     Some(Arc::from(prepared.signer.public_account_uuid.as_str()));
                 form.self_broadcast_funding = prepared.funding;
                 form.sponsored_incentive = prepared.incentive;
@@ -478,7 +478,7 @@ impl WalletRoot {
                 form.delivery_mode = DeliveryMode::SelfBroadcast;
                 form.selected_fee_token = prepared.asset.token;
                 form.fee_mode = prepared.fee_mode;
-                form.self_broadcast_gas_payer_uuid =
+                form.gas_payer.selected_uuid =
                     Some(Arc::from(prepared.signer.public_account_uuid.as_str()));
                 form.self_broadcast_funding = prepared.funding;
                 form.sponsored_incentive = prepared.incentive;
@@ -960,7 +960,7 @@ mod tests {
             form.delivery_mode = DeliveryMode::SelfBroadcast;
             form.selected_fee_token = token;
             form.fee_mode = FeeHandlingMode::DeductFromAmount;
-            form.self_broadcast_gas_payer_uuid = Some(Arc::from(signer));
+            form.gas_payer.selected_uuid = Some(Arc::from(signer));
             form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
             form.sponsored_incentive = SponsoredIncentive::Standard;
             let quote = SelfBroadcastGasFeeQuote::from_rpc_gas_price(100);

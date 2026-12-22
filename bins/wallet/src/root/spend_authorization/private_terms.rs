@@ -104,7 +104,7 @@ macro_rules! form_inputs {
             favorites_only: $form.favorites_only_broadcasters,
             allow_suspicious: $form.allow_suspicious_broadcasters,
             has_cost_estimate: $form.cost_estimate.is_some(),
-            payer: $form.self_broadcast_gas_payer_uuid.as_ref(),
+            payer: $form.gas_payer.selected_uuid.as_ref(),
             gas_fee: &$form.self_broadcast_gas_fee,
             funding: $form.self_broadcast_funding,
             incentive: $form.sponsored_incentive,
@@ -436,12 +436,13 @@ mod tests {
             root.send_forms
                 .get_mut(&key)
                 .unwrap()
-                .self_broadcast_gas_payer_uuid = Some("account-2".into());
+                .gas_payer
+                .selected_uuid = Some("account-2".into());
             assert!(auto.check(root, &intent, cx).is_err());
             let form = root.send_forms.get_mut(&key).unwrap();
             assert_eq!(form.error.as_deref(), Some("prior form error"));
             assert_eq!(form.sponsored_funding_estimate, estimate);
-            form.self_broadcast_gas_payer_uuid = Some("account-1".into());
+            form.gas_payer.selected_uuid = Some("account-1".into());
             form.self_broadcast_gas_fee.mode = Eip1559GasFeeMode::Custom;
             // Isolate live editor comparison from the fee estimator's change callbacks.
             let max_fee = crate::root::new_prefilled_input(window, cx, "Max fee", "10");

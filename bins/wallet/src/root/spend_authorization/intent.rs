@@ -88,16 +88,10 @@ impl SpendAuthorizationIntent {
                 }
                 let (delivery, uuid) = if let Self::PrivateSend(..) = self {
                     let form = root.send_forms.get(key)?;
-                    (
-                        form.delivery_mode,
-                        form.self_broadcast_gas_payer_uuid.as_deref(),
-                    )
+                    (form.delivery_mode, form.gas_payer.selected_uuid.as_deref())
                 } else {
                     let form = root.unshield_forms.get(key)?;
-                    (
-                        form.delivery_mode,
-                        form.self_broadcast_gas_payer_uuid.as_deref(),
-                    )
+                    (form.delivery_mode, form.gas_payer.selected_uuid.as_deref())
                 };
                 if delivery != DeliveryMode::SelfBroadcast {
                     return None;

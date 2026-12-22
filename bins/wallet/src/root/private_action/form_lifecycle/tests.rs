@@ -174,11 +174,8 @@ fn returning_to_self_broadcast_shows_the_signer_it_selects(
             set_mode(root, kind, key, DeliveryMode::PublicBroadcaster, window, cx);
             set_mode(root, kind, key, DeliveryMode::SelfBroadcast, window, cx);
             let (field, picker) = form!(root, |form| (
-                form.self_broadcast_gas_payer_uuid.clone(),
-                form.self_broadcast_gas_payer_select
-                    .read(cx)
-                    .selected_value()
-                    .cloned(),
+                form.gas_payer.selected_uuid.clone(),
+                form.gas_payer.picker.read(cx).selected_value().cloned(),
             ));
             assert_eq!(field.as_deref(), Some("account-1"));
             assert_eq!(picker.as_deref(), Some("account-1"));
@@ -683,7 +680,7 @@ fn self_broadcast_gas_price_opens_from_the_fee_card(cx: &mut gpui::TestAppContex
         let form = root.send_forms.get_mut(&key).unwrap();
         form.delivery_mode = DeliveryMode::SelfBroadcast;
         form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
-        form.self_broadcast_gas_payer_uuid = Some(Arc::from("account-0"));
+        form.gas_payer.selected_uuid = Some(Arc::from("account-0"));
         form.self_broadcast_gas_fee.quote = Some(wallet_ops::SelfBroadcastGasFeeQuote {
             observed_fee_model: None,
             rpc_gas_price: 1_000_000_000,

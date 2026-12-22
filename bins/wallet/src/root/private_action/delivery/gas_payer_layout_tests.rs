@@ -124,11 +124,8 @@ fn gas_payer_scope_changes_keep_search_and_aligned_rows_selectable(cx: &mut gpui
             assert!(picker.select.focus_handle(cx).is_focused(window));
             let wallet = root.read(cx);
             let form = &wallet.send_forms[&picker.key];
-            assert!(form.include_other_wallets);
-            assert_eq!(
-                form.self_broadcast_gas_payer_uuid.as_deref(),
-                Some("account-0")
-            );
+            assert!(form.gas_payer.include_other_wallets);
+            assert_eq!(form.gas_payer.selected_uuid.as_deref(), Some("account-0"));
             assert!(wallet.public_refreshing_accounts().is_empty());
             assert!(wallet.balance_reads.payers.borrow().is_empty());
         });
@@ -203,11 +200,9 @@ impl Picker {
             root.initialize_send_form(asset, window, cx);
             let form = root.send_forms.get_mut(&key).unwrap();
             form.delivery_mode = DeliveryMode::SelfBroadcast;
-            form.self_broadcast_gas_payer_uuid = Some(Arc::from("account-0"));
+            form.gas_payer.selected_uuid = Some(Arc::from("account-0"));
             root.sync_self_broadcast_gas_payer_selects(cx);
-            root.send_forms[&key]
-                .self_broadcast_gas_payer_select
-                .clone()
+            root.send_forms[&key].gas_payer.picker.clone()
         });
         Self { root, key, select }
     }
@@ -225,7 +220,8 @@ impl Picker {
             let wallet = self.root.read(cx);
             assert_eq!(
                 wallet.send_forms[&self.key]
-                    .self_broadcast_gas_payer_uuid
+                    .gas_payer
+                    .selected_uuid
                     .as_deref(),
                 Some("account-0")
             );
@@ -253,10 +249,7 @@ impl Render for Picker {
             wallet,
             self.key,
             DeliveryFormKind::Send,
-            &form.payer_choices,
-            form.include_other_wallets,
-            form.self_broadcast_gas_payer_uuid.as_deref(),
-            &self.select,
+            &form.gas_payer,
             form.self_broadcast_funding,
             &form.sponsored_custom_incentive_input,
             true,
@@ -349,8 +342,10 @@ fn expanded_payer_row_and_trigger_announce_the_owner(cx: &mut gpui::TestAppConte
         let (position, name) = cx.update(|window, cx| {
             window.render_frame(cx);
             let wallet = picker.root.read(cx);
-            let payer = wallet
-                .self_broadcast_form_gas_payer_accounts(DeliveryFormKind::Send, picker.key)
+            let payer = wallet.send_forms[&picker.key]
+                .gas_payer
+                .choices
+                .accounts
                 .iter()
                 .find(|account| wallet.gas_payer_owner_label(account) == Some("Payer"))
                 .unwrap();

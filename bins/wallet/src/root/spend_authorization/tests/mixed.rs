@@ -337,7 +337,8 @@ pub(in crate::root) mod review {
                     root.send_forms
                         .get_mut(&key)
                         .unwrap()
-                        .self_broadcast_gas_payer_uuid = Some("account-2".into());
+                        .gas_payer
+                        .selected_uuid = Some("account-2".into());
                 });
                 if hold_through_unlock {
                     // X11 sends repeated key-downs without the held flag.
@@ -374,7 +375,8 @@ pub(in crate::root) mod review {
                 root.send_forms
                     .get_mut(&key)
                     .unwrap()
-                    .self_broadcast_gas_payer_uuid = Some("account-2".into());
+                    .gas_payer
+                    .selected_uuid = Some("account-2".into());
             });
             dialog.hardware_failed("Device disconnected".into(), window, cx);
             assert!(dialog.invalid && dialog.grant.is_none());
@@ -553,7 +555,7 @@ pub(in crate::root) mod review {
             assert!(!window.has_active_dialog(cx));
             let form = root.send_forms.get_mut(&key).unwrap();
             form.self_broadcast_funding = SelfBroadcastFundingMode::PublicBalance;
-            form.self_broadcast_gas_payer_uuid = None;
+            form.gas_payer.selected_uuid = None;
             root.request_spend_authorization(
                 send(key),
                 SpendAuthorizationSummary::new("Send", "", vec![]),

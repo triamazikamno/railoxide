@@ -3,7 +3,7 @@ use super::*;
 mod funding_estimate;
 mod funding_selection;
 mod payer_choices;
-pub(in crate::root) use payer_choices::PayerChoices;
+pub(in crate::root) use payer_choices::GasPayerState;
 mod public_balance_estimates;
 mod sponsored_estimates;
 

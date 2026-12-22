@@ -48,11 +48,7 @@ fn sole_external_signer_defaults_per_form_and_narrowing_invalidates_credit(
         root.set_payer_scope(kind, key, true, cx);
         assert_eq!(root.form_gas_payer_account(kind, key), Some(&external));
         root.set_payer_scope(kind, key, false, cx);
-        assert!(
-            root.unshield_forms[&key]
-                .self_broadcast_gas_payer_uuid
-                .is_none()
-        );
+        assert!(root.unshield_forms[&key].gas_payer.selected_uuid.is_none());
         root.set_payer_scope(kind, key, true, cx);
         local.truncate(2);
         root.public_accounts = local;
@@ -74,12 +70,8 @@ fn sole_external_signer_defaults_per_form_and_narrowing_invalidates_credit(
                 .refreshing
         );
         root.initialize_send_form(asset, window, cx);
-        assert!(!root.send_forms[&key].include_other_wallets);
-        assert!(
-            root.send_forms[&key]
-                .self_broadcast_gas_payer_uuid
-                .is_none()
-        );
+        assert!(!root.send_forms[&key].gas_payer.include_other_wallets);
+        assert!(root.send_forms[&key].gas_payer.selected_uuid.is_none());
     });
     crate::root::tests::public_accounts::drain_payer_estimates(&runtime, cx);
 }
@@ -95,7 +87,7 @@ fn narrow_to_multiple_locals(
     let estimate = form.sponsored_estimate_id;
     root.set_payer_scope(kind, key, false, cx);
     let form = &root.unshield_forms[&key];
-    assert!(form.self_broadcast_gas_payer_uuid.is_none());
+    assert!(form.gas_payer.selected_uuid.is_none());
     assert!(form.sponsored_funding_estimate.is_none());
     assert_ne!(form.sponsored_estimate_id, estimate);
 }

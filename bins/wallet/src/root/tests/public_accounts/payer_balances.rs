@@ -33,14 +33,15 @@ fn open_cross_wallet_payer(
     let key = open_payer_send(root, window, cx);
     assert!(root.self_broadcast_tracking_context(1, &payer).is_err());
     let form = root.send_forms.get_mut(&key).unwrap();
-    form.include_other_wallets = true;
+    form.gas_payer.include_other_wallets = true;
     form.self_broadcast_funding =
         crate::root::private_action::SelfBroadcastFundingMode::PrivateSponsorship;
     root.sync_self_broadcast_gas_payer_selects(cx);
     root.send_forms
         .get_mut(&key)
         .unwrap()
-        .self_broadcast_gas_payer_uuid = Some(Arc::from(payer.public_account_uuid.as_str()));
+        .gas_payer
+        .selected_uuid = Some(Arc::from(payer.public_account_uuid.as_str()));
     (key, view, payer)
 }
 
@@ -142,7 +143,11 @@ fn cross_wallet_payer_refresh_is_isolated_and_fenced_by_form_and_owner(cx: &mut 
         assert!(root.queued_payer_refreshes().is_empty());
 
         root.open_send_form(asset, window, cx);
-        root.send_forms.get_mut(&key).unwrap().include_other_wallets = true;
+        root.send_forms
+            .get_mut(&key)
+            .unwrap()
+            .gas_payer
+            .include_other_wallets = true;
         root.sync_self_broadcast_gas_payer_selects(cx);
         let (scope, cache) = root.activate_payer_balance(1, &payer).unwrap();
         let late = cache.begin_refresh(&scope, [id]).unwrap();
@@ -300,8 +305,8 @@ fn deleting_an_account_after_settings_dismisses_send_does_not_refresh_its_neighb
         root.reload_public_accounts(window, cx);
         let key = open_payer_send(root, window, cx);
         let form = &root.send_forms[&key];
-        assert_eq!(form.payer_choices.accounts.len(), 2);
-        assert!(form.self_broadcast_gas_payer_uuid.is_none());
+        assert_eq!(form.gas_payer.choices.accounts.len(), 2);
+        assert!(form.gas_payer.selected_uuid.is_none());
         imported
     });
     cx.run_until_parked();

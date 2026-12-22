@@ -115,10 +115,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
     wallet: &WalletRoot,
     key: UnshieldAssetKey,
     kind: DeliveryFormKind,
-    choices: &PayerChoices,
-    expanded: bool,
-    selected_uuid: Option<&str>,
-    gas_payer_select: &Entity<PayerPicker>,
+    payer: &GasPayerState,
     funding: SelfBroadcastFundingMode,
     custom_incentive_input: &Entity<InputState>,
     show_sponsored_funding_choice: bool,
@@ -126,6 +123,8 @@ pub(in crate::root) fn render_self_broadcast_settings(
     generating: bool,
 ) -> gpui::Div {
     use ui::private_action::self_broadcast::{self as shared, FundingChoice};
+    let choices = &payer.choices;
+    let selected_uuid = payer.selected_uuid.as_deref();
     let accounts = &choices.accounts;
     let funding = if show_sponsored_funding_choice {
         funding
@@ -144,7 +143,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
         .random_payer_candidates(accounts, selected_uuid, key.chain_id, sponsored)
         .next()
         .is_some();
-    let no_signers = !choices.has_eligible_payer() && !expanded;
+    let no_signers = !choices.has_eligible_payer() && !payer.include_other_wallets;
     let signer_note = choices.signer_note();
     // The first line of the picker's list text: the amount, or a fetch state.
     let signer_balance = selected_uuid.filter(|_| !missing).and_then(|uuid| {
@@ -162,7 +161,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
             show_sponsorship: show_sponsored_funding_choice,
             sponsorship_unavailable: sponsorship_unavailable_reason.map(str::to_owned),
             no_signers: no_signers && signer_note.is_none(),
-            all_wallets: expanded,
+            all_wallets: payer.include_other_wallets,
             signer_note: signer_note.map(str::to_owned),
             signer_error: zero.then(|| SELF_BROADCAST_ZERO_GAS_PAYER_WARNING.to_owned()),
             signer_balance,
@@ -171,7 +170,7 @@ pub(in crate::root) fn render_self_broadcast_settings(
             sponsorship_disclosure: false,
         },
         PayerPicker::trigger(
-            gas_payer_select,
+            &payer.picker,
             sponsored,
             missing,
             zero,
