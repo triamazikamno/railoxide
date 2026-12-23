@@ -151,6 +151,7 @@ generate_cargo_sources() {
   local cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/railoxide-flatpak"
   local tool_dir="$cache_root/flatpak-cargo-generator-$generator_commit"
   local generator="$tool_dir/flatpak-cargo-generator.py"
+  local patched_generator="$tool_dir/flatpak-cargo-generator-full-commit.py"
 
   require_command curl
   require_command python3
@@ -165,8 +166,14 @@ generate_cargo_sources() {
     chmod 0644 "$generator"
   fi
 
+  # Upstream compares only 7 characters of a git dependency's commit, so the repository's owner can
+  # substitute another commit for the locked one. Compare all 40.
+  sed 's/^COMMIT_LEN = 7$/COMMIT_LEN = 40/' "$generator" >"$patched_generator"
+  grep -qx 'COMMIT_LEN = 40' "$patched_generator" \
+    || die "flatpak-cargo-generator no longer defines COMMIT_LEN = 7; review its commit check"
+
   if python3 -c 'import aiohttp, tomlkit' >/dev/null 2>&1; then
-    python3 "$generator" --git-tarballs "$repo_root/Cargo.lock" --output "$output"
+    python3 "$patched_generator" --git-tarballs "$repo_root/Cargo.lock" --output "$output"
     return
   fi
 
@@ -186,7 +193,7 @@ generate_cargo_sources() {
     --volume "$tool_dir:/tool:ro" \
     "$generator_image" \
     sh -ceu '
-      XDG_CACHE_HOME=/cache python3 /tool/flatpak-cargo-generator.py --git-tarballs /source/Cargo.lock --output "/output/$1"
+      XDG_CACHE_HOME=/cache python3 /tool/flatpak-cargo-generator-full-commit.py --git-tarballs /source/Cargo.lock --output "/output/$1"
       chown "$HOST_UID:$HOST_GID" "/output/$1"
     ' sh "$output_name"
 }

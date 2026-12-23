@@ -1153,22 +1153,11 @@ dependencies = [
 
 [[package]]
 name = "ark-bn254"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea691771ebbb28aea556c044e2e5c5227398d840cee0c34d4d20fa8eb2689e8c"
-dependencies = [
- "ark-ec 0.3.0",
- "ark-ff 0.3.0",
- "ark-std 0.3.0",
-]
-
-[[package]]
-name = "ark-bn254"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6bc66f96ebe2a17a499475b4f94791d379817592ef494171586967ffdc6f95db"
 dependencies = [
- "ark-ec 0.6.0",
+ "ark-ec",
  "ark-ff 0.6.0",
  "ark-std 0.6.0",
 ]
@@ -1179,9 +1168,9 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e7289925883497fad86462c39a34e836baefe372b081381215258887f82736a"
 dependencies = [
- "ark-bn254 0.6.0",
+ "ark-bn254",
  "ark-crypto-primitives",
- "ark-ec 0.6.0",
+ "ark-ec",
  "ark-ff 0.6.0",
  "ark-groth16",
  "ark-poly",
@@ -1212,7 +1201,7 @@ checksum = "d747a2f31c23ea1e88bfd564ef49c1a755e4254959407599850e8f69335de83d"
 dependencies = [
  "ahash",
  "ark-crypto-primitives-macros",
- "ark-ec 0.6.0",
+ "ark-ec",
  "ark-ff 0.6.0",
  "ark-r1cs-std",
  "ark-relations",
@@ -1243,20 +1232,6 @@ dependencies = [
 
 [[package]]
 name = "ark-ec"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dea978406c4b1ca13c2db2373b05cc55429c3575b8b21f1b9ee859aa5b03dd42"
-dependencies = [
- "ark-ff 0.3.0",
- "ark-serialize 0.3.0",
- "ark-std 0.3.0",
- "derivative",
- "num-traits",
- "zeroize",
-]
-
-[[package]]
-name = "ark-ec"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8352a2b2aedf6ba2cc38f7520fc51191d518dde96175c729af19f2d059f191c4"
@@ -1283,8 +1258,8 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4585ccc828ac1a1c0973a6d859b8cd9ae6055a0ee943139c8e254dfd87d6f38"
 dependencies = [
- "ark-bn254 0.6.0",
- "ark-ec 0.6.0",
+ "ark-bn254",
+ "ark-ec",
  "ark-ff 0.6.0",
  "ark-std 0.6.0",
 ]
@@ -1463,7 +1438,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a293328aa422e65527e285614ce5d1dceb0bd7b8b18d18b1b63191ee1f74cb41"
 dependencies = [
  "ark-crypto-primitives",
- "ark-ec 0.6.0",
+ "ark-ec",
  "ark-ff 0.6.0",
  "ark-poly",
  "ark-relations",
@@ -1495,7 +1470,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "291f1c6628bfcac79b0dc2adbe401aa9100e2e96daa971645e0b18fc94de9a98"
 dependencies = [
- "ark-ec 0.6.0",
+ "ark-ec",
  "ark-ff 0.6.0",
  "ark-relations",
  "ark-std 0.6.0",
@@ -2615,14 +2590,14 @@ dependencies = [
 [[package]]
 name = "broadcaster-core"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
  "alloy",
  "alloy-provider",
  "alloy-transport",
- "ark-bn254 0.6.0",
+ "ark-bn254",
  "ark-ed-on-bn254",
  "ark-ff 0.6.0",
  "ark-groth16",
@@ -2635,7 +2610,6 @@ dependencies = [
  "rand 0.10.3",
  "reqwest 0.13.4",
  "rmp-serde",
- "rs-poseidon",
  "ruint",
  "serde",
  "serde_json",
@@ -8776,7 +8750,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 [[package]]
 name = "local-db"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy",
  "broadcaster-core",
@@ -9130,7 +9104,7 @@ dependencies = [
 [[package]]
 name = "merkletree"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy",
  "alloy-rpc-types-eth",
@@ -10850,7 +10824,7 @@ dependencies = [
 [[package]]
 name = "poi"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy",
  "broadcaster-core",
@@ -11369,7 +11343,7 @@ dependencies = [
 [[package]]
 name = "public-broadcaster-protocol"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy",
  "broadcaster-core",
@@ -11576,7 +11550,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 [[package]]
 name = "railgun-indexed-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy-primitives",
  "ed25519-dalek 3.0.0",
@@ -11599,12 +11573,12 @@ dependencies = [
 [[package]]
 name = "railgun-wallet"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "aes 0.8.4",
  "alloy",
  "alloy-rpc-types-eth",
- "ark-bn254 0.6.0",
+ "ark-bn254",
  "ark-circom",
  "ark-ed-on-bn254",
  "ark-ff 0.6.0",
@@ -12379,21 +12353,6 @@ dependencies = [
  "ipld-core",
  "serde_ipld_dagcbor",
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "rs-poseidon"
-version = "0.1.0"
-source = "git+https://github.com/codex-storage/rs-poseidon.git?rev=bdbb8ba2735406e6e7b747abd3bc6711d55370aa#bdbb8ba2735406e6e7b747abd3bc6711d55370aa"
-dependencies = [
- "ark-bn254 0.3.0",
- "ark-ff 0.3.0",
- "num-bigint",
- "num-traits",
- "once_cell",
- "ruint",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -13970,7 +13929,7 @@ dependencies = [
 [[package]]
 name = "sync-service"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy",
  "alloy-provider",
@@ -15737,7 +15696,7 @@ dependencies = [
 [[package]]
 name = "trustless-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "blake2b_simd",
  "bytes",
@@ -16189,7 +16148,7 @@ checksum = "317211a0dc0ceedd78fb2ca9a44aed3d7b9b26f81870d485c07122b4350673b7"
 [[package]]
 name = "waku"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "ahash",
  "alloy-rlp",
@@ -16226,7 +16185,7 @@ dependencies = [
 [[package]]
 name = "waku-relay"
 version = "0.1.0"
-source = "git+https://github.com/triamazikamno/railgun-rust?rev=ef7cf63e977a26081003b88ea122365ec8da62b5#ef7cf63e977a26081003b88ea122365ec8da62b5"
+source = "git+https://github.com/triamazikamno/railgun-rust?rev=78cf7e1d2a37d89a042df8255252e6b673a521ac#78cf7e1d2a37d89a042df8255252e6b673a521ac"
 dependencies = [
  "alloy",
  "base64 0.22.1",
