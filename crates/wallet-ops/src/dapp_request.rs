@@ -118,6 +118,17 @@ impl PendingTransactionDescription {
     }
 }
 
+/// The chain ID that a typed-data domain without `chainId` puts in `salt`, as Polygon's bridged
+/// tokens do. An unrelated salt can fit too, so callers match the result against known chains.
+#[must_use]
+pub fn typed_data_salt_chain_id(value: &Value) -> Option<u64> {
+    let domain = Eip712Domain::deserialize(&value["domain"]).ok()?;
+    if domain.chain_id.is_some() {
+        return None;
+    }
+    U256::from_be_bytes(domain.salt?.0).try_into().ok()
+}
+
 /// Reads an EIP-2612 or DAI-style permit from the values Alloy signs, so JSON the signer ignores
 /// cannot hide it.
 fn parse_token_permit(value: &Value, selected_account: Address) -> Option<TypedDataClassification> {

@@ -34,6 +34,23 @@ fn dapp_chain_metadata_cannot_install_native_pricing() {
     );
 }
 
+#[test]
+fn dapp_chain_name_cannot_carry_text_controls() {
+    let propose = |name: &str| {
+        let metadata = serde_json::json!([{
+            "chainId": "0x7a69", "chainName": name,
+            "nativeCurrency": { "name": "Coin", "symbol": "COIN", "decimals": 18 },
+            "rpcUrls": ["https://rpc.example"]
+        }]);
+        proposed_chain(31337, &metadata).map(|definition| definition.name)
+    };
+    assert_eq!(
+        propose("\u{202e}Custom\nNet\u{2069}").as_deref(),
+        Ok("Custom Net")
+    );
+    assert!(propose("\u{202e}\n").is_err());
+}
+
 #[tokio::test]
 async fn proposed_endpoint_timeout_finishes_before_approval_expiry() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

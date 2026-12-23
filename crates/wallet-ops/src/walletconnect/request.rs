@@ -869,16 +869,7 @@ fn parse_typed_data(
             malformed_params(format!("{method_name} payload must be JSON: {error}"))
         })?;
     }
-    let domain_chain_id = typed_data
-        .get("domain")
-        .and_then(|domain| domain.get("chainId"))
-        .map(|value| {
-            parse_u256_value(value).ok_or_else(|| {
-                malformed_params(format!("{method_name} domain.chainId must be a chain ID"))
-            })
-        })
-        .transpose()?;
-    validate_typed_data_payload(method_name, &typed_data)?;
+    let domain_chain_id = validate_typed_data_payload(method_name, &typed_data)?;
     let request = match method {
         WalletConnectSupportedMethod::EthSignTypedData => {
             WalletConnectParsedRequest::EthSignTypedData {
@@ -1076,7 +1067,9 @@ fn parse_optional_transaction_type(value: &Value) -> Result<Option<u8>> {
         .transpose()
 }
 
-fn validate_typed_data_payload(method: &str, value: &Value) -> Result<()> {
+/// Returns the domain chain ID as alloy parses it for signing. alloy accepts domain forms that a
+/// raw JSON lookup misses, such as a positional array.
+fn validate_typed_data_payload(method: &str, value: &Value) -> Result<Option<U256>> {
     let typed_data: TypedData = serde_json::from_value(value.clone()).map_err(|error| {
         malformed_params(format!("{method} payload is invalid EIP-712: {error}"))
     })?;
@@ -1093,7 +1086,7 @@ fn validate_typed_data_payload(method: &str, value: &Value) -> Result<()> {
     typed_data.coerce().map_err(|error| {
         malformed_params(format!("{method} payload is invalid EIP-712: {error}"))
     })?;
-    Ok(())
+    Ok(typed_data.domain.chain_id)
 }
 
 fn malformed_params(message: impl Into<String>) -> WalletConnectError {

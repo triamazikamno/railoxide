@@ -5,7 +5,7 @@ use serde_json::Value;
 use wallet_ops::{
     HeldSiteLists, TokenAnchorRateCache, WalletConnectDecodedCallKind,
     WalletConnectDecodedTransaction, WalletConnectEvmTransaction, WalletConnectParsedRequest,
-    dapp_request::TypedDataClassification,
+    dapp_request::{TypedDataClassification, typed_data_salt_chain_id},
     is_bidi_control, sanitize_display_name,
     settings::{EffectiveChainConfig, EffectiveChainRegistry, EffectiveTokenRegistry},
     site_list_provider_names,
@@ -298,6 +298,11 @@ pub(super) enum WalletConnectRisk {
     },
     UnrecognizedTypedData,
     DescribedTypedData,
+    /// The typed-data domain names the `signed` chain in its salt, not the `requested` one.
+    SignsForOtherChain {
+        signed: String,
+        requested: String,
+    },
     WouldRevert {
         reason: String,
     },
@@ -441,6 +446,10 @@ impl WalletConnectRisk {
             Self::UnrecognizedTypedData => {
                 "Unknown typed-data effect; it can authorize token transfers".to_owned()
             }
+            Self::SignsForOtherChain { signed, requested } => format!(
+                "This signature names {signed} as its chain, but the request is for {requested}. \
+                 Sign only if you mean to authorize something on {signed}."
+            ),
             Self::WouldRevert { reason } => format!("Simulation would revert: {reason}"),
         }
     }
@@ -827,6 +836,29 @@ fn walletconnect_approval_effect(
     }
 }
 
+/// `context` on the chain the typed data names in its salt, or on the request's chain when it
+/// names no configured one.
+fn signed_chain_context<'a>(
+    context: WalletConnectIntentContext<'a>,
+    typed_data: &Value,
+) -> WalletConnectIntentContext<'a> {
+    let chain = typed_data_salt_chain_id(typed_data)
+        .and_then(|chain_id| context.chains.get(chain_id))
+        .unwrap_or(context.chain);
+    WalletConnectIntentContext { chain, ..context }
+}
+
+fn other_chain_risk(
+    signed: &EffectiveChainConfig,
+    requested: &EffectiveChainConfig,
+) -> Option<WalletConnectRisk> {
+    let label = |chain: &EffectiveChainConfig| format!("{} ({})", chain.name, chain.chain_id);
+    (signed.chain_id != requested.chain_id).then(|| WalletConnectRisk::SignsForOtherChain {
+        signed: label(signed),
+        requested: label(requested),
+    })
+}
+
 fn resolve_typed_data(
     request: &WalletConnectRequestUi,
     context: WalletConnectIntentContext<'_>,
@@ -842,6 +874,7 @@ fn resolve_typed_data(
             context.public_address_book,
         )
     };
+    let signed = signed_chain_context(context, typed_data);
     let classification = request
         .description
         .classify_typed_data(typed_data, selected_account);
@@ -858,7 +891,7 @@ fn resolve_typed_data(
         icon: None,
         attached_native: None,
         parties: Vec::new(),
-        risks: Vec::new(),
+        risks: Vec::from_iter(other_chain_risk(signed.chain, context.chain)),
     };
     if let TypedDataClassification::SignerPermit {
         token,
@@ -867,7 +900,7 @@ fn resolve_typed_data(
     } = classification
     {
         resolved.action = WalletConnectIntentAction::Approve;
-        (resolved.amount, resolved.icon) = resolve_token_amount(context, Some(token), value, true);
+        (resolved.amount, resolved.icon) = resolve_token_amount(signed, Some(token), value, true);
         resolved
             .parties
             .push(party(WalletConnectPartyRole::Spender, spender));

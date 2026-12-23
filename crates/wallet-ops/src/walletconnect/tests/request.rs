@@ -177,29 +177,32 @@ fn unsuffixed_typed_data_rejects_malformed_account_and_chain_inputs() {
             if message.contains("does not match selected Public account")
     ));
 
-    let mismatched_chain_request = parse_walletconnect_session_request(
-        10,
-        "eth_signTypedData",
-        &json!([
-            selected_account.address.to_string(),
-            typed_data_payload(&json!(2))
-        ]),
-    )
-    .expect("chain-mismatched typed-data request");
-    assert!(matches!(
-        validate_walletconnect_session_request(
-            &session,
-            &resolution,
-            &session.session_topic,
+    let object_domain = typed_data_payload(&json!(2));
+    // alloy also reads the domain from a positional array, and signs it as chain 2.
+    let mut array_domain = object_domain.clone();
+    array_domain["domain"] = json!(["RailOxide", "1", 2]);
+    for payload in [object_domain, array_domain] {
+        let mismatched_chain_request = parse_walletconnect_session_request(
             10,
-            "eip155:1",
-            mismatched_chain_request,
-            Some(NOW + 300),
-            NOW,
-        ),
-        Err(WalletConnectError::Relay(message))
-            if message.contains("typed-data domain.chainId")
-    ));
+            "eth_signTypedData",
+            &json!([selected_account.address.to_string(), payload]),
+        )
+        .expect("chain-mismatched typed-data request");
+        assert!(matches!(
+            validate_walletconnect_session_request(
+                &session,
+                &resolution,
+                &session.session_topic,
+                10,
+                "eip155:1",
+                mismatched_chain_request,
+                Some(NOW + 300),
+                NOW,
+            ),
+            Err(WalletConnectError::Relay(message))
+                if message.contains("typed-data domain.chainId")
+        ));
+    }
 }
 
 #[test]
@@ -973,17 +976,15 @@ fn rejects_transaction_and_typed_data_chain_mismatches_before_approval() {
 #[test]
 fn rejects_malformed_typed_data_domain_chain_id_before_approval() {
     let (_, account) = approved_request_session(&["eth_signTypedData_v4"]);
+    let overflowing = typed_data_payload(&json!(format!("0x1{}", "0".repeat(64))));
 
     assert!(matches!(
         parse_walletconnect_session_request(
             25,
             "eth_signTypedData_v4",
-            &json!([
-                account.address.to_string(),
-                typed_data_payload(&json!("0x10000000000000000000000000000000000000000000000000000000000000000"))
-            ]),
+            &json!([account.address.to_string(), overflowing]),
         ),
-        Err(WalletConnectError::MalformedParams(message)) if message.contains("domain.chainId")
+        Err(WalletConnectError::MalformedParams(_))
     ));
 }
 

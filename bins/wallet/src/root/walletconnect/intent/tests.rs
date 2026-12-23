@@ -1048,6 +1048,54 @@ fn large_permit_uses_the_verifying_contract_even_without_a_domain_chain() {
 }
 
 #[test]
+fn permit_salt_naming_another_chain_warns_and_reads_the_token_there() {
+    use alloy::primitives::B256;
+
+    let token = Address::repeat_byte(0x22);
+    let mut requested = chain(None);
+    let chains = wallet_ops::settings::build_effective_chain_configs(
+        &wallet_ops::settings::WalletSettings::default(),
+    )
+    .unwrap();
+    requested.name.clone_from(&chains.get(137).unwrap().name);
+    let polygon_token = registry_on_chain(137, token);
+    let rates = TokenAnchorRateCache::new();
+    let context = WalletConnectIntentContext {
+        chains: &chains,
+        ..context(&requested, &polygon_token, &rates, &[], &[])
+    };
+    let mut data = permit_typed_data(
+        token,
+        Address::repeat_byte(0x11),
+        Address::repeat_byte(0x33),
+        &json!("1500000"),
+    );
+    data["domain"].as_object_mut().unwrap().remove("chainId");
+    let mut review = |salt: B256| {
+        data["domain"]["salt"] = json!(salt);
+        let request = signing_request("eth_signTypedData_v4", &data);
+        let intent = build_walletconnect_review_intent(&request, context);
+        (intent.risks, intent.authorization)
+    };
+
+    let (risks, authorization) = review(U256::from(137).into());
+    assert_eq!(
+        risks,
+        [WalletConnectRisk::SignsForOtherChain {
+            signed: "Polygon (137)".to_owned(),
+            requested: "Polygon (1)".to_owned(),
+        }]
+    );
+    assert!(authorization.contains("1.5 USDC"));
+    // The request's own chain, and a salt that is no chain ID.
+    for salt in [U256::from(1).into(), B256::repeat_byte(0x89)] {
+        let (risks, authorization) = review(salt);
+        assert_eq!(risks, [] as [WalletConnectRisk; 0]);
+        assert!(authorization.contains("unrecognised contract"));
+    }
+}
+
+#[test]
 fn keys_the_signer_ignores_do_not_hide_an_unlimited_permit() {
     let account = Address::from([0x11; 20]);
     let token = Address::from([0x22; 20]);

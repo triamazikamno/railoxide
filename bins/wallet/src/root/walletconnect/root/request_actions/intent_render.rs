@@ -60,7 +60,8 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
             warning: AllowanceWarning::EffectivelyUnlimited,
             ..
         }
-        | WalletConnectRisk::DescribedTypedData => risk.authorization_label(),
+        | WalletConnectRisk::DescribedTypedData
+        | WalletConnectRisk::SignsForOtherChain { .. } => risk.authorization_label(),
         WalletConnectRisk::UnrecognizedTypedData => {
             "The wallet can't tell what signing this typed data authorizes. Typed-data signatures \
              can authorize token transfers; inspect the raw request before signing."
@@ -80,6 +81,7 @@ pub(in crate::root::walletconnect::root) fn render_walletconnect_intent_risk(
         | WalletConnectRisk::AttachedNativeValue(..)
         | WalletConnectRisk::UndecodedContractCall { .. }
         | WalletConnectRisk::DescribedTypedData
+        | WalletConnectRisk::SignsForOtherChain { .. }
         | WalletConnectRisk::UnrecognizedTypedData => Alert::warning(id, message).small(),
     };
     // Tests find a risk by its id.

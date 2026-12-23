@@ -52,7 +52,7 @@ pub(super) fn proposed_chain(
     }
     let definition = CustomChainSettings {
         native_usd_pricing: crate::settings::NativeUsdPricing::Default,
-        name: metadata.chain_name,
+        name: crate::sanitize_display_name(&metadata.chain_name).ok_or("Invalid chain metadata")?,
         native_currency: NativeCurrency {
             name: metadata.native_currency.name,
             symbol: metadata.native_currency.symbol,
