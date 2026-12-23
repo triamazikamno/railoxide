@@ -118,7 +118,6 @@ impl WalletRoot {
                     ),
                 ) => Some((**quote).clone()),
                 _ => cost_estimate
-                    .clone()
                     .filter(|_| custom_fee_amount.is_some() || maximum_private_fee.is_some()),
             };
             let Some(quote) = quote else {
@@ -267,7 +266,8 @@ impl WalletRoot {
                     asset.label.clone(),
                     asset.icon_path.clone(),
                     recipient.to_checksum(None),
-                    cost_estimate,
+                    // A prepared review pays its own quote, which the form's can drift from.
+                    public_broadcaster_quote.clone(),
                     self.public_broadcaster_response_timeout,
                     cx,
                 ));

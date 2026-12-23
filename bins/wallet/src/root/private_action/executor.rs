@@ -1,3 +1,4 @@
+use super::generation::with_fee_rise_warning;
 use super::*;
 use crate::root::spend_authorization::automatic_private_fee_bounds;
 use std::time::Instant;
@@ -284,7 +285,7 @@ impl WalletRoot {
                 return;
             }
         };
-        let summary = self.executor_unshield_summary(key, draft, &quote, bounds, None);
+        let summary = self.initial_executor_unshield_summary(key, draft, &quote, bounds);
         let operation = match ExecutorUnshieldOperation::for_action(
             form.executor_operation.as_ref(),
             ExecutorUnshieldBinding::from_draft(draft),
@@ -729,6 +730,29 @@ impl WalletRoot {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The review before preparation. It warns when an automatic fee rose since the last attempt.
+    fn initial_executor_unshield_summary(
+        &self,
+        key: UnshieldAssetKey,
+        draft: &UnshieldSpendDraft,
+        quote: &ExecutorUnshieldQuote,
+        bounds: Option<PublicBroadcasterApprovalBounds>,
+    ) -> SpendAuthorizationSummary {
+        let summary = self.executor_unshield_summary(key, draft, quote, bounds, None);
+        match quote {
+            ExecutorUnshieldQuote::Broadcaster(quote) if draft.custom_fee_amount.is_none() => {
+                with_fee_rise_warning(
+                    summary,
+                    draft.asset.chain_id,
+                    quote,
+                    self.last_attempt_fee(DeliveryFormKind::Unshield, key),
+                    &self.effective_token_registry,
+                )
+            }
+            _ => summary,
+        }
     }
 
     fn executor_unshield_summary(

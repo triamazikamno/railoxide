@@ -242,6 +242,7 @@ impl WalletRoot {
                 refused_broadcasters: Vec::new(),
                 input_pin: None,
                 input_pin_conflict: false,
+                last_attempt_fee: None,
                 estimate_id: 0,
                 generation_id: 0,
                 generating: false,

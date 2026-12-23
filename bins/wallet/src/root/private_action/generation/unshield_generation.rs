@@ -82,16 +82,15 @@ impl WalletRoot {
                     &self.effective_token_registry,
                 ),
             )
-        } else if let Some(review) = &fee_review {
+        } else {
             with_broadcaster_fee_rows(
                 summary,
                 draft.asset.chain_id,
-                review,
+                fee_review.as_deref(),
                 draft.fee_mode,
+                self.last_attempt_fee(DeliveryFormKind::Unshield, key),
                 &self.effective_token_registry,
             )
-        } else {
-            summary
         };
         let summary = if let Some(disclosure) = draft
             .cost_estimate

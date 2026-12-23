@@ -35,6 +35,7 @@ impl WalletRoot {
                         progress,
                         &context,
                         broadcaster_action,
+                        self.ended_attempt_fee(progress),
                     ));
                 } else {
                     content =
@@ -129,6 +130,23 @@ impl WalletRoot {
             ),
             anchor_cache: &self.public_broadcaster_anchor_cache,
         })
+    }
+
+    /// What the form's next submission is compared with, once this attempt ended without
+    /// submitting. The rest of the context may describe the published proof instead.
+    fn ended_attempt_fee(&self, progress: &PrivateBroadcasterProgressState) -> Option<String> {
+        if !private_broadcaster_progress_is_terminal(progress)
+            || private_broadcaster_progress_is_successful(progress)
+        {
+            return None;
+        }
+        let estimate = progress.estimate.as_ref()?;
+        Some(crate::root::private_action::fee_editor::custom_fee_label(
+            progress.key.chain_id,
+            estimate.fee_token,
+            estimate.fee_amount,
+            &self.effective_token_registry,
+        ))
     }
 
     fn render_public_broadcaster_preference_action(

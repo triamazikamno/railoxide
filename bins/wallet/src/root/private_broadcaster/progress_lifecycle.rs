@@ -69,6 +69,21 @@ impl WalletRoot {
             }
         })
         .detach();
+        let last_attempt_fee = match kind {
+            DeliveryFormKind::Send => self
+                .send_forms
+                .get_mut(&key)
+                .map(|form| &mut form.last_attempt_fee),
+            DeliveryFormKind::Unshield => self
+                .unshield_forms
+                .get_mut(&key)
+                .map(|form| &mut form.last_attempt_fee),
+        };
+        if let Some(last_attempt_fee) = last_attempt_fee {
+            *last_attempt_fee = estimate
+                .as_ref()
+                .map(|estimate| (estimate.fee_token, estimate.fee_amount));
+        }
         let asset_label = Arc::<str>::from(asset_label);
         let dialog_open = self
             .private_broadcaster_progress

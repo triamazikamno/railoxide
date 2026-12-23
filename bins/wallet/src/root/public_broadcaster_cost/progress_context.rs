@@ -5,9 +5,15 @@ pub(in crate::root) fn render_private_broadcaster_progress_context(
     progress: &PrivateBroadcasterProgressState,
     context: &PrivateBroadcasterProgressContext<'_>,
     mut broadcaster_action: Option<AnyElement>,
+    estimated_fee: Option<String>,
 ) -> gpui::Div {
     let rows = private_broadcaster_progress_context_rows(progress, context)
         .into_iter()
+        .chain(estimated_fee.map(|value| ui::private_action::DisplayRow {
+            label: "Estimated transaction fee".into(),
+            value,
+            suffix: None,
+        }))
         .map(|row| {
             let action = if row.label == "Broadcaster" {
                 broadcaster_action.take()

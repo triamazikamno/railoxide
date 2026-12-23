@@ -190,6 +190,7 @@ fn render_input_pin_conflict_step_action(
                 delivery_element_id(key, kind, "progress-continue-despite-pin"),
                 "Continue anyway…",
             )
+            .debug_selector(|| "progress-continue-despite-pin".into())
             .small()
             .outline()
             .on_click(move |_event, window, cx| {

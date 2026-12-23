@@ -96,14 +96,60 @@ pub(in crate::root) fn sponsored_authorization_display(
     }
 }
 
+/// Requires a review, even with a remembered approval, when the fee is above the allowance over
+/// `last_attempt_fee`. After an attempt the form or its retry can submit a quote it never showed.
+pub(super) fn with_fee_rise_warning(
+    summary: SpendAuthorizationSummary,
+    chain_id: u64,
+    quote: &PublicBroadcasterCostEstimate,
+    last_attempt_fee: Option<(Address, U256)>,
+    token_registry: &EffectiveTokenRegistry,
+) -> SpendAuthorizationSummary {
+    let label = |amount| {
+        super::fee_editor::custom_fee_label(chain_id, quote.fee_token, amount, token_registry)
+    };
+    match last_attempt_fee {
+        Some((token, last_fee))
+            if token == quote.fee_token
+                && quote.fee_amount > default_public_broadcaster_fee_limit(last_fee) =>
+        {
+            summary
+                .with_warning(format!(
+                    "The transaction fee rose from {} on the last attempt to {}.",
+                    label(last_fee),
+                    label(quote.fee_amount),
+                ))
+                .requiring_explicit_review()
+        }
+        _ => summary,
+    }
+}
+
+impl WalletRoot {
+    pub(super) fn last_attempt_fee(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+    ) -> Option<(Address, U256)> {
+        match kind {
+            DeliveryFormKind::Send => self.send_forms.get(&key)?.last_attempt_fee,
+            DeliveryFormKind::Unshield => self.unshield_forms.get(&key)?.last_attempt_fee,
+        }
+    }
+}
+
 /// Shows the automatic broadcaster fee and the ceiling submission enforces for it.
 fn with_broadcaster_fee_rows(
     summary: SpendAuthorizationSummary,
     chain_id: u64,
-    review: &PrivateFeeReview,
+    review: Option<&PrivateFeeReview>,
     fee_mode: FeeHandlingMode,
+    last_attempt_fee: Option<(Address, U256)>,
     token_registry: &EffectiveTokenRegistry,
 ) -> SpendAuthorizationSummary {
+    let Some(review) = review else {
+        return summary;
+    };
     let label = |amount| {
         super::fee_editor::custom_fee_label(
             chain_id,
@@ -112,13 +158,20 @@ fn with_broadcaster_fee_rows(
             token_registry,
         )
     };
-    summary.with_broadcaster_fee(
+    let summary = summary.with_broadcaster_fee(
         label(review.quote.fee_amount),
         match fee_mode {
             FeeHandlingMode::DeductFromAmount => "Maximum transaction fee (deducted from amount)",
             FeeHandlingMode::AddToAmount => "Maximum transaction fee (added to amount)",
         },
         label(review.bounds.maximum_fee()),
+    );
+    with_fee_rise_warning(
+        summary,
+        chain_id,
+        &review.quote,
+        last_attempt_fee,
+        token_registry,
     )
 }
 

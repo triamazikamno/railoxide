@@ -529,6 +529,9 @@ pub(in crate::root) struct UnshieldFormState {
     pub(in crate::root) input_pin: Option<wallet_ops::PublicBroadcasterInputPin>,
     /// The last estimate found the pinned notes can't make this attempt.
     pub(in crate::root) input_pin_conflict: bool,
+    /// Fee token and estimated fee of this form's last broadcaster attempt. A remembered
+    /// approval covers later attempts only within the allowance over it.
+    pub(in crate::root) last_attempt_fee: Option<(Address, U256)>,
     pub(in crate::root) estimate_id: u64,
     pub(in crate::root) generation_id: u64,
     pub(in crate::root) generating: bool,
@@ -586,6 +589,9 @@ pub(in crate::root) struct SendFormState {
     pub(in crate::root) input_pin: Option<wallet_ops::PublicBroadcasterInputPin>,
     /// The last estimate found the pinned notes can't make this attempt.
     pub(in crate::root) input_pin_conflict: bool,
+    /// Fee token and estimated fee of this form's last broadcaster attempt. A remembered
+    /// approval covers later attempts only within the allowance over it.
+    pub(in crate::root) last_attempt_fee: Option<(Address, U256)>,
     pub(in crate::root) estimate_id: u64,
     pub(in crate::root) generation_id: u64,
     pub(in crate::root) generating: bool,

@@ -244,6 +244,7 @@ fn form_controls_reach_their_own_form(kind: DeliveryFormKind, cx: &mut gpui::Tes
     assert_controls_reach_form(kind, key, &root, cx);
     assert_dialog_stays_put_on_estimate_failure(kind, key, &root, cx);
     assert_refresh_preserves_scroll(kind, key, &root, cx);
+    assert_costlier_retry_is_reviewed(kind, key, &root, cx);
 
     cx.update(|window, _| window.remove_window());
     runtime.block_on(async {
@@ -477,11 +478,6 @@ fn assert_refused_retry_drops_preview(
         );
         root.show_private_broadcaster_progress_dialog(window, cx);
     });
-    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let button = cx.debug_bounds(selector).expect(selector);
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-    };
     cx.simulate_resize(gpui::size(px(1000.), px(1100.)));
     click(cx, "progress-retry-custom-fee");
     cx.simulate_keystrokes("ctrl-a");
@@ -504,6 +500,114 @@ fn assert_refused_retry_drops_preview(
             );
         });
     });
+}
+
+/// Draws the window and clicks the element with that debug selector.
+fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let button = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+}
+
+/// A remembered approval covers another submission only within the allowance over the fee the
+/// form's last attempt was submitted with, also once the user dismissed the review for it.
+fn assert_costlier_retry_is_reviewed(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    // An alert's text is in the accessibility tree, not in an element snapshot.
+    cx.simulate_accessibility_activation();
+    let dismiss_review = |cx: &mut gpui::VisualTestContext| {
+        assert!(submission_opened_review(kind, key, root, cx));
+        cx.update(|window, cx| {
+            let review = window.debug_a11y_tree_json().unwrap();
+            assert!(review.contains("rose from 4 raw units of"));
+            assert!(review.contains("on the last attempt to 6 raw units of"));
+            window.close_dialog(cx);
+        });
+    };
+    continue_failed_attempt(kind, key, 6, root, cx);
+    dismiss_review(cx);
+    // What Submit and Enter call. No fee token is funded here, so Submit itself is disabled.
+    root.update_in(cx, |root, window, cx| match kind {
+        DeliveryFormKind::Send => root.generate_send_calldata_from_form(key, window, cx),
+        DeliveryFormKind::Unshield => root.generate_unshield_calldata_from_form(key, window, cx),
+    });
+    dismiss_review(cx);
+    continue_failed_attempt(kind, key, 5, root, cx);
+    assert!(!submission_opened_review(kind, key, root, cx));
+}
+
+/// Confirms "Continue anyway" on an attempt submitted with a fee of 4, over a form quote of
+/// `fee`, with the spend approval remembered.
+fn continue_failed_attempt(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    fee: u64,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let quote = |fee: u64| PublicBroadcasterCostEstimate {
+        fee_amount: U256::from(fee),
+        max_receiver_amount: U256::from(1_000),
+        max_entered_amount: U256::from(1_000),
+        ..crate::root::tests::test_broadcaster_estimate(key.token)
+    };
+    root.update_in(cx, |root, window, cx| {
+        let _ = crate::root::spend_authorization::tests::remember_spend(
+            root,
+            "public list test password",
+        );
+        let generation = with_form!(root, kind, key, |form| {
+            form.custom_fee_amount = None;
+            form.estimating_cost = false;
+            form.error = None;
+            form.cost_estimate = Some(quote(fee));
+            form.generation_id
+        });
+        root.start_private_broadcaster_progress(
+            kind,
+            key,
+            generation,
+            "TEST".into(),
+            None,
+            String::new(),
+            Some(quote(4)),
+            Duration::from_mins(2),
+            cx,
+        );
+        let stage = TransactionGenerationStage::SelectingPrivateNotes;
+        let message = "Different notes".into();
+        root.fail_private_broadcaster_progress(kind, key, generation, stage, message, true, cx);
+        root.show_private_broadcaster_progress_dialog(window, cx);
+    });
+    click(cx, "progress-continue-despite-pin");
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        gpui_kit::test::TestWindowExt::click(window, "ok", cx);
+    });
+}
+
+/// Whether the form's submission opened a review instead of going out.
+fn submission_opened_review(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) -> bool {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let reviewed = cx
+        .debug_bounds("wallet-spend-auth-lifetime-select")
+        .is_some();
+    let error = root.update(cx, |root, _| {
+        with_form!(root, kind, key, |form| form.error.clone())
+    });
+    // With no Waku client here, an approved submission gets no further than this error.
+    let submitted = error.as_ref().is_some_and(|error| error.contains("Waku"));
+    assert_ne!(reviewed, submitted, "{error:?}");
+    reviewed
 }
 
 /// Starts chain 1's session against a closed RPC port and marks the chain ready, which enables
