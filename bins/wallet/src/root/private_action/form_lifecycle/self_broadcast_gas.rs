@@ -1,4 +1,5 @@
 use super::*;
+use crate::root::private_action::generation::SELF_BROADCAST_QUOTE_MISSING;
 
 impl WalletRoot {
     pub(in crate::root) fn set_self_broadcast_gas_fee_mode(
@@ -191,17 +192,17 @@ impl WalletRoot {
             let result =
                 quote_desktop_self_broadcast_gas_fee(chain_id, &effective_chain, &http).await;
             let _ = this.update(cx, |root, cx| {
-                let gas_fee = match kind {
+                let form = match kind {
                     DeliveryFormKind::Send => root
                         .send_forms
                         .get_mut(&key)
-                        .map(|form| &mut form.self_broadcast_gas_fee),
+                        .map(|form| (&mut form.self_broadcast_gas_fee, &mut form.error)),
                     DeliveryFormKind::Unshield => root
                         .unshield_forms
                         .get_mut(&key)
-                        .map(|form| &mut form.self_broadcast_gas_fee),
+                        .map(|form| (&mut form.self_broadcast_gas_fee, &mut form.error)),
                 };
-                let Some(gas_fee) = gas_fee else {
+                let Some((gas_fee, form_error)) = form else {
                     return;
                 };
                 if gas_fee.refresh_id != refresh_id {
@@ -212,6 +213,7 @@ impl WalletRoot {
                     Ok(quote) => {
                         gas_fee.quote = Some(quote);
                         gas_fee.quote_error = None;
+                        form_error.take_if(|error| error.as_ref() == SELF_BROADCAST_QUOTE_MISSING);
                         true
                     }
                     Err(_error) => {

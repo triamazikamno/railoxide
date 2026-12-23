@@ -165,11 +165,7 @@ pub(in crate::desktop) async fn public_broadcaster_setup(
         executor_delivery,
         Some(quote),
     )?;
-    let route = chain
-        .rpc_route
-        .for_class(RpcTrafficClass::Sensitive)?
-        .isolated(client.clone());
-    let query_rpc_pool = query_rpc_pool_for_route(&route, http);
+    let (route, query_rpc_pool) = isolated_sensitive_route(&chain.rpc_route, http, client).await?;
     // Refresh after approval, then keep this price stable while building the proof.
     let fee_candidates = acquire_fee_candidates(http, &route, None).await?;
     let min_gas_price = buffered_gas_price_from_candidates(&fee_candidates, &chain.gas).await?;

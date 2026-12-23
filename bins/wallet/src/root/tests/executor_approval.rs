@@ -316,7 +316,7 @@ fn prepared_review_requires_deliberate_confirmation_after_a_fee_increase(
     root.update_in(cx, |root, window, cx| {
         let key = install_review_unshield(root, window, cx);
         root.open_prepared_spend_review(
-            SpendAuthorizationIntent::PrivateUnshield(key, None, None, None, None),
+            SpendAuthorizationIntent::PrivateUnshield(key, None, None, None, None, None),
             SpendAuthorizationSummary::new("Updated unshield", "", vec![fee]),
             DesktopPrivateSpendAuthorization::VaultPassword(zeroize::Zeroizing::default()),
             window,

@@ -71,6 +71,7 @@ impl WalletRoot {
                 .custom_fee_amount
                 .map(|amount| (draft.fee_token, amount)),
             fee_review.clone(),
+            draft.self_broadcast_initial_gas_fee,
         );
         let summary = private_unshield_authorization_summary(&draft);
         let summary = if let Some(amount) = draft.custom_fee_amount {
@@ -219,10 +220,15 @@ impl WalletRoot {
             SelfBroadcastGasFeeSelection::Auto
         };
         let self_broadcast_initial_gas_fee = if delivery_mode == DeliveryMode::SelfBroadcast {
-            self_broadcast_initial_gas_values(
+            let values = self_broadcast_initial_gas_values(
                 &self_broadcast_gas_fee,
                 form.self_broadcast_gas_fee.quote,
-            )
+            );
+            if values.is_none() {
+                self.set_unshield_form_error(key, SELF_BROADCAST_QUOTE_MISSING, cx);
+                return None;
+            }
+            values
         } else {
             None
         };

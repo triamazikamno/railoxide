@@ -35,6 +35,25 @@ pub(crate) fn query_rpc_pool_for_route(
     Arc::new(route.query_rpc_pool(&http.rpc_clients(), DEFAULT_QUERY_RPC_COOLDOWN))
 }
 
+/// `chain_route`'s Sensitive endpoints isolated over `client`, with a pool over the ones that
+/// passed the chain ID check. The route itself stays the configured one, because warmup's
+/// exclusions don't match a verified copy; fee quotes over it check its endpoints themselves.
+pub(super) async fn isolated_sensitive_route(
+    chain_route: &RpcChainRoute,
+    http: &HttpContext,
+    client: &OperationHttpClient,
+) -> Result<(ClassRoute, Arc<QueryRpcPool>)> {
+    let verified = chain_route
+        .verify_identity(&http.rpc_clients())
+        .await?
+        .for_class(RpcTrafficClass::Sensitive)?
+        .isolated(client.clone());
+    let route = chain_route
+        .for_class(RpcTrafficClass::Sensitive)?
+        .isolated(client.clone());
+    Ok((route, query_rpc_pool_for_route(&verified, http)))
+}
+
 /// Starts identity warmup for enabled privacy chains and `selected_chain`, prioritizing it.
 /// Other routes can be activated later through the returned handle. The registry's route objects
 /// are passed, so successful checks reach the caches that later reads use. Dropping every

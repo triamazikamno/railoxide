@@ -181,7 +181,7 @@ pub(in crate::root) mod review {
     }
 
     fn send(key: UnshieldAssetKey) -> SpendAuthorizationIntent {
-        SpendAuthorizationIntent::PrivateSend(key, None, None, None, None)
+        SpendAuthorizationIntent::PrivateSend(key, None, None, None, None, None)
     }
 
     pub(in crate::root::spend_authorization::tests) fn complete_device(
@@ -488,6 +488,7 @@ pub(in crate::root) mod review {
         SpendAuthorizationIntent::PrivateSend(
             key,
             Some(SponsoredApproval::new(limit).unwrap()),
+            None,
             None,
             None,
             None,

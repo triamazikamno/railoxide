@@ -80,6 +80,13 @@ impl WalletRoot {
         let Some(origin_address) = rescue.origin_address.clone() else {
             return;
         };
+        let Some(gas) = self
+            .blocked_shield_refund_gas
+            .get(&utxo_id)
+            .and_then(BlockedShieldRefundGasState::last_check)
+        else {
+            return;
+        };
         let hardware_origin = self
             .blocked_shield_refund_origin(utxo_id)
             .is_some_and(|origin| origin.source == PublicAccountSource::HardwareDerived);
@@ -88,6 +95,7 @@ impl WalletRoot {
             rescue,
             &origin_address,
             hardware_origin,
+            gas.readiness.quote.suggested_max_fee_per_gas,
         );
         self.request_spend_authorization(
             SpendAuthorizationIntent::BlockedShieldRefund(utxo_id),
@@ -563,6 +571,11 @@ impl WalletRoot {
         let vault_store = self.vault_store.clone().ok_or("Open the vault again.")?;
         let transaction_tracking =
             self.public_transaction_tracking_context(chain_id, &origin.public_account_uuid)?;
+        let gas = self
+            .blocked_shield_refund_gas
+            .get(&utxo_id)
+            .and_then(BlockedShieldRefundGasState::last_check)
+            .ok_or("Refresh the refund's gas and try again.")?;
         Ok(BlockedShieldRescueSelfBroadcastRequest {
             transaction_tracking: Some(transaction_tracking),
             chain_id,
@@ -578,6 +591,7 @@ impl WalletRoot {
             requested_public_account_uuid: Some(origin.public_account_uuid.clone()),
             verify_proof: true,
             gas_fee: SelfBroadcastGasFeeSelection::Auto,
+            shown_max_fee_per_gas: gas.readiness.quote.suggested_max_fee_per_gas,
             progress_tx: None,
             command_rx: None,
             event_tx: None,

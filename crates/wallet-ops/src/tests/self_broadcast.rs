@@ -186,6 +186,39 @@ fn self_broadcast_fee_samples_include_fee_history_base_fee_cap() {
 }
 
 #[test]
+fn self_broadcast_fee_samples_need_a_reported_price_which_may_be_zero() {
+    let max_fee = |sample| {
+        self_broadcast_quote_from_fee_samples(&[sample])
+            .map(|quote| quote.suggested_max_fee_per_gas)
+    };
+
+    assert_eq!(max_fee(SelfBroadcastFeeSample::default()), None);
+    assert_eq!(
+        max_fee(SelfBroadcastFeeSample {
+            max_priority_fee_per_gas: Some(5),
+            ..SelfBroadcastFeeSample::default()
+        }),
+        None
+    );
+    assert_eq!(
+        max_fee(SelfBroadcastFeeSample {
+            current_base_fee_per_gas: Some(0),
+            next_base_fee_per_gas: Some(0),
+            priority_fee_rewards: vec![5],
+            ..SelfBroadcastFeeSample::default()
+        }),
+        Some(5)
+    );
+    assert_eq!(
+        max_fee(SelfBroadcastFeeSample {
+            rpc_gas_price: Some(0),
+            ..SelfBroadcastFeeSample::default()
+        }),
+        Some(1)
+    );
+}
+
+#[test]
 fn eip1559_projection_uses_cushioned_current_base_and_caps_at_max_fee() {
     let quote = SelfBroadcastGasFeeQuote {
         observed_fee_model: None,

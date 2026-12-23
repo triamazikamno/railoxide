@@ -76,9 +76,9 @@ pub(crate) fn sponsored_self_broadcast_cancel_grace(block_time: Duration) -> Dur
 /// The signed payload is owned only by this call. It is reused for every relay
 /// attempt and is neither persisted nor submitted through normal chain RPCs.
 ///
-/// It observes through `query_rpc_pool`, the pool over the operation's isolated Sensitive route
-/// `sensitive_route` that prepared and submitted it. When `activity` is present, its hash is
-/// recorded there before the first relay handoff.
+/// It observes through `query_rpc_pool`, the pool that prepared it, over the endpoints of the
+/// operation's isolated Sensitive route `sensitive_route` that passed the chain ID check. When
+/// `activity` is present, its hash is recorded there before the first relay handoff.
 ///
 /// On the executor route every relay attempt first links the hash to the issued payload, and
 /// no local pending-spent lock is taken: the payload reserves its inputs, and executor
@@ -541,7 +541,7 @@ struct LiveSponsoredSelfBroadcastBackend<'a> {
     client: &'a OperationHttpClient,
     relays: &'a [SensitiveUrl],
     query_rpc_pool: Arc<QueryRpcPool>,
-    /// The route `query_rpc_pool` was built from.
+    /// The route whose verified endpoints `query_rpc_pool` holds.
     sensitive_route: ClassRoute,
     finality_depth: u64,
     tx_hash: FixedBytes<32>,

@@ -8,7 +8,7 @@ use super::{
     SelfBroadcastGasFeeSelection, SharedString, SpendAuthorizationSummary,
     SpendAuthorizationSummaryRow, SponsoredAuthorizationLimit, SponsoredFundingEstimateState,
     SponsoredIncentive, TransactionGenerationStage, U256, WalletIconSource, WalletRoot,
-    WalletSession, Window, format_send_amount_input, format_unshield_amount_input,
+    WalletSession, Window, format_gwei, format_send_amount_input, format_unshield_amount_input,
     native_top_up_primary_recipient_amount_for_fee_mode, private_action_asset_select_row,
     self_broadcast_gas_payer_fields_match, self_broadcast_gas_payer_select_menu_row,
     self_broadcast_gas_payer_select_trigger_row, short_address,
@@ -310,6 +310,11 @@ pub(in crate::root) fn private_send_authorization_summary(
         draft.sponsored_authorization_display.as_ref(),
         draft.self_broadcast_gas_payer_display.as_deref(),
     );
+    rows.extend(public_balance_maximum_gas_fee_row(
+        draft.self_broadcast_funding,
+        draft.self_broadcast_gas_fee,
+        draft.self_broadcast_initial_gas_fee,
+    ));
     let summary = SpendAuthorizationSummary::new(
         "Private send",
         if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
@@ -349,6 +354,11 @@ pub(in crate::root) fn private_unshield_authorization_summary(
         draft.sponsored_authorization_display.as_ref(),
         draft.self_broadcast_gas_payer_display.as_deref(),
     );
+    rows.extend(public_balance_maximum_gas_fee_row(
+        draft.self_broadcast_funding,
+        draft.self_broadcast_gas_fee,
+        draft.self_broadcast_initial_gas_fee,
+    ));
     let detail = if draft.self_broadcast_funding == SelfBroadcastFundingMode::PrivateSponsorship {
         "Authorize this private action and transaction signer up to the displayed sponsorship maximum. Exact values may be lower; signing fails if the limit is exceeded."
     } else {
@@ -404,6 +414,35 @@ pub(in crate::root) fn append_sponsorship_authorization_rows(
             |display| display.max_priority_fee_per_gas.clone(),
         ),
     ));
+}
+
+fn public_balance_maximum_gas_fee_row(
+    funding: SelfBroadcastFundingMode,
+    gas_fee: SelfBroadcastGasFeeSelection,
+    shown_gas_fee: Option<(u128, u128)>,
+) -> Option<SpendAuthorizationSummaryRow> {
+    let (shown_max_fee, _) =
+        shown_gas_fee.filter(|_| funding == SelfBroadcastFundingMode::PublicBalance)?;
+    Some(maximum_gas_fee_authorization_row(gas_fee, shown_max_fee))
+}
+
+/// The highest max fee per gas a Public account paying for gas can sign after this review.
+pub(in crate::root) fn maximum_gas_fee_authorization_row(
+    gas_fee: SelfBroadcastGasFeeSelection,
+    shown_max_fee_per_gas: u128,
+) -> SpendAuthorizationSummaryRow {
+    let limit = match gas_fee {
+        SelfBroadcastGasFeeSelection::Auto => {
+            wallet_ops::self_broadcast_auto_max_fee_limit(shown_max_fee_per_gas)
+        }
+        SelfBroadcastGasFeeSelection::Custom {
+            max_fee_per_gas, ..
+        } => max_fee_per_gas,
+    };
+    SpendAuthorizationSummaryRow::new(
+        "Maximum fee per gas",
+        format!("{} gwei", format_gwei(limit)),
+    )
 }
 
 pub(in crate::root) fn apply_sponsored_authorization_review(

@@ -40,6 +40,7 @@ use wallet_ops::{
 };
 
 use super::chain_load::ChainUtxoState;
+use super::private_action::maximum_gas_fee_authorization_row;
 use super::private_swap::SwapUseWait;
 use super::public_action::{
     PublicActionStepStatus, public_action_step_color, render_public_action_step_marker,

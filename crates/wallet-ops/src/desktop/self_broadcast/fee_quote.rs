@@ -107,8 +107,15 @@ pub(in crate::desktop) async fn self_broadcast_parallel_fee_samples(
 
 type SelfBroadcastFeeSampleJobs = JoinSet<Result<SelfBroadcastFeeSample, RpcBrokerError>>;
 
-/// The hard cutoff counts from `started_at` and the grace period from the first usable tip;
-/// neither restarts when a candidate becomes ready.
+/// A tip alone is not a price, but a reported price of zero is.
+fn fee_samples_report_price(samples: &[SelfBroadcastFeeSample]) -> bool {
+    samples
+        .iter()
+        .any(|sample| sample.rpc_gas_price.is_some() || sample.next_base_fee_per_gas.is_some())
+}
+
+/// The hard cutoff counts from `started_at` and the grace period from when the samples together
+/// report a price and a usable tip; neither restarts when a candidate becomes ready.
 pub(super) async fn self_broadcast_parallel_fee_samples_with_reads(
     candidates: &RpcCandidates,
     started_at: tokio::time::Instant,
@@ -144,9 +151,14 @@ pub(super) async fn self_broadcast_parallel_fee_samples_with_reads(
             biased;
             joined = join_set.join_next(), if !join_set.is_empty() => match joined {
                 Some(Ok(Ok(sample))) => {
-                    let usable_tip = sample.has_usable_tip();
                     samples.push(sample);
-                    if usable_tip && grace_deadline.is_none() {
+                    // Without a price there is no quote yet, so a slower endpoint gets its time.
+                    if !fee_samples_report_price(&samples) {
+                        continue;
+                    }
+                    if grace_deadline.is_none()
+                        && samples.iter().any(SelfBroadcastFeeSample::has_usable_tip)
+                    {
                         grace_deadline =
                             Some(tokio::time::Instant::now() + policy.grace_after_first_usable);
                     }
@@ -380,7 +392,7 @@ pub(crate) fn self_broadcast_quote_from_fee_samples_with_tip_fallback(
     samples: &[SelfBroadcastFeeSample],
     tip_fallback: SelfBroadcastTipFallback,
 ) -> Option<SelfBroadcastGasFeeQuote> {
-    if samples.is_empty() {
+    if !fee_samples_report_price(samples) {
         return None;
     }
     let mut gas_prices = non_zero_values(samples.iter().filter_map(|sample| sample.rpc_gas_price));

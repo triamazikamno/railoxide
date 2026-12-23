@@ -828,6 +828,13 @@ fn with_payer_session(
     cx: &mut gpui::TestAppContext,
     check: impl FnOnce(&mut WalletRoot, &mut Window, &mut Context<'_, WalletRoot>),
 ) {
+    with_payer_window(cx, |root, cx, _| root.update_in(cx, check));
+}
+
+fn with_payer_window(
+    cx: &mut gpui::TestAppContext,
+    check: impl FnOnce(&Entity<WalletRoot>, &mut gpui::VisualTestContext, &tokio::runtime::Runtime),
+) {
     use crate::root::tests::{public_accounts, start_ready_session, wallet_view_root};
     let directory = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -838,7 +845,7 @@ fn with_payer_session(
     let (root, cx) = wallet_view_root(directory.path(), &runtime, cx);
     root.update(cx, |root, _| public_accounts::use_offline_payer_chain(root));
     let (store, session) = start_ready_session(&root, directory.path(), &runtime, cx);
-    root.update_in(cx, check);
+    check(&root, cx, &runtime);
     cx.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();
@@ -857,7 +864,7 @@ fn cross_wallet_payer_uses_only_the_spenders_existing_grant(cx: &mut gpui::TestA
         let (owner, payer) = crate::root::tests::public_accounts::add_payer_wallet(root);
         let key = root.install_test_send(&payer.public_account_uuid, window, cx);
         root.open_private_action_dialog(DeliveryFormKind::Send, key, window, cx);
-        let intent = SpendAuthorizationIntent::PrivateSend(key, None, None, None, None);
+        let intent = SpendAuthorizationIntent::PrivateSend(key, None, None, None, None, None);
         assert!(ReviewTerms::capture(root, &intent, cx).is_err());
         root.set_payer_scope(DeliveryFormKind::Send, key, true, cx);
         // Changing the selected token keeps the original form key. Approval must
@@ -887,6 +894,17 @@ fn cross_wallet_payer_uses_only_the_spenders_existing_grant(cx: &mut gpui::TestA
         review.check(root, &intent, cx).unwrap();
 
         let grant_unchanged = remember_spend(root, PASSWORD);
+        // Without a quote on the form, an Auto fee has no limit to sign within.
+        let gas_fee = &mut root
+            .send_forms
+            .get_mut(&key)
+            .unwrap()
+            .self_broadcast_gas_fee;
+        let quote = gas_fee.quote.take();
+        root.generate_send_calldata_from_form(key, window, cx);
+        let form = root.send_forms.get_mut(&key).unwrap();
+        assert!(!form.generating && form.error.is_some());
+        form.self_broadcast_gas_fee.quote = quote;
         root.generate_send_calldata_from_form(key, window, cx);
         assert!(root.send_forms[&key].generating);
         window.close_dialog(cx);
@@ -905,6 +923,57 @@ fn cross_wallet_payer_uses_only_the_spenders_existing_grant(cx: &mut gpui::TestA
         assert!(root.valid_spend_authorization_password(cx).is_none());
         assert!(review.check(root, &intent, cx).is_err());
         root.close_send_form(key, cx);
+    });
+}
+
+/// Signing is limited by the gas price shown at submission, not one fetched during the review.
+#[gpui::test]
+fn a_quote_refreshed_during_approval_keeps_the_submitted_gas_price(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    // Password verification wakes GPUI from Tokio's blocking pool.
+    cx.executor().allow_parking();
+    with_payer_window(cx, |root, cx, runtime| {
+        let key = root.update_in(cx, |root, window, cx| {
+            // The form's Auto quote has a max fee of 120 wei and a tip of 1 wei.
+            let key = root.install_test_send("account-1", window, cx);
+            let draft = root.send_spend_draft(key, cx).unwrap();
+            let summary = crate::root::private_action::private_send_authorization_summary(&draft);
+            assert!(summary.rows_for_test().contains(&(
+                "Maximum fee per gas".to_owned(),
+                "0.00000024 gwei".to_owned()
+            )));
+            root.generate_send_calldata_from_form(key, window, cx);
+            assert!(window.has_active_dialog(cx));
+            root.send_forms
+                .get_mut(&key)
+                .unwrap()
+                .self_broadcast_gas_fee
+                .quote = Some(wallet_ops::SelfBroadcastGasFeeQuote::from_rpc_gas_price(
+                1_000_000,
+            ));
+            key
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("public list test password");
+        cx.update(|window, cx| window.press("enter", cx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !root.read_with(cx, |root, _| root.send_forms[&key].generating) {
+            assert!(Instant::now() < deadline, "the approval did not finish");
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
+            cx.run_until_parked();
+        }
+        root.read_with(cx, |root, _| {
+            let progress = root.private_broadcaster_progress.as_ref().unwrap();
+            assert_eq!(progress.self_broadcast_current_gas_fee, Some((120, 1)));
+        });
+        cx.update(|window, cx| {
+            // Only the submission's progress dialog may be open.
+            window.close_dialog(cx);
+            assert!(!window.has_active_dialog(cx), "no second review");
+        });
+        root.update(cx, |root, cx| root.close_send_form(key, cx));
     });
 }
 
@@ -930,6 +999,7 @@ fn gateway_progress_keeps_the_owner_in_the_desktop_review_only(cx: &mut gpui::Te
             None,
             None,
             None,
+            draft.self_broadcast_initial_gas_fee,
             window,
             cx,
         );

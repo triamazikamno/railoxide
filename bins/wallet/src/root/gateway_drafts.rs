@@ -243,6 +243,25 @@ fn draft_gas_fee(
     }
 }
 
+/// As on the Public form, a custom fee without a quote is priced at its own cap.
+fn custom_fee_bundle(fee: &GatewayDraftFee) -> Option<PublicActionGasFeeQuoteBundle> {
+    let GatewayDraftFee::Custom {
+        max_fee_gwei,
+        priority_fee_gwei,
+    } = fee
+    else {
+        return None;
+    };
+    let max_fee_per_gas = parse_gwei_to_wei(max_fee_gwei).ok()?;
+    Some(PublicActionGasFeeQuoteBundle {
+        standard: PublicActionGasFeeQuote::from_rpc_gas_price(max_fee_per_gas),
+        authorization_ceiling: PublicActionGasFeeSelection::Custom {
+            max_fee_per_gas,
+            max_priority_fee_per_gas: parse_gwei_to_wei(priority_fee_gwei).ok()?,
+        },
+    })
+}
+
 struct DraftEstimation {
     gas_quote: Option<GatewayDraftGasQuote>,
     result: Result<(Option<PreparedDraft>, GatewayDraftEstimate), String>,
@@ -281,7 +300,7 @@ async fn estimate_draft(
     } else {
         PublicShieldTransactionProfile::Railoxide
     };
-    let Ok(bundle) = quote_public_action_gas_fee_bundle_with_profile(
+    let quoted = quote_public_action_gas_fee_bundle_with_profile(
         context.input.chain_id,
         &context.effective_chain,
         profile,
@@ -289,20 +308,23 @@ async fn estimate_draft(
         &context.http,
     )
     .await
-    else {
+    .ok();
+    // A gas price hint does not depend on a valid amount, recipient, or custom fee.
+    // Keep it separate from the prepared transaction and its submission admission.
+    let gas_quote = quoted.map(|bundle| {
+        GatewayDraftGasQuote::new(
+            format_gwei(bundle.standard.suggested_max_fee_per_gas),
+            format_gwei(bundle.standard.suggested_max_priority_fee_per_gas),
+        )
+    });
+    let Some(bundle) = quoted.or_else(|| custom_fee_bundle(&context.input.fee)) else {
         return DraftEstimation {
-            gas_quote: None,
+            gas_quote,
             result: Err(
                 "Fee estimate unavailable. Check the desktop connection and try again.".into(),
             ),
         };
     };
-    // A gas price hint does not depend on a valid amount, recipient, or custom fee.
-    // Keep it separate from the prepared transaction and its submission admission.
-    let gas_quote = Some(GatewayDraftGasQuote::new(
-        format_gwei(bundle.standard.suggested_max_fee_per_gas),
-        format_gwei(bundle.standard.suggested_max_priority_fee_per_gas),
-    ));
     let native_preparation = if context.input.kind == GatewayDraftKind::Shield
         && context.asset == PublicAssetId::Native
     {

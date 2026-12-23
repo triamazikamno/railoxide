@@ -68,9 +68,6 @@ async fn custom_native_preparation_signs_observed_envelope_with_reviewed_bounds(
                         block.header.inner.base_fee_per_gas = base_fee;
                         serde_json::to_value(block).unwrap()
                     }
-                    "eth_gasPrice" => json!("0x64"),
-                    "eth_maxPriorityFeePerGas" => json!("0x2"),
-                    "eth_feeHistory" => return Err(crate::RpcBrokerError::InvalidResponse),
                     "eth_getTransactionCount" => json!("0x7"),
                     "eth_getBalance" => json!("0x100000000"),
                     "eth_estimateGas" => json!(format!("0x{estimated_gas:x}")),
@@ -1097,10 +1094,7 @@ async fn public_action_reads_go_to_sensitive_endpoints_and_broadcast_to_submit_o
     let session = Box::pin(shield_session(
         route,
         PublicActionGasLimitStrategy::ChainBuffer,
-        PublicActionGasFeeSelection::Custom {
-            max_fee_per_gas: 100,
-            max_priority_fee_per_gas: 2,
-        },
+        PublicActionGasFeeSelection::Auto,
         &mut command_rx,
         Some(&event_tx),
         &mut handoff,

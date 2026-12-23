@@ -1,7 +1,27 @@
 use super::*;
 
-/// Each attempt re-quotes fees on a candidate from `route` and reads the balance on a
-/// `query_rpc_pool` provider. The candidates belong to this replacement alone.
+/// A Custom fee never polls `auto_quote`, so it works when no endpoint reports a price.
+async fn self_broadcast_submission_quote(
+    gas_fee: SelfBroadcastGasFeeSelection,
+    shown_max_fee_per_gas: u128,
+    auto_quote: impl Future<Output = Result<SelfBroadcastGasFeeQuote>>,
+) -> Result<SelfBroadcastGasFeeQuote> {
+    match gas_fee {
+        SelfBroadcastGasFeeSelection::Auto => Ok(auto_quote
+            .await
+            .wrap_err("fetch self-broadcast gas price")?
+            .limited_by_shown_max_fee(shown_max_fee_per_gas)),
+        SelfBroadcastGasFeeSelection::Custom {
+            max_fee_per_gas, ..
+        } => Ok(SelfBroadcastGasFeeQuote::from_rpc_gas_price(
+            max_fee_per_gas,
+        )),
+    }
+}
+
+/// Each Auto attempt re-quotes fees on a candidate from `route`; a Custom fee reads no price.
+/// Every attempt reads the balance on a `query_rpc_pool` provider. The candidates belong to
+/// this replacement alone.
 pub(in crate::desktop) async fn self_broadcast_replacement_preflight_from_rpc_pool(
     query_rpc_pool: &QueryRpcPool,
     http: &HttpContext,
@@ -10,31 +30,42 @@ pub(in crate::desktop) async fn self_broadcast_replacement_preflight_from_rpc_po
     from: Address,
     transaction: TransactionRequest,
     gas_fee: SelfBroadcastGasFeeSelection,
+    shown_max_fee_per_gas: u128,
     gas_limit: u64,
     nonce: u64,
 ) -> Result<SelfBroadcastPreflight> {
-    let fee_candidates = acquire_fee_candidates(http, route, None).await?;
+    let fee_candidates = tokio::sync::OnceCell::new();
     let mut last_error = None;
     for _ in 0..query_rpc_pool.len() {
         let Some(provider_handle) = query_rpc_pool.random_provider() else {
             break;
         };
-        let Some(fee_provider) = fee_candidates.random_ready().await else {
-            break;
+        let auto_quote = async {
+            let candidates = fee_candidates
+                .get_or_try_init(|| acquire_fee_candidates(http, route, None))
+                .await?;
+            let fee_provider = candidates
+                .random_ready()
+                .await
+                .ok_or_else(|| eyre!("no healthy query RPC available"))?;
+            self_broadcast_gas_fee_quote(candidates, &fee_provider).await
         };
-        match self_broadcast_replacement_preflight(
-            &fee_candidates,
-            &fee_provider,
-            provider_handle,
-            chain_id,
-            from,
-            transaction.clone(),
-            gas_fee,
-            gas_limit,
-            nonce,
-        )
-        .await
-        {
+        let attempt = async {
+            let quote =
+                self_broadcast_submission_quote(gas_fee, shown_max_fee_per_gas, auto_quote).await?;
+            self_broadcast_replacement_preflight(
+                provider_handle,
+                chain_id,
+                from,
+                transaction.clone(),
+                gas_fee,
+                quote,
+                gas_limit,
+                nonce,
+            )
+            .await
+        };
+        match attempt.await {
             Ok(preflight) => return Ok(preflight),
             Err(error) if is_self_broadcast_insufficient_native_gas_error(&error) => {
                 return Err(error);
@@ -57,20 +88,16 @@ pub(in crate::desktop) async fn self_broadcast_replacement_preflight_from_rpc_po
 }
 
 pub(in crate::desktop) async fn self_broadcast_replacement_preflight(
-    fee_candidates: &RpcCandidates,
-    fee_provider: &ProviderHandle,
     provider_handle: ProviderHandle,
     chain_id: u64,
     from: Address,
     transaction: TransactionRequest,
     gas_fee: SelfBroadcastGasFeeSelection,
+    quote: SelfBroadcastGasFeeQuote,
     gas_limit: u64,
     nonce: u64,
 ) -> Result<SelfBroadcastPreflight> {
     let provider = &provider_handle.provider;
-    let quote = self_broadcast_gas_fee_quote(fee_candidates, fee_provider)
-        .await
-        .wrap_err("fetch self-broadcast gas price")?;
     let SelfBroadcastResolvedGasFee {
         rpc_gas_price,
         max_fee_per_gas,
@@ -110,8 +137,8 @@ pub(in crate::desktop) async fn self_broadcast_replacement_preflight(
     })
 }
 
-/// Quotes fees from `route`'s candidates, then reads the nonce, estimate and balance on one
-/// `query_rpc_pool` provider per attempt.
+/// Quotes an Auto fee from `route`'s candidates, then reads the nonce, estimate and balance on
+/// one `query_rpc_pool` provider per attempt.
 pub(in crate::desktop) async fn self_broadcast_preflight_from_rpc_pool(
     query_rpc_pool: &QueryRpcPool,
     http: &HttpContext,
@@ -120,12 +147,16 @@ pub(in crate::desktop) async fn self_broadcast_preflight_from_rpc_pool(
     from: Address,
     transaction: TransactionRequest,
     gas_fee: SelfBroadcastGasFeeSelection,
+    shown_max_fee_per_gas: u128,
     gas: &settings::EffectiveChainGasSettings,
     nonce: Option<u64>,
 ) -> Result<SelfBroadcastPreflight> {
-    let quote = self_broadcast_gas_fee_quote_from_route(http, route)
-        .await
-        .wrap_err("fetch self-broadcast gas price")?;
+    let quote = self_broadcast_submission_quote(
+        gas_fee,
+        shown_max_fee_per_gas,
+        self_broadcast_gas_fee_quote_from_route(http, route),
+    )
+    .await?;
     let mut last_error = None;
     for _ in 0..query_rpc_pool.len() {
         let Some(provider_handle) = query_rpc_pool.random_provider() else {

@@ -35,29 +35,30 @@ pub async fn estimate_public_native_action_gas_reserve_with_profile_and_ceiling(
         ));
     }
     let chain = public_chain_runtime_config(chain_id, effective_chain)?;
-    let candidates = public_fee_candidates(
-        http,
-        &chain.rpc_route.for_class(RpcTrafficClass::General)?,
-        None,
-    )
-    .await?;
-    let quote_bundle = public_action_gas_fee_quote_bundle_from_candidates_with_profile(
-        &candidates,
-        http.network_mode(),
-        chain_id,
-        profile,
-        PublicAssetId::Native,
-    )
-    .await
-    .wrap_err("fetch public action gas price")?;
-    let quote = quote_bundle.standard;
-    let gas = resolve_public_action_gas_fee(
-        chain_id,
-        profile,
-        PublicAssetId::Native,
-        gas_fee,
-        Some(quote),
-    )?;
+    let quote = match gas_fee {
+        PublicActionGasFeeSelection::Auto => {
+            let candidates = public_fee_candidates(
+                http,
+                &chain.rpc_route.for_class(RpcTrafficClass::General)?,
+                None,
+            )
+            .await?;
+            let quote_bundle = public_action_gas_fee_quote_bundle_from_candidates_with_profile(
+                &candidates,
+                http.network_mode(),
+                chain_id,
+                profile,
+                PublicAssetId::Native,
+            )
+            .await
+            .wrap_err("fetch public action gas price")?;
+            Some(quote_bundle.standard)
+        }
+        // The reserve uses only the entered cap, so it needs no endpoint that reports a price.
+        PublicActionGasFeeSelection::Custom { .. } => None,
+    };
+    let gas =
+        resolve_public_action_gas_fee(chain_id, profile, PublicAssetId::Native, gas_fee, quote)?;
     let maximum_gas = authorization_ceiling.map_or(Ok(gas), |ceiling| {
         resolve_public_action_gas_fee(chain_id, profile, PublicAssetId::Native, ceiling, None)
     })?;

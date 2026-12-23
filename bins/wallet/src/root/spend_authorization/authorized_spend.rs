@@ -118,6 +118,7 @@ impl WalletRoot {
                 execution,
                 _,
                 fee_review,
+                shown_gas_fee,
             ) => {
                 self.generate_send_calldata_authorized_with_gas_password(
                     key,
@@ -125,6 +126,7 @@ impl WalletRoot {
                     AuthorizedSpend::gas_password(approved.software),
                     authorization_limit.as_ref(),
                     fee_review.as_deref(),
+                    shown_gas_fee,
                     window,
                     cx,
                 );
@@ -138,6 +140,7 @@ impl WalletRoot {
                 execution,
                 _,
                 fee_review,
+                shown_gas_fee,
             ) => {
                 self.generate_unshield_calldata_authorized_with_gas_password(
                     key,
@@ -145,6 +148,7 @@ impl WalletRoot {
                     AuthorizedSpend::gas_password(approved.software),
                     authorization_limit.as_ref(),
                     fee_review.as_deref(),
+                    shown_gas_fee,
                     window,
                     cx,
                 );

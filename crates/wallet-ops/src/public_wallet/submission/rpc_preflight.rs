@@ -76,8 +76,23 @@ pub(in crate::public_wallet) async fn public_action_preflight_from_rpc_pool_with
         || (matches!(gas_fee, PublicActionGasFeeSelection::Auto) && railway_auto)
     {
         Some(
-            match rpc_reads {
-                Some(reads) => {
+            match (gas_fee, rpc_reads) {
+                // Only the Railoxide profile gets here with a Custom fee.
+                (
+                    PublicActionGasFeeSelection::Custom {
+                        max_fee_per_gas, ..
+                    },
+                    _,
+                ) => {
+                    crate::public_wallet::gas::public_custom_gas_fee_quote_from_candidates(
+                        &candidates,
+                        chain_id,
+                        max_fee_per_gas,
+                        rpc_reads,
+                    )
+                    .await
+                }
+                (PublicActionGasFeeSelection::Auto, Some(reads)) => {
                     crate::public_wallet::gas::public_action_gas_fee_quote_from_candidates_with_reads(
                         &candidates,
                         http.network_mode(),
@@ -86,7 +101,7 @@ pub(in crate::public_wallet) async fn public_action_preflight_from_rpc_pool_with
                     )
                     .await
                 }
-                None => {
+                (PublicActionGasFeeSelection::Auto, None) => {
                     crate::public_wallet::gas::public_action_gas_fee_quote_from_candidates_with_profile(
                         &candidates,
                         http.network_mode(),

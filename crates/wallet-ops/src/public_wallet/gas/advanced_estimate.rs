@@ -23,12 +23,27 @@ pub async fn estimate_public_advanced_transaction(
         None,
     )
     .await?;
-    let quote = public_action_gas_fee_quote_from_candidates(
-        &candidates,
-        http.network_mode(),
-        request.chain_id,
-    )
-    .await
+    let quote = match request.gas_fee {
+        PublicActionGasFeeSelection::Auto => {
+            public_action_gas_fee_quote_from_candidates(
+                &candidates,
+                http.network_mode(),
+                request.chain_id,
+            )
+            .await
+        }
+        PublicActionGasFeeSelection::Custom {
+            max_fee_per_gas, ..
+        } => {
+            public_custom_gas_fee_quote_from_candidates(
+                &candidates,
+                request.chain_id,
+                max_fee_per_gas,
+                None,
+            )
+            .await
+        }
+    }
     .wrap_err("fetch advanced public transaction gas price")?;
     let resolved = resolve_public_action_gas_fee(
         request.chain_id,
@@ -126,20 +141,17 @@ pub async fn simulate_dapp_transaction(
             PublicActionGasFeeSelection::Custom {
                 max_fee_per_gas, ..
             },
-        ) => {
-            let base_fee = observed_public_base_fee(&candidates, request.chain_id, rpc_reads)
-                .await
-                .map_err(|error| match error.downcast::<crate::RpcBrokerError>() {
-                    Ok(error) => PublicAdvancedTransactionSimulationError::RpcRead(error),
-                    Err(_) => {
-                        unavailable_simulation_error("Could not observe the chain fee model.")
-                    }
-                })?;
-            with_observed_base_fee(
-                SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas),
-                base_fee,
-            )
-        }
+        ) => public_custom_gas_fee_quote_from_candidates(
+            &candidates,
+            request.chain_id,
+            max_fee_per_gas,
+            rpc_reads,
+        )
+        .await
+        .map_err(|error| match error.downcast::<crate::RpcBrokerError>() {
+            Ok(error) => PublicAdvancedTransactionSimulationError::RpcRead(error),
+            Err(_) => unavailable_simulation_error("Could not observe the chain fee model."),
+        })?,
         (None, PublicActionGasFeeSelection::Auto) => {
             return Err(unavailable_simulation_error(
                 "Automatic fee quote is not ready.",

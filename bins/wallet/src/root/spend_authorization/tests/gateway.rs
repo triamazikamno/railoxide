@@ -176,8 +176,14 @@ fn open_gateway_send(
     root.update_in(cx, |root, window, cx| {
         let key = root.install_gateway_test_send(execution, "account-1", window, cx);
         let draft_id = root.gateway.drafts.borrow().views(root)[0].draft_id.clone();
-        let intent =
-            SpendAuthorizationIntent::PrivateSend(key, None, Some(execution.clone()), None, None);
+        let intent = SpendAuthorizationIntent::PrivateSend(
+            key,
+            None,
+            Some(execution.clone()),
+            None,
+            None,
+            None,
+        );
         let dialog = root
             .request_spend_authorization_with_dialog(
                 intent,

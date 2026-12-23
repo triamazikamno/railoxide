@@ -1,10 +1,51 @@
 use super::*;
 
+/// The endpoints of one self-broadcast, isolated over its operation's client.
+pub(in crate::desktop) struct SelfBroadcastRpc {
+    pub(super) sensitive_route: ClassRoute,
+    pub(super) query_rpc_pool: Arc<QueryRpcPool>,
+    pub(super) submit_pool: Arc<QueryRpcPool>,
+    pub(super) finality_depth: u64,
+    pub(super) gas: settings::EffectiveChainGasSettings,
+}
+
+impl SelfBroadcastRpc {
+    /// Pools only endpoints that passed the chain ID check. Open it before proving, so a chain
+    /// without one fails before a proof is built or an executor payload is signed.
+    pub(in crate::desktop) async fn open(
+        chain_id: u64,
+        effective_chain: &settings::EffectiveChainConfig,
+        http: &HttpContext,
+        client: &OperationHttpClient,
+    ) -> Result<Self> {
+        let chain = effective_desktop_chain_config(chain_id, effective_chain)?;
+        let verified = chain.rpc_route.verify_identity(&http.rpc_clients()).await?;
+        let pool = |class| -> Result<Arc<QueryRpcPool>> {
+            Ok(query_rpc_pool_for_route(
+                &verified.for_class(class)?.isolated(client.clone()),
+                http,
+            ))
+        };
+        Ok(Self {
+            query_rpc_pool: pool(RpcTrafficClass::Sensitive)?,
+            submit_pool: pool(RpcTrafficClass::Submission)?,
+            // The configured route, because warmup's exclusions don't match a verified copy. Fee
+            // quotes check its endpoints themselves, and the observer reads through the pool.
+            sensitive_route: chain
+                .rpc_route
+                .for_class(RpcTrafficClass::Sensitive)?
+                .isolated(client.clone()),
+            finality_depth: chain.finality_depth,
+            gas: chain.gas,
+        })
+    }
+}
+
 pub(in crate::desktop) async fn submit_self_broadcast_plan(
     activity: Option<&ActivitySubmission>,
     transaction_tracking: Option<&crate::PublicTransactionTrackingContext>,
     payer: SelfBroadcastPayer<'_>,
-    effective_chain: &settings::EffectiveChainConfig,
+    rpc: SelfBroadcastRpc,
     vault_password: Option<&str>,
     protected_seed_session: Option<&vault::ProtectedSoftwareSeedSession>,
     spend_authorization: Option<DesktopPrivateSpendAuthorization>,
@@ -14,29 +55,23 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
     pending_spent_inputs: Vec<Utxo>,
     native_top_up_cannot_pay_current_gas: bool,
     gas_fee: SelfBroadcastGasFeeSelection,
+    shown_max_fee_per_gas: u128,
     progress_tx: Option<TransactionGenerationProgressSender>,
     mut command_rx: Option<SelfBroadcastCommandReceiver>,
     event_tx: Option<SelfBroadcastSessionEventSender>,
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    let SelfBroadcastRpc {
+        sensitive_route,
+        query_rpc_pool,
+        submit_pool,
+        finality_depth,
+        gas,
+    } = rpc;
     let chain_id = payer.chain_id;
-    let chain = effective_desktop_chain_config(chain_id, effective_chain)?;
     let account = payer.account;
     let gas_payer = account.address;
-    // The pools resolve here, before the outer transaction is signed, isolated over `client`.
-    let sensitive_route = chain
-        .rpc_route
-        .for_class(RpcTrafficClass::Sensitive)?
-        .isolated(client.clone());
-    let query_rpc_pool = query_rpc_pool_for_route(&sensitive_route, http);
-    let submit_pool = query_rpc_pool_for_route(
-        &chain
-            .rpc_route
-            .for_class(RpcTrafficClass::Submission)?
-            .isolated(client.clone()),
-        http,
-    );
     let signer = payer
         .admit(
             vault_password,
@@ -75,7 +110,8 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
             gas_payer,
             transaction.clone(),
             next_gas_fee,
-            &chain.gas,
+            shown_max_fee_per_gas,
+            &gas,
             nonce,
         )
         .await
@@ -111,7 +147,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
         if observer.is_none() {
             let created = BlockObserver::establish(
                 Arc::clone(&query_rpc_pool),
-                chain.finality_depth,
+                finality_depth,
                 http.rpc_broker(),
                 &sensitive_route,
             )
@@ -233,6 +269,7 @@ pub(in crate::desktop) async fn submit_self_broadcast_plan(
                         gas_payer,
                         transaction.clone(),
                         command.gas_fee,
+                        shown_max_fee_per_gas,
                         gas_limit,
                         nonce,
                     )

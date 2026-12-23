@@ -425,7 +425,7 @@ mod tests {
         let (store, session) = start_ready_session(&root, directory.path(), &runtime, cx);
         root.update_in(cx, |root, window, cx| {
             let key = root.install_test_send("account-1", window, cx);
-            let intent = SpendAuthorizationIntent::PrivateSend(key, None, None, None, None);
+            let intent = SpendAuthorizationIntent::PrivateSend(key, None, None, None, None, None);
             let auto = ReviewTerms::capture(root, &intent, cx).unwrap();
             let form = root.send_forms.get_mut(&key).unwrap();
             form.error = Some("prior form error".into());
@@ -501,6 +501,7 @@ mod tests {
                 key,
                 None,
                 Some(execution.clone()),
+                None,
                 None,
                 None,
             );

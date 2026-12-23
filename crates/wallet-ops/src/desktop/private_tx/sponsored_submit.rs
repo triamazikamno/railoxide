@@ -294,8 +294,9 @@ pub(super) fn sponsored_rebuild_error(error: BuildError) -> Report {
 }
 
 /// The Sensitive route of one sponsored self-broadcast, isolated over `client`, with a pool over
-/// it. Preparation, submission and observation all read through this one route.
-fn sponsored_sensitive_route(
+/// its endpoints that passed the chain ID check. Preparation, submission and observation all read
+/// through this one route.
+pub(in crate::desktop) async fn sponsored_sensitive_route(
     chain_id: u64,
     effective_chain: &settings::EffectiveChainConfig,
     http: &HttpContext,
@@ -306,12 +307,8 @@ fn sponsored_sensitive_route(
             "Sponsored self-broadcast is unavailable on testnets."
         ));
     }
-    let route = effective_desktop_chain_config(chain_id, effective_chain)?
-        .rpc_route
-        .for_class(RpcTrafficClass::Sensitive)?
-        .isolated(client.clone());
-    let query_rpc_pool = query_rpc_pool_for_route(&route, http);
-    Ok((route, query_rpc_pool))
+    let chain = effective_desktop_chain_config(chain_id, effective_chain)?;
+    isolated_sensitive_route(&chain.rpc_route, http, client).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -414,9 +411,16 @@ async fn prepare_desktop_sponsored_calldata(
         required_wrapped_native: authorization_limit.max_total_wrapped_native_spend,
     })?;
 
-    let quote = self_broadcast_gas_fee_quote_from_route(http, sensitive_route)
-        .await
-        .wrap_err("fetch sponsored self-broadcast gas price")?;
+    let quote = match gas_fee {
+        SelfBroadcastGasFeeSelection::Auto => {
+            self_broadcast_gas_fee_quote_from_route(http, sensitive_route)
+                .await
+                .wrap_err("fetch sponsored self-broadcast gas price")?
+        }
+        SelfBroadcastGasFeeSelection::Custom {
+            max_fee_per_gas, ..
+        } => SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas),
+    };
     let resolved_fee = resolve_self_broadcast_gas_fee(gas_fee, quote)?;
     let action_fingerprint = match intent {
         SponsoredPrivateIntent::Send {
@@ -820,7 +824,7 @@ pub async fn submit_prepared_desktop_sponsored_self_broadcast(
     client: &OperationHttpClient,
 ) -> Result<SponsoredSelfBroadcastSessionOutcome> {
     let (sensitive_route, query_rpc_pool) =
-        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
+        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
     submit_prepared_sponsored_self_broadcast(
         request,
         None,
@@ -838,7 +842,7 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
     client: &OperationHttpClient,
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
     let (sensitive_route, query_rpc_pool) =
-        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
+        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
     validate_sponsored_payer(
         &request.vault_store,
         &request.view_session,
@@ -968,7 +972,7 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
     client: &OperationHttpClient,
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
     let (sensitive_route, query_rpc_pool) =
-        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client)?;
+        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
     validate_sponsored_payer(
         &request.vault_store,
         &request.view_session,

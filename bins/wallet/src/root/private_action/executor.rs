@@ -564,8 +564,16 @@ impl WalletRoot {
                     }
                     ExecutorDelivery::SelfBroadcast { .. } => {
                         let quote =
-                            quote_desktop_self_broadcast_gas_fee(key.chain_id, &chain, &http)
-                                .await?;
+                            quote_desktop_self_broadcast_gas_fee(key.chain_id, &chain, &http).await;
+                        let quote = match draft.self_broadcast_gas_fee {
+                            SelfBroadcastGasFeeSelection::Auto => quote?,
+                            // A quote only refines the expected cost of a Custom fee.
+                            SelfBroadcastGasFeeSelection::Custom {
+                                max_fee_per_gas, ..
+                            } => quote.unwrap_or_else(|_| {
+                                SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas)
+                            }),
+                        };
                         let (max_fee_per_gas, max_priority_fee_per_gas) =
                             self_broadcast_initial_gas_values(
                                 &draft.self_broadcast_gas_fee,

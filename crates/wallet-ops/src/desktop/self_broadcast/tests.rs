@@ -6,7 +6,7 @@ use std::thread;
 
 use super::*;
 use crate::rpc_broker::tests::{
-    MAX_IDENTITY_PROBES, RpcMockGate, general, spawn_rpc_mock_with_gate,
+    MAX_IDENTITY_PROBES, RpcMockGate, general, spawn_recording_rpc_mock, spawn_rpc_mock_with_gate,
 };
 use serde_json::{Value, json};
 
@@ -131,15 +131,24 @@ async fn admitted_fee_sampling_reaches_healthy_fifth_provider_before_quote_deadl
         .take(4)
         .map(|provider| provider.url.clone())
         .collect();
-    let reads = crate::DappRpcReadClient::new(move |endpoint, _read| {
-        let stalls = stalled_endpoints.contains(endpoint.expose_url());
+    let reads = crate::DappRpcReadClient::new(move |endpoint, read| {
+        let stalled = stalled_endpoints
+            .iter()
+            .position(|url| url == endpoint.expose_url());
         Box::pin(async move {
-            if stalls {
-                return std::future::pending().await;
+            match stalled {
+                // A tip without a price must not start the grace period.
+                Some(0) if read.method() == "eth_maxPriorityFeePerGas" => Ok(json!("0x64")),
+                Some(0) => Err(crate::RpcBrokerError::InvalidResponse),
+                Some(_) => std::future::pending().await,
+                None => {
+                    // Longer than the grace period.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    // Gas price and priority fee suffice for a partial sample when
+                    // the provider's fee-history response cannot be decoded.
+                    Ok(json!("0x64"))
+                }
             }
-            // Gas price and priority fee suffice for a partial sample when
-            // the provider's fee-history response cannot be decoded.
-            Ok(json!("0x64"))
         })
     });
 
@@ -368,7 +377,7 @@ async fn timed_out_fee_samples_withdraw_their_endpoint_and_grace_cutoffs_report_
         Some(RpcMockGate::default()),
     )
     .await;
-    // A usable tip starts the grace period; the fee history error is neutral.
+    // A price with a usable tip starts the grace period; the fee history error is neutral.
     let (healthy, healthy_server) = spawn_rpc_mock_with_gate(
         Arc::new(|request: Value| match request["method"].as_str() {
             Some("eth_gasPrice" | "eth_maxPriorityFeePerGas") => {
@@ -459,6 +468,159 @@ async fn a_failed_optional_replacement_fee_request_withdraws_its_endpoint() {
     snapshots_become(&http, &route, &[&other]).await;
     failing_server.abort();
     other_server.abort();
+}
+
+/// An endpoint whose gas price of 100 alone would quote a max fee of 120, but whose fee history
+/// reports tips of 1,000,000. Unless `priced`, it rejects both reads and serves the rest.
+async fn inflated_tip_endpoint(chain_id: u64, priced: bool) -> (Url, tokio::task::JoinHandle<()>) {
+    spawn_rpc_mock_with_gate(
+        Arc::new(move |request: Value| {
+            let result = match request["method"].as_str().unwrap_or_default() {
+                "eth_gasPrice" | "eth_feeHistory" if !priced => {
+                    return json!({"jsonrpc": "2.0", "id": request["id"],
+                        "error": {"code": -32601, "message": "unsupported"}});
+                }
+                "eth_chainId" => json!(alloy::primitives::U64::from(chain_id)),
+                "eth_feeHistory" => json!({
+                    "oldestBlock": "0x1",
+                    "baseFeePerGas": ["0x64", "0x64"],
+                    "gasUsedRatio": [0.5],
+                    "reward": [["0xf4240", "0xf4240", "0xf4240"]],
+                }),
+                "eth_getBalance" => json!("0xde0b6b3a7640000"),
+                _ => json!("0x64"),
+            };
+            json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+        }),
+        Arc::default(),
+        Arc::default(),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_auto_fee_stays_within_twice_the_fee_shown_and_a_custom_fee_needs_no_price() {
+    let (priced, priced_server) = inflated_tip_endpoint(FEE_CHAIN_ID, true).await;
+    let (priceless, priceless_server) = inflated_tip_endpoint(FEE_CHAIN_ID, false).await;
+    let http = HttpContext::direct_for_tests_with_candidate_order(|_| {});
+    let gas = settings::EffectiveChainGasSettings {
+        gas_limit_buffer: 0,
+        gas_price_buffer_numerator: 1,
+        gas_price_buffer_denominator: 1,
+    };
+    let custom = SelfBroadcastGasFeeSelection::Custom {
+        max_fee_per_gas: 5_000,
+        max_priority_fee_per_gas: 4_000,
+    };
+    let auto = SelfBroadcastGasFeeSelection::Auto;
+    for (url, selection, shown, signed) in [
+        (&priced, auto, 120, Some((240, 240))),
+        (&priced, auto, 600_000, Some((1_000_120, 1_000_000))),
+        (&priceless, auto, 120, None),
+        (&priceless, custom, 120, Some((5_000, 4_000))),
+    ] {
+        let route = general(&RpcChainRoute::new(FEE_CHAIN_ID, vec![url.clone()]));
+        let pool = query_rpc_pool_for_route(&route, &http);
+        let transaction = TransactionRequest::default().to(Address::repeat_byte(2));
+        let first = self_broadcast_preflight_from_rpc_pool(
+            &pool,
+            &http,
+            &route,
+            FEE_CHAIN_ID,
+            Address::repeat_byte(1),
+            transaction.clone(),
+            selection,
+            shown,
+            &gas,
+            None,
+        )
+        .await;
+        let replacement = self_broadcast_replacement_preflight_from_rpc_pool(
+            &pool,
+            &http,
+            &route,
+            FEE_CHAIN_ID,
+            Address::repeat_byte(1),
+            transaction,
+            selection,
+            shown,
+            21_000,
+            0,
+        )
+        .await;
+        for attempt in [first, replacement] {
+            let fees = attempt.map(|preflight| {
+                (
+                    preflight.tx_req.max_fee_per_gas.unwrap(),
+                    preflight.tx_req.max_priority_fee_per_gas.unwrap(),
+                )
+            });
+            assert_eq!(fees.as_ref().ok(), signed.as_ref(), "{fees:?}");
+        }
+    }
+    priced_server.abort();
+    priceless_server.abort();
+}
+
+#[tokio::test]
+async fn a_self_broadcast_never_uses_a_wrong_chain_endpoint() {
+    const CHAIN_ID: u64 = 1;
+    // Answers every request, its chain ID included, with 100.
+    let (wrong, wrong_requests, wrong_server) = spawn_recording_rpc_mock(Arc::new(
+        |request: Value| json!({"jsonrpc": "2.0", "id": request["id"], "result": "0x64"}),
+    ))
+    .await;
+    let (right, right_server) = inflated_tip_endpoint(CHAIN_ID, false).await;
+    let mut chain = settings::build_effective_chain_configs(&settings::WalletSettings::default())
+        .unwrap()
+        .get(CHAIN_ID)
+        .cloned()
+        .unwrap();
+    chain.rpc_route =
+        RpcChainRoute::new(CHAIN_ID, vec![wrong.clone(), right]).with_identity_verification();
+    let http = HttpContext::direct_for_tests();
+    let client = http.operation_http_client().await.unwrap();
+
+    let rpc = SelfBroadcastRpc::open(CHAIN_ID, &chain, &http, &client)
+        .await
+        .expect("one endpoint passes");
+    let (_, sponsored_pool) = sponsored_sensitive_route(CHAIN_ID, &chain, &http, &client)
+        .await
+        .expect("one endpoint passes");
+    for pool in [&rpc.query_rpc_pool, &rpc.submit_pool, &sponsored_pool] {
+        assert_eq!(pool.len(), 1);
+    }
+    let preflight = self_broadcast_preflight_from_rpc_pool(
+        &rpc.query_rpc_pool,
+        &http,
+        &rpc.sensitive_route,
+        CHAIN_ID,
+        Address::repeat_byte(1),
+        TransactionRequest::default().to(Address::repeat_byte(2)),
+        SelfBroadcastGasFeeSelection::Custom {
+            max_fee_per_gas: 5_000,
+            max_priority_fee_per_gas: 4_000,
+        },
+        120,
+        &rpc.gas,
+        None,
+    )
+    .await
+    .expect("a Custom fee needs no price");
+    assert_eq!(preflight.tx_req.max_fee_per_gas, Some(5_000));
+
+    chain.rpc_route = RpcChainRoute::new(CHAIN_ID, vec![wrong]).with_identity_verification();
+    assert!(
+        SelfBroadcastRpc::open(CHAIN_ID, &chain, &http, &client)
+            .await
+            .is_err()
+    );
+    for (_, request) in wrong_requests.lock().unwrap().iter() {
+        assert_eq!(request["method"], "eth_chainId");
+    }
+    wrong_server.abort();
+    right_server.abort();
 }
 
 #[test]

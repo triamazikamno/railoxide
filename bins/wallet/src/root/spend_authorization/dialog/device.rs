@@ -172,7 +172,7 @@ mod tests {
                 let key = root.install_test_send("account-1", window, cx);
                 root.send_forms.get_mut(&key).unwrap().delivery_mode =
                     crate::root::DeliveryMode::ManualCalldata;
-                SpendAuthorizationIntent::PrivateSend(key, None, None, None, None)
+                SpendAuthorizationIntent::PrivateSend(key, None, None, None, None, None)
             });
             let dialog = review(root, cx, intent.clone());
             let provider = dialog.update_in(cx, |dialog, window, cx| {

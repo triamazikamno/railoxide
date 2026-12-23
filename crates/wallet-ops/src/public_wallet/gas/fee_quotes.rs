@@ -135,7 +135,21 @@ pub(in crate::public_wallet) async fn public_action_gas_fee_quote_from_candidate
     Ok(with_observed_base_fee(quote, base_fee))
 }
 
-pub(super) const fn with_observed_base_fee(
+/// A Custom fee needs only a header, which selects the envelope, never a fee sample.
+pub(in crate::public_wallet) async fn public_custom_gas_fee_quote_from_candidates(
+    candidates: &RpcCandidates,
+    chain_id: u64,
+    max_fee_per_gas: u128,
+    rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,
+) -> Result<PublicActionGasFeeQuote> {
+    let base_fee = observed_public_base_fee(candidates, chain_id, rpc_reads).await?;
+    Ok(with_observed_base_fee(
+        SelfBroadcastGasFeeQuote::from_rpc_gas_price(max_fee_per_gas),
+        base_fee,
+    ))
+}
+
+const fn with_observed_base_fee(
     mut quote: PublicActionGasFeeQuote,
     base_fee: Option<u128>,
 ) -> PublicActionGasFeeQuote {
@@ -154,7 +168,7 @@ pub(super) const fn with_observed_base_fee(
 
 /// Tries ready candidates once each, including endpoints admitted while earlier ones fail,
 /// until one returns a header or discovery has ended.
-pub(super) async fn observed_public_base_fee(
+async fn observed_public_base_fee(
     candidates: &RpcCandidates,
     chain_id: u64,
     rpc_reads: Option<&crate::public_wallet::DappRpcReadClient>,

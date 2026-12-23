@@ -203,6 +203,8 @@ pub async fn submit_desktop_unshield_self_broadcast(
             ));
         }
     }
+    let rpc =
+        SelfBroadcastRpc::open(request.chain_id, &request.effective_chain, http, client).await?;
     let prepared = prepare_desktop_unshield_plan_without_broadcaster_fee(
         DesktopUnshieldPlanRequest {
             executor: request
@@ -281,7 +283,7 @@ pub async fn submit_desktop_unshield_self_broadcast(
         Some(&activity),
         request.transaction_tracking.as_ref(),
         payer,
-        &request.effective_chain,
+        rpc,
         request.vault_password.as_deref().map(String::as_str),
         request.protected_software_seed_session.as_deref(),
         Some(request.spend_authorization),
@@ -291,6 +293,7 @@ pub async fn submit_desktop_unshield_self_broadcast(
         pending_spent_inputs,
         prepared.native_top_up.is_some(),
         request.gas_fee,
+        request.shown_max_fee_per_gas,
         request.progress_tx,
         request.command_rx,
         request.event_tx,
@@ -307,6 +310,8 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    let rpc =
+        SelfBroadcastRpc::open(request.chain_id, &request.effective_chain, http, client).await?;
     let prepared = prepare_blocked_shield_rescue_plan(&request, http, client).await?;
     let account = blocked_shield_refund_payer(
         &request.vault_store,
@@ -351,7 +356,7 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
         Some(&activity),
         request.transaction_tracking.as_ref(),
         payer,
-        &request.effective_chain,
+        rpc,
         request.vault_password.as_deref().map(String::as_str),
         request.protected_software_seed_session.as_deref(),
         Some(request.spend_authorization),
@@ -363,6 +368,7 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
         pending_spent_inputs,
         false,
         request.gas_fee,
+        request.shown_max_fee_per_gas,
         request.progress_tx,
         request.command_rx,
         request.event_tx,
@@ -384,6 +390,8 @@ pub async fn submit_desktop_send_self_broadcast(
         request.chain_id,
         request.gateway_origin.as_deref(),
     )?;
+    let rpc =
+        SelfBroadcastRpc::open(request.chain_id, &request.effective_chain, http, client).await?;
     let recipient = request.recipient.trim().to_string();
     let prepared = prepare_desktop_send_plan_without_broadcaster_fee(
         DesktopSendPlanRequest {
@@ -437,7 +445,7 @@ pub async fn submit_desktop_send_self_broadcast(
         Some(&activity),
         request.transaction_tracking.as_ref(),
         payer,
-        &request.effective_chain,
+        rpc,
         request.vault_password.as_deref().map(String::as_str),
         request.protected_software_seed_session.as_deref(),
         Some(request.spend_authorization),
@@ -449,6 +457,7 @@ pub async fn submit_desktop_send_self_broadcast(
         pending_spent_inputs,
         false,
         request.gas_fee,
+        request.shown_max_fee_per_gas,
         request.progress_tx,
         request.command_rx,
         request.event_tx,

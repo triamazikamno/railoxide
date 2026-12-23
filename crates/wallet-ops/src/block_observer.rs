@@ -71,8 +71,8 @@ pub(crate) struct BlockObserver {
 }
 
 impl BlockObserver {
-    /// `query_rpc_pool` must be built from `route`. The baseline starts on the first admitted
-    /// endpoint the broker reports eligible, or in pool order if the broker can't answer.
+    /// `query_rpc_pool` must hold only endpoints of `route`. The baseline starts on the first
+    /// admitted endpoint the broker reports eligible, or in pool order if the broker can't answer.
     pub(crate) async fn establish(
         query_rpc_pool: Arc<QueryRpcPool>,
         finality_depth: u64,

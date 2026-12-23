@@ -265,6 +265,74 @@ async fn gas_only_public_reads_never_reach_a_wrong_chain_endpoint() {
 }
 
 #[tokio::test]
+async fn a_custom_advanced_estimate_reads_no_price() {
+    let (endpoint, server, methods) = logged_fee_endpoint(1, 100, Some(42_000), None).await;
+    let http = HttpContext::direct_for_tests();
+    let estimate = estimate_public_advanced_transaction(
+        PublicAdvancedTransactionEstimateRequest {
+            gas_fee: PublicActionGasFeeSelection::Custom {
+                max_fee_per_gas: 50,
+                max_priority_fee_per_gas: 2,
+            },
+            ..raw_estimate_request(identity_checked_chain(vec![endpoint]))
+        },
+        &http,
+        &http.operation_http_client().await.unwrap(),
+    )
+    .await
+    .expect("a header and a gas estimate suffice");
+    assert_eq!(estimate.max_fee_per_gas, 50);
+    assert_eq!(
+        *methods.lock().unwrap(),
+        ["eth_chainId", "eth_getBlockByNumber", "eth_estimateGas"]
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_custom_native_max_reserve_needs_no_price() {
+    // The endpoint serves a header and a tip but rejects both price reads.
+    let (endpoint, server) = crate::rpc_broker::tests::spawn_rpc_mock(
+        Arc::new(|request: Value| {
+            let result = match request["method"].as_str().unwrap_or_default() {
+                "eth_chainId" => json!("0x1"),
+                "eth_getBlockByNumber" => {
+                    let mut block: alloy::rpc::types::Block = alloy::rpc::types::Block::default();
+                    block.header.inner.base_fee_per_gas = Some(5);
+                    serde_json::to_value(block).unwrap()
+                }
+                "eth_maxPriorityFeePerGas" => json!("0x2"),
+                _ => {
+                    return json!({"jsonrpc": "2.0", "id": request["id"],
+                        "error": {"code": -32601, "message": "unsupported"}});
+                }
+            };
+            json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+        }),
+        Arc::default(),
+        Arc::default(),
+    )
+    .await;
+    let chain = identity_checked_chain(vec![endpoint]);
+    let http = HttpContext::direct_for_tests();
+    let reserve = |gas_fee| {
+        let steps = &[PublicActionProgressStep::Wrap];
+        estimate_public_native_action_gas_reserve(1, steps, &chain, gas_fee, &http)
+    };
+
+    let custom = PublicActionGasFeeSelection::Custom {
+        max_fee_per_gas: 50,
+        max_priority_fee_per_gas: 2,
+    };
+    assert_eq!(
+        reserve(custom).await.expect("the entered cap suffices"),
+        U256::from((PUBLIC_NATIVE_WRAP_GAS_UNITS + chain.gas.gas_limit_buffer) * 50),
+    );
+    assert!(reserve(PublicActionGasFeeSelection::Auto).await.is_err());
+    server.abort();
+}
+
+#[tokio::test]
 async fn advanced_estimate_uses_an_endpoint_admitted_after_its_quote() {
     const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
     // The first endpoint quotes but cannot estimate; the second passes its identity check only

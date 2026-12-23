@@ -1,7 +1,7 @@
 //! The locked wallet's mixed approval previews. Neither credential reaches a worker.
 
 use gpui::{Context, Window};
-use wallet_ops::{BlockedShieldRescueUtxoId, SponsoredIncentive};
+use wallet_ops::{BlockedShieldRescueUtxoId, SelfBroadcastGasFeeSelection, SponsoredIncentive};
 
 use super::{
     ReviewStart, SpendAuthorizationCard, SpendAuthorizationHint, SpendAuthorizationIntent,
@@ -10,6 +10,7 @@ use super::{
 };
 use crate::root::private_action::{
     SelfBroadcastFundingMode, SponsoredAuthorizationDisplay, append_sponsorship_authorization_rows,
+    maximum_gas_fee_authorization_row,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +72,12 @@ fn send(funding: SelfBroadcastFundingMode) -> SpendAuthorizationSummary {
         }),
         Some("Savings · 0x1111…1111"),
     );
+    if funding == SelfBroadcastFundingMode::PublicBalance {
+        rows.push(maximum_gas_fee_authorization_row(
+            SelfBroadcastGasFeeSelection::Auto,
+            10_000_000_000,
+        ));
+    }
     SpendAuthorizationSummary::new(
         "Private send",
         "Review this private send before authorizing it.",

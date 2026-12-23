@@ -576,8 +576,8 @@ fn executor_route_sponsorship_binds_its_reservation_to_the_hardware_approval(
         // A hardware wallet approves the operation the request will reserve, not a gas payment.
         let key = UnshieldAssetKey::new(1, weth);
         for intent in [
-            SpendAuthorizationIntent::PrivateSend(key, Some(approval), None, None, None),
-            SpendAuthorizationIntent::PrivateUnshield(key, Some(approval), None, None, None),
+            SpendAuthorizationIntent::PrivateSend(key, Some(approval), None, None, None, None),
+            SpendAuthorizationIntent::PrivateUnshield(key, Some(approval), None, None, None, None),
         ] {
             assert!(matches!(
                 intent.hardware_executor_action(root),

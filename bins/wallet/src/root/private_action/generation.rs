@@ -6,6 +6,9 @@ use zeroize::Zeroizing;
 /// A pinned form reached a path off its pinned notes without the user accepting the risk.
 const PINNED_FORM_LEFT_BROADCASTER: &str = "An earlier proof for this payment may still go through. Submit again to choose whether to continue.";
 
+pub(super) const SELF_BROADCAST_QUOTE_MISSING: &str =
+    "The gas price quote is not available yet. Refresh it or set a custom gas price.";
+
 const SOFTWARE_SELF_BROADCAST_GAS_PAYER_PASSWORD_REQUIRED: &str = concat!(
     "The selected gas payer is a software Public account, so self-broadcast requires the vault ",
     "password. Choose a hardware Public account, manual calldata, or public broadcaster delivery."

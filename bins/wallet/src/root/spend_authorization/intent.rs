@@ -44,6 +44,8 @@ pub(in crate::root) enum SpendAuthorizationIntent {
         Option<wallet_ops::gateway::GatewayDraftExecution>,
         Option<(alloy::primitives::Address, alloy::primitives::U256)>,
         Option<Arc<PrivateFeeReview>>,
+        /// The max fee and tip per gas shown at submission.
+        Option<(u128, u128)>,
     ),
     PrivateUnshield(
         UnshieldAssetKey,
@@ -51,6 +53,8 @@ pub(in crate::root) enum SpendAuthorizationIntent {
         Option<wallet_ops::gateway::GatewayDraftExecution>,
         Option<(alloy::primitives::Address, alloy::primitives::U256)>,
         Option<Arc<PrivateFeeReview>>,
+        /// The max fee and tip per gas shown at submission.
+        Option<(u128, u128)>,
     ),
     BlockedShieldRefund(BlockedShieldRescueUtxoId),
     PublicSend(Box<PublicSendDraft>),
@@ -145,10 +149,10 @@ impl SpendAuthorizationIntent {
 
     pub(super) fn gateway_execution(&self) -> Option<&wallet_ops::gateway::GatewayDraftExecution> {
         match self {
-            Self::PrivateSend(_, _, execution, _, _)
+            Self::PrivateSend(_, _, execution, ..)
             | Self::PrepareExecutorUnshield(_, _, execution)
             | Self::ExecutorUnshield(_, _, execution)
-            | Self::PrivateUnshield(_, _, execution, _, _) => execution.as_ref(),
+            | Self::PrivateUnshield(_, _, execution, ..) => execution.as_ref(),
             Self::PublicSend(draft) => draft.gateway_execution.as_ref(),
             Self::PublicShield(draft) => draft.gateway_execution.as_ref(),
             _ => None,
@@ -187,11 +191,11 @@ impl SpendAuthorizationIntent {
             return false;
         }
         let current = match self {
-            Self::PrivateSend(key, _, _, _, _) => root
+            Self::PrivateSend(key, ..) => root
                 .send_forms
                 .get(key)
                 .map(|form| form.gateway_execution.as_ref()),
-            Self::PrivateUnshield(key, _, _, _, _)
+            Self::PrivateUnshield(key, ..)
             | Self::PrepareExecutorUnshield(key, _, _)
             | Self::ExecutorUnshield(key, _, _) => root
                 .unshield_forms
@@ -209,7 +213,7 @@ impl SpendAuthorizationIntent {
     /// Why the private fee shown in the review no longer matches its form, if it does not.
     pub(super) fn private_fee_change(&self, root: &WalletRoot) -> Option<String> {
         let (key, reviewed_custom, reviewed_quote, current) = match self {
-            Self::PrivateSend(key, _, _, custom, quote) => (
+            Self::PrivateSend(key, _, _, custom, quote, _) => (
                 key,
                 custom,
                 quote,
@@ -221,7 +225,7 @@ impl SpendAuthorizationIntent {
                     )
                 }),
             ),
-            Self::PrivateUnshield(key, _, _, custom, quote) => (
+            Self::PrivateUnshield(key, _, _, custom, quote, _) => (
                 key,
                 custom,
                 quote,

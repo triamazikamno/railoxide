@@ -42,6 +42,7 @@ impl WalletRoot {
                 .custom_fee_amount
                 .map(|amount| (draft.fee_token, amount)),
             fee_review.clone(),
+            draft.self_broadcast_initial_gas_fee,
         );
         let summary = private_send_authorization_summary(&draft);
         let summary = if let Some(amount) = draft.custom_fee_amount {
@@ -165,10 +166,15 @@ impl WalletRoot {
             SelfBroadcastGasFeeSelection::Auto
         };
         let self_broadcast_initial_gas_fee = if delivery_mode == DeliveryMode::SelfBroadcast {
-            self_broadcast_initial_gas_values(
+            let values = self_broadcast_initial_gas_values(
                 &self_broadcast_gas_fee,
                 form.self_broadcast_gas_fee.quote,
-            )
+            );
+            if values.is_none() {
+                self.set_send_form_error(key, SELF_BROADCAST_QUOTE_MISSING, cx);
+                return None;
+            }
+            values
         } else {
             None
         };
@@ -329,6 +335,7 @@ impl WalletRoot {
         gas_payer_password: Option<Zeroizing<String>>,
         sponsored: Option<&SponsoredApproval>,
         fee_review: Option<&PrivateFeeReview>,
+        shown_gas_fee: Option<(u128, u128)>,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -352,6 +359,8 @@ impl WalletRoot {
             return;
         };
         draft.sponsored_authorization_limit = sponsored.map(|approval| approval.limit);
+        // A quote refreshed during approval must not replace the approved one.
+        draft.self_broadcast_initial_gas_fee = shown_gas_fee;
         let sponsored_executor_operation =
             sponsored.and_then(|approval| approval.executor_operation);
         let SendSpendDraft {
@@ -719,6 +728,9 @@ impl WalletRoot {
                         gateway_origin,
                         verify_proof: true,
                         gas_fee: self_broadcast_gas_fee,
+                        shown_max_fee_per_gas: self_broadcast_initial_gas_fee
+                            .expect("self-broadcast gas price was validated")
+                            .0,
                         progress_tx: Some(progress_tx),
                         command_rx: self_broadcast_command_rx,
                         event_tx: self_broadcast_event_tx,

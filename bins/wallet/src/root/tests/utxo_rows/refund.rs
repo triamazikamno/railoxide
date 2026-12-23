@@ -122,8 +122,21 @@ fn install_origins(
                 public_account_label: None,
             }),
         );
+        root.blocked_shield_refund_gas
+            .insert(utxo_id, checked_gas());
     }
     (native_descriptor, operation)
+}
+
+fn checked_gas() -> BlockedShieldRefundGasState {
+    BlockedShieldRefundGasState::Checked(crate::root::utxo::BlockedShieldRefundGasCheck {
+        readiness: wallet_ops::BlockedShieldRefundGasReadiness {
+            balance: U256::from(1_000_000),
+            estimate: U256::from(1_000_000),
+            quote: wallet_ops::SelfBroadcastGasFeeQuote::from_rpc_gas_price(100),
+        },
+        checked_at: std::time::SystemTime::UNIX_EPOCH,
+    })
 }
 
 fn check_public_signers(

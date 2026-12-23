@@ -215,6 +215,8 @@ pub async fn resolve_source_tx_origin(
     let query_rpc_pool = query_rpc_pool_for_route(
         &chain
             .rpc_route
+            .verify_identity(&http.rpc_clients())
+            .await?
             .for_class(RpcTrafficClass::Sensitive)?
             .isolated(client.clone()),
         http,

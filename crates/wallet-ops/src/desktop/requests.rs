@@ -286,6 +286,8 @@ pub struct DesktopSendCalldataRequest {
 
 pub const SELF_BROADCAST_AUTO_MAX_FEE_NUMERATOR: u128 = 120;
 pub const SELF_BROADCAST_AUTO_MAX_FEE_DENOMINATOR: u128 = 100;
+/// An Auto max fee quoted again before signing is at most this many times the one shown.
+const SELF_BROADCAST_AUTO_REQUOTE_LIMIT: u128 = 2;
 pub const SELF_BROADCAST_MIN_PRIORITY_FEE_PER_GAS: u128 = 1;
 pub const SELF_BROADCAST_REPLACEMENT_BUMP_NUMERATOR: u128 = 9;
 pub const SELF_BROADCAST_REPLACEMENT_BUMP_DENOMINATOR: u128 = 8;
@@ -405,6 +407,17 @@ impl SelfBroadcastGasFeeQuote {
             suggested_max_priority_fee_per_gas: SELF_BROADCAST_MIN_PRIORITY_FEE_PER_GAS,
         }
     }
+
+    /// Limits a quote fetched after the user submitted by the max fee they were shown then. The
+    /// max fee includes the tip, so this bounds the whole price paid per gas.
+    pub(crate) fn limited_by_shown_max_fee(self, shown_max_fee_per_gas: u128) -> Self {
+        let limit = self_broadcast_auto_max_fee_limit(shown_max_fee_per_gas);
+        Self {
+            suggested_max_fee_per_gas: self.suggested_max_fee_per_gas.min(limit),
+            suggested_max_priority_fee_per_gas: self.suggested_max_priority_fee_per_gas.min(limit),
+            ..self
+        }
+    }
 }
 
 #[must_use]
@@ -446,6 +459,12 @@ pub fn eip1559_gas_cost_projection(
 pub const fn self_broadcast_auto_max_fee_per_gas(rpc_gas_price: u128) -> u128 {
     rpc_gas_price.saturating_mul(SELF_BROADCAST_AUTO_MAX_FEE_NUMERATOR)
         / SELF_BROADCAST_AUTO_MAX_FEE_DENOMINATOR
+}
+
+/// The highest max fee per gas an Auto fee can sign after the user was shown this one.
+#[must_use]
+pub const fn self_broadcast_auto_max_fee_limit(shown_max_fee_per_gas: u128) -> u128 {
+    shown_max_fee_per_gas.saturating_mul(SELF_BROADCAST_AUTO_REQUOTE_LIMIT)
 }
 
 #[must_use]
@@ -494,6 +513,8 @@ pub struct DesktopUnshieldSelfBroadcastRequest {
     pub gateway_origin: Option<String>,
     pub verify_proof: bool,
     pub gas_fee: SelfBroadcastGasFeeSelection,
+    /// The max fee per gas shown to the user, which limits an Auto fee.
+    pub shown_max_fee_per_gas: u128,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
     pub command_rx: Option<SelfBroadcastCommandReceiver>,
     pub event_tx: Option<SelfBroadcastSessionEventSender>,
@@ -519,6 +540,8 @@ pub struct DesktopSendSelfBroadcastRequest {
     pub gateway_origin: Option<String>,
     pub verify_proof: bool,
     pub gas_fee: SelfBroadcastGasFeeSelection,
+    /// The max fee per gas shown to the user, which limits an Auto fee.
+    pub shown_max_fee_per_gas: u128,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
     pub command_rx: Option<SelfBroadcastCommandReceiver>,
     pub event_tx: Option<SelfBroadcastSessionEventSender>,
@@ -726,6 +749,8 @@ pub struct BlockedShieldRescueSelfBroadcastRequest {
     pub requested_public_account_uuid: Option<String>,
     pub verify_proof: bool,
     pub gas_fee: SelfBroadcastGasFeeSelection,
+    /// The max fee per gas shown to the user, which limits an Auto fee.
+    pub shown_max_fee_per_gas: u128,
     pub progress_tx: Option<TransactionGenerationProgressSender>,
     pub command_rx: Option<SelfBroadcastCommandReceiver>,
     pub event_tx: Option<SelfBroadcastSessionEventSender>,

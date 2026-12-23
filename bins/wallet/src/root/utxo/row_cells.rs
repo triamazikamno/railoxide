@@ -444,6 +444,7 @@ pub(super) fn blocked_shield_refund_authorization_summary(
     rescue: &BlockedShieldRescueInfo,
     origin_address: &str,
     hardware_origin: bool,
+    shown_max_fee_per_gas: u128,
 ) -> SpendAuthorizationSummary {
     let gas_payer = rescue
         .public_account_label
@@ -464,6 +465,10 @@ pub(super) fn blocked_shield_refund_authorization_summary(
             SpendAuthorizationSummaryRow::new("Delivery", "Self-broadcast"),
             SpendAuthorizationSummaryRow::new("Source transaction", row.source_tx_hash.clone()),
             SpendAuthorizationSummaryRow::new("Origin gas payer", gas_payer),
+            maximum_gas_fee_authorization_row(
+                SelfBroadcastGasFeeSelection::Auto,
+                shown_max_fee_per_gas,
+            ),
         ],
     )
 }

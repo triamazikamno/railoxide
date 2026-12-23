@@ -497,6 +497,97 @@ fn max_reserves_the_selected_fee_ceiling_and_token_max_still_requires_native_gas
     );
 }
 
+#[tokio::test]
+async fn a_custom_fee_draft_is_ready_without_a_gas_quote() {
+    use wallet_ops::vault::{PublicAccountScope, PublicAccountStatus};
+
+    let (path, store, wallet) = synthetic_wallet();
+    let store = Arc::new(store);
+    let settings = wallet_ops::settings::WalletSettings::default();
+    let mut effective_chain = wallet_ops::settings::build_effective_chain_configs(&settings)
+        .unwrap()
+        .get(1)
+        .cloned()
+        .unwrap();
+    // Every price read is refused.
+    effective_chain.rpc_route =
+        wallet_ops::RpcChainRoute::new(1, vec![reqwest::Url::parse("http://127.0.0.1:1").unwrap()]);
+    let http = HttpContext::with_rpc_client_for_tests(
+        reqwest::Client::new(),
+        wallet_ops::WalletNetworkMode::Direct,
+    );
+    for (fee, ready) in [
+        (GatewayDraftFee::Normal, false),
+        (
+            GatewayDraftFee::Custom {
+                max_fee_gwei: "5".into(),
+                priority_fee_gwei: "2".into(),
+            },
+            true,
+        ),
+    ] {
+        let context = EstimationContext {
+            input: GatewayDraftInput {
+                account: "account".into(),
+                chain_id: 1,
+                kind: GatewayDraftKind::Send,
+                asset: "native".into(),
+                amount: "0.1".into(),
+                recipient: String::new(),
+                address_book_entry: None,
+                fee,
+                mimic_railway: false,
+                approval: GatewayDraftApproval::Exact,
+                max: false,
+            },
+            account: PublicAccountMetadata {
+                public_account_uuid: "account".into(),
+                address: Address::repeat_byte(1),
+                label: None,
+                source: PublicAccountSource::Derived,
+                scope: PublicAccountScope::Global,
+                derivation_index: Some(0),
+                hardware_descriptor: None,
+                status: PublicAccountStatus::Active,
+                display_order: 0,
+            },
+            native_payer: NativeShieldPayer::Software,
+            asset: PublicAssetId::Native,
+            symbol: "ETH".into(),
+            decimals: 18,
+            balance: U256::from(10_u64).pow(U256::from(18)),
+            native_balance: U256::from(10_u64).pow(U256::from(18)),
+            recipient: Some(Address::repeat_byte(2)),
+            effective_chain: effective_chain.clone(),
+            ethereum: None,
+            registry: wallet_ops::settings::build_effective_token_registry(&settings).unwrap(),
+            anchors: Arc::new(TokenAnchorRateCache::new()),
+            http: http.clone(),
+            wallet: wallet.clone(),
+            store: store.clone(),
+            icon: None,
+        };
+        let estimation = estimate_draft(context, OperationHttpClientSlot::new(http.clone())).await;
+        assert!(estimation.gas_quote.is_none());
+        let prepared = estimation.result.ok().and_then(|(prepared, _)| prepared);
+        let Some(PreparedDraft::Send(draft)) = prepared else {
+            assert!(!ready, "the custom fee needs no quote");
+            continue;
+        };
+        assert!(ready, "an automatic fee needs a quote");
+        assert_eq!(
+            draft.gas_fee,
+            PublicActionGasFeeSelection::Custom {
+                max_fee_per_gas: 5_000_000_000,
+                max_priority_fee_per_gas: 2_000_000_000,
+            }
+        );
+    }
+    drop(wallet);
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn native_shield_drafts_bind_a_stealth_operation_only_when_prepared() {
     use PublicShieldTransactionProfile::{Railoxide, Railway};
