@@ -791,6 +791,51 @@ async fn direct_rpc_client_bypasses_tor_and_proxy() {
     proxy_server.abort();
 }
 
+#[tokio::test]
+async fn direct_rpc_client_follows_redirects_only_within_the_endpoint_host() {
+    let proxy_url = Url::parse("http://127.0.0.1:9").unwrap();
+    let context = build_reqwest_context(
+        WalletNetworkMode::Proxy,
+        Some(proxy_url.clone()),
+        Some(proxy_url),
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("proxy context");
+
+    // Both names reach the target, so only the redirect policy tells them apart.
+    for (redirect_host, status) in [("127.0.0.1", 200), ("localhost", 307)] {
+        let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let target_url = format!(
+            "http://{redirect_host}:{}/",
+            target.local_addr().unwrap().port()
+        );
+        let endpoint = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let endpoint_url = format!("http://{}/", endpoint.local_addr().unwrap());
+        tokio::spawn(serve_one_http_request(
+            endpoint,
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target_url}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        ));
+        tokio::spawn(serve_one_http_request(
+            target,
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        ));
+
+        let response = context
+            .rpc_client_for(RpcTransport::Direct)
+            .post(endpoint_url)
+            .send()
+            .await
+            .expect("response");
+
+        assert_eq!(response.status(), status, "redirect to {redirect_host}");
+    }
+}
+
 #[test]
 fn tor_operations_get_their_own_bridge_on_the_shared_tor_instance() {
     let runtime = tokio::runtime::Builder::new_current_thread()

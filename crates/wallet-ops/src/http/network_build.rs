@@ -334,6 +334,7 @@ pub(super) fn build_reqwest_context(
         reqwest::Client::builder()
             .no_proxy()
             .referer(false)
+            .redirect(same_host_redirects())
             .timeout(rpc_request_timeout(WalletNetworkMode::Direct))
             .build()
             .wrap_err("build direct RPC HTTP client")?
@@ -357,6 +358,24 @@ pub(super) fn build_reqwest_context(
         fail_closed: mode != WalletNetworkMode::Direct,
         #[cfg(any(test, feature = "test-support"))]
         operation_clients_for_tests: None,
+    })
+}
+
+/// Follows redirects only within the endpoint's host. The user agreed to reach that host without
+/// Tor or the proxy, not one it names.
+fn same_host_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let from = attempt.previous().last();
+        if from.is_some_and(|from| from.host() == attempt.url().host()) {
+            return reqwest::redirect::Policy::default().redirect(attempt);
+        }
+        tracing::warn!(target: LOG_TARGET,
+            endpoint = from.map(redact_url_for_display),
+            redirect_to = %redact_url_for_display(attempt.url()),
+            status = attempt.status().as_u16(),
+            "blocked redirect from a Direct RPC endpoint to another host"
+        );
+        attempt.stop()
     })
 }
 
