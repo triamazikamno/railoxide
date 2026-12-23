@@ -491,7 +491,6 @@ fn a_prepared_swap_is_listed_resumed_and_cancelled_after_a_restart(cx: &mut Test
                     form.route.candidates = vec![offer];
                     form.price_acknowledged = true;
                     form.high_costs_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     let (approval, _) = swaps.setup_approval(true, Some(waku)).unwrap();
                     // A reopened setup's review reaches the same guarded persistence boundary
                     // as submission, before any setup payload is prepared or broadcast.

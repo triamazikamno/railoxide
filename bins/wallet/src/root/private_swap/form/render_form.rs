@@ -53,18 +53,6 @@ impl PrivateSwapsView {
             .children(self.render_price_acknowledgement(form, cx))
             .children(self.render_continuing_acknowledgement(form, editable, cx))
             .child(self.render_delivery(form, terms_editable, cx))
-            .children(
-                form.private_bridge()
-                    .then(|| {
-                        Self::render_blocked_shield_acknowledgement(
-                            form,
-                            BLOCKED_SHIELD_PRIVATE_ALTERNATIVES,
-                            editable,
-                            cx,
-                        )
-                    })
-                    .flatten(),
-            )
             .child(self.render_account_row(form, mode, terms_editable, cx))
             .children(self.render_refund_gas_target(form, review, cx))
             .children(review.map(|review| {

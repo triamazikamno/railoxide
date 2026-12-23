@@ -273,7 +273,6 @@ impl PrivateSwapsView {
             return;
         };
         form.receive_to = receive_to;
-        form.blocked_shield_delivery_changed();
         form.native_output = false;
         form.receiver_picker.set((false, None));
         if let Some(wrapped) = unwrapped {

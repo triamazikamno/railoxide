@@ -273,7 +273,6 @@ fn private_bridge_accounts_are_chosen_independently(cx: &mut TestAppContext) {
                     ));
                     form.price_acknowledged = true;
                     form.high_costs_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     assert_eq!(form.review_problem(&review), None);
                     assert!(!form.destination_route.is_used());
                     let form = swaps.form.as_ref().unwrap();
@@ -357,10 +356,6 @@ fn private_bridge_accounts_are_chosen_independently(cx: &mut TestAppContext) {
                 swaps.update(cx, |swaps, cx| {
                     swaps.set_receive_to(ReceiveTo::PrivateBalance, window, cx);
                     assert_eq!(chosen(swaps), (Some(operation), Some(destination)));
-                    assert!(
-                        !swaps.form.as_ref().unwrap().blocked_shield_acknowledged,
-                        "coming back to a cross-chain Shield asks again"
-                    );
                     swaps.open_buy_picker(window, cx);
                     swaps.show_buy_picker_network(1, window, cx);
                     swaps.pick_buy_token(STUB_USDT, window, cx);
@@ -644,12 +639,7 @@ fn private_bridge_setups_follow_each_account(cx: &mut TestAppContext) {
                         Some("Confirm Swap anyway to accept the high swap costs.".to_owned())
                     );
                     form.high_costs_acknowledged = true;
-                    // A cross-chain Shield has its own acceptance, which later quotes keep.
-                    assert_eq!(
-                        form.review_problem(&review),
-                        Some(BLOCKED_SHIELD_PROBLEM.into())
-                    );
-                    form.blocked_shield_acknowledged = true;
+                    assert_eq!(form.review_problem(&review), None);
 
                     // Offers on Polygon come and go while its account is an existing one.
                     let mut offer = crate::root::tests::fee_row(137, STUB_POLYGON_USDT, "churn");

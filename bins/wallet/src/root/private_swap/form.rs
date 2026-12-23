@@ -213,18 +213,6 @@ const ENTER_RECEIVER: &str = "Enter an address.";
 const INVALID_RECEIVER: &str = "Enter a valid public EVM recipient address";
 const EXTERNAL_DELIVERY_DISCLOSURE: &str = "The order names the receiver, and the settlement pays it in the same transaction that unshields from Railgun, so the receiver and amount are linked to that spend.";
 const NEAR_INTENTS_DISCLAIMER: &str = "A bridge operator holds the funds between the deposit and delivery. Refunds depend on the 1Click service and aren't guaranteed.";
-// A temporary notice for a known Private POI list operator issue. Remove these and the notice's
-// checkbox once the issue is fixed.
-const BLOCKED_SHIELD_HEADLINE: &str = "Cross-chain Shields are often blocked right now.";
-const BLOCKED_SHIELD_DETAILS: &str = "A Private POI list is currently blocking many Shields that arrive from another network. The issue is temporary and is being fixed. A blocked Shield can't be spent privately. You can refund it to the stealth account that made it, which is public and needs gas for the refund.";
-/// What a private payer can do instead, so the notice doesn't read as a risk to every swap.
-const BLOCKED_SHIELD_PRIVATE_ALTERNATIVES: &str =
-    "Same-network swaps and delivery to a Public address aren't affected.";
-/// What a Public payer can do instead: its form only shields on another network.
-const BLOCKED_SHIELD_PUBLIC_ALTERNATIVES: &str = "Shielding on this network isn't affected.";
-const BLOCKED_SHIELD_LABEL: &str = "I accept that this Shield may be blocked";
-const BLOCKED_SHIELD_PROBLEM: &str = "Accept the blocked Shield risk before you review the swap.";
-const BLOCKED_SHIELD_REVIEW_WARNING: &str = "Cross-chain Shields are often blocked right now. A blocked Shield can't be spent privately. You can refund it to the stealth account that made it, which is public and needs gas for the refund.";
 /// The steps of a new swap, as its reviews' stepper names them.
 /// The Earlier approval row's hint on a speed-up's review.
 const EARLIER_APPROVAL_HINT: &str = "An earlier order of this swap approved this minimum. Whichever order trades, another order's approved bridge deposit can run in the same settlement. If it is this one, this is what the swap delivers.";
@@ -1403,9 +1391,6 @@ pub(super) struct SwapForm {
     /// Acceptance of the lower delivery an earlier order of the swap can still make. Applies
     /// only to the current form quote, like `high_costs_acknowledged`.
     continuing_acknowledged: bool,
-    /// Acceptance that a private Bridge delivery's Shield may be blocked. Applies to the
-    /// delivery kind, so a new quote keeps it; leaving a private Bridge delivery clears it.
-    blocked_shield_acknowledged: bool,
     error: Option<String>,
     /// The order detail this form continues or retries, which Back returns to.
     back_to_detail: Option<ExecutorOperationId>,

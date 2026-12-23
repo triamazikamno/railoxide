@@ -95,7 +95,6 @@ fn private_bridge_review_shows_both_setups_and_the_failure_choice(cx: &mut TestA
                         let form = swaps.form.as_mut().unwrap();
                         form.price_acknowledged = true;
                         form.high_costs_acknowledged = true;
-                        form.blocked_shield_acknowledged = true;
                     });
                 });
                 let bridge = *review.bridge().unwrap();

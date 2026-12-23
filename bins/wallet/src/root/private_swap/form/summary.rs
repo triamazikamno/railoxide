@@ -383,9 +383,6 @@ impl PrivateSwapsView {
             summary
         };
         let mut warnings = Vec::new();
-        if private.is_some() {
-            warnings.push(Arc::from(BLOCKED_SHIELD_REVIEW_WARNING));
-        }
         if !review.price_verified() {
             warnings.push(Arc::from(unverified_price_warning(review)));
         }

@@ -121,7 +121,6 @@ fn public_amounts_use_selected_balance_metadata_through_review_max_and_restore(
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
                     form.high_costs_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                 });
             });
@@ -346,7 +345,6 @@ fn public_form_and_review_follow_the_path_and_name_the_paying_account(cx: &mut T
                         }
                         let form = swaps.form.as_mut().unwrap();
                         form.price_acknowledged = true;
-                        form.blocked_shield_acknowledged = true;
                         swaps.request_public_review(window, cx);
                         assert!(
                             swaps.public_authorization.is_some(),

@@ -87,9 +87,6 @@ impl PrivateSwapsView {
         if self.public_high_cost(form, &review, cx).is_some() && !form.high_costs_acknowledged {
             return Err("A large share of this swap may go to costs. Review them and choose Swap anyway to continue.".into());
         }
-        if form.blocked_shield_unaccepted() {
-            return Err(BLOCKED_SHIELD_PROBLEM.into());
-        }
         {
             let root = self.root.upgrade().ok_or("The wallet session ended.")?;
             let root = root.read(cx);
@@ -721,8 +718,7 @@ impl PrivateSwapsView {
                 proxy.as_deref(),
             );
         }
-        // A Public payer's swap always shields on another network.
-        let mut warnings = vec![Arc::from(BLOCKED_SHIELD_REVIEW_WARNING)];
+        let mut warnings = Vec::new();
         if !review.price_verified() {
             warnings.push(Arc::from(UNVERIFIED_PRICE_WARNING));
         }

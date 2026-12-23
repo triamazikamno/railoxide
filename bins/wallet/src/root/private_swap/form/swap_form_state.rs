@@ -59,20 +59,6 @@ impl SwapForm {
         matches!(self.receive_to, ReceiveTo::PrivateBalance) && self.network.is_some()
     }
 
-    /// The form's delivery makes a cross-chain Shield whose blocked-Shield risk isn't accepted
-    /// yet. A speed-up's open order already carries that delivery.
-    pub(super) const fn blocked_shield_unaccepted(&self) -> bool {
-        self.private_bridge() && self.speed_up.is_none() && !self.blocked_shield_acknowledged
-    }
-
-    /// Receive to or the network changed: once the delivery is no longer a private Bridge
-    /// delivery, coming back to one asks for the blocked-Shield acceptance again.
-    pub(super) const fn blocked_shield_delivery_changed(&mut self) {
-        if !self.private_bridge() {
-            self.blocked_shield_acknowledged = false;
-        }
-    }
-
     /// The existing account chosen as the private Bridge delivery's destination. A choice made
     /// for another network, or for another delivery, doesn't count.
     pub(super) fn destination_choice(&self) -> Option<DestinationAccount> {
@@ -302,7 +288,6 @@ impl SwapForm {
             Ok(_) if review.continuing_minimum().is_some() && !self.continuing_acknowledged => {
                 Some("Accept the earlier order's delivery before you review the swap.".into())
             }
-            Ok(_) if self.blocked_shield_unaccepted() => Some(BLOCKED_SHIELD_PROBLEM.into()),
             Ok(_) => None,
         }
     }

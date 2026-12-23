@@ -96,7 +96,6 @@ fn high_bridge_costs_require_swap_anyway(cx: &mut TestAppContext) {
                             Some("Confirm Swap anyway to accept the high swap costs.".to_owned())
                         );
                         form.high_costs_acknowledged = true;
-                        form.blocked_shield_acknowledged = true;
                         assert!(form.review_problem(&review).is_none());
                     });
                 });

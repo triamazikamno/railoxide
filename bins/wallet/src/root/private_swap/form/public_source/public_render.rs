@@ -74,12 +74,6 @@ impl PrivateSwapsView {
                 form.network
                     .map(|network| self.render_shield_failure_row(form, network, editable, cx)),
             )
-            .children(Self::render_blocked_shield_acknowledgement(
-                form,
-                BLOCKED_SHIELD_PUBLIC_ALTERNATIVES,
-                !self.busy(),
-                cx,
-            ))
             .child(self.render_account_row(form, FormMode::Order, editable, cx))
             .children(review.map(|review| self.render_public_details(form, review, editable, cx)))
             // The reviewed swap is being claimed. Its detail shows what follows.
@@ -157,8 +151,6 @@ impl PrivateSwapsView {
                 Some("Accept the unverified price before you review the swap.".into())
             } else if high_cost.is_some() && !form.high_costs_acknowledged {
                 Some("Confirm Swap anyway to accept the high swap costs.".into())
-            } else if form.blocked_shield_unaccepted() {
-                Some(BLOCKED_SHIELD_PROBLEM.into())
             } else if let Some(chain_id) = self.destination_setup_chain(form).filter(|_| {
                 // Debug UI fixture: its stand-in setup fee needs no estimate.
                 form.destination_route.offered_estimate().is_none() && !ui_fixture::active()

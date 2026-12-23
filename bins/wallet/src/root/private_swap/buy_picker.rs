@@ -1420,7 +1420,6 @@ impl PrivateSwapsView {
         let network_changed = left_non_evm || form.network != network;
         if network_changed {
             form.network = network;
-            form.blocked_shield_delivery_changed();
             // The provider follows the new network's token, unless the user picks one again.
             form.bridge.chosen = None;
         }
@@ -1470,7 +1469,6 @@ impl PrivateSwapsView {
         if form.non_evm != Some(network) {
             form.network = None;
             form.non_evm = Some(network);
-            form.blocked_shield_delivery_changed();
             form.bridge.chosen = None;
             form.clear_destination();
         }

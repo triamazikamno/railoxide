@@ -813,7 +813,6 @@ impl PrivateSwapsView {
             price_acknowledged: false,
             high_costs_acknowledged: false,
             continuing_acknowledged: false,
-            blocked_shield_acknowledged: false,
             error: None,
             back_to_detail: None,
             speed_up: None,

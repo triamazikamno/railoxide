@@ -67,7 +67,6 @@ fn changed_public_delivery_keeps_the_corrected_review_until_the_draft_changes(
                     swaps.install_public_review_for_tests(review, across, Some(orderbook), cx);
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                 });
             });
@@ -171,7 +170,6 @@ fn changed_public_delivery_keeps_the_corrected_review_until_the_draft_changes(
                 swaps.update(cx, |swaps, cx| {
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                     assert!(swaps.public_authorization.is_some(), "completed approvals must not block the corrected review with an obsolete gas budget");
                 });
@@ -305,7 +303,6 @@ fn permit_public_order_needs_no_native_balance_through_a_corrected_delivery(
                     );
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                     assert!(
                         swaps.public_authorization.is_some(),
@@ -379,7 +376,6 @@ fn permit_public_order_needs_no_native_balance_through_a_corrected_delivery(
                     assert!(form.quote_task.is_none());
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                     assert!(
                         swaps.public_authorization.is_some(),
@@ -463,7 +459,6 @@ fn closing_public_preparation_aborts_continuation_and_continue_keeps_the_durable
                     swaps.install_public_review_for_tests(review, across, Some(orderbook), cx);
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                 });
             });
@@ -567,7 +562,6 @@ fn closing_public_preparation_aborts_continuation_and_continue_keeps_the_durable
                     swaps.install_public_review_for_tests(review, across, Some(orderbook), cx);
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                 });
             });
@@ -735,7 +729,6 @@ fn public_preparation_finishing_while_the_destination_syncs_shows_the_swap(
                     swaps.install_public_review_for_tests(review, across, Some(orderbook), cx);
                     let form = swaps.form.as_mut().unwrap();
                     form.price_acknowledged = true;
-                    form.blocked_shield_acknowledged = true;
                     swaps.request_public_review(window, cx);
                 });
             });
