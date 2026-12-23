@@ -11,7 +11,8 @@ use crate::root::{
 };
 use gpui::{
     App, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, rems,
+    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, relative,
+    rems,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
@@ -41,7 +42,7 @@ use wallet_ops::{
 
 use super::public_account_display_label;
 use crate::root::public_balances::{
-    public_account_balances_for_chain, public_account_row_for_chain,
+    public_account_balances_for_chain, public_account_predicted, public_account_row_for_chain,
     public_account_visible_balances_for_chain, public_balance_compact_usd,
     public_balances_usd_total, public_row_stale, public_section_freshness,
 };
@@ -255,9 +256,10 @@ impl WalletRoot {
             .filter(|account| account.is_available_on_chain(chain_id))
             .filter(|account| self.listed_account_matches_search(account))
             .filter(|account| {
-                // Hide empty hides accounts read as empty; unread ones stay listed.
+                // Hide empty hides accounts read as empty; unread and predicted ones stay listed.
                 account.status != PublicAccountStatus::Active
                     || !self.ui_state.public_hide_empty_accounts
+                    || public_account_predicted(snapshot, chain_id, &account.public_account_uuid)
                     || public_account_balances_for_chain(
                         snapshot,
                         chain_id,
@@ -1296,6 +1298,7 @@ impl WalletRoot {
         let refreshing = self
             .listed_refreshing_accounts()
             .contains(&account.public_account_uuid);
+        let predicted = public_account_predicted(self.listed_public_snapshot(), chain_id, &uuid);
         let shortcuts = |root: &Entity<Self>| {
             let mut shortcuts = div()
                 .flex()
@@ -1336,7 +1339,11 @@ impl WalletRoot {
             let refresh_uuid = uuid.clone();
             let refresh = div()
                 .flex_none()
-                .opacity(if selected || refreshing { 1.0 } else { 0.0 })
+                .opacity(if selected || refreshing || predicted {
+                    1.0
+                } else {
+                    0.0
+                })
                 .group_hover(group.clone(), |style| style.opacity(1.0))
                 .child(
                     super::components::public_account_icon_button(
@@ -1443,6 +1450,12 @@ impl WalletRoot {
         );
         if balance_row.is_some_and(public_row_stale) {
             tags = tags.child(tag("Stale".into(), cx.theme().warning));
+        }
+        if predicted {
+            tags = tags.child(predicted_balance_tag(
+                &uuid,
+                tag("Predicted".into(), cx.theme().info),
+            ));
         }
         let sessions = self.walletconnect_account_session_count(&uuid);
         if sessions > 0 {
@@ -1734,6 +1747,31 @@ impl WalletRoot {
         }
         hints
     }
+}
+
+const PREDICTED_BALANCE_HELP: &str = "The wallet added a recent unshield to this balance without \
+     checking the chain. Checking too soon could let an RPC provider link this account to the \
+     unshield, so automatic and bulk refreshes leave it out. To check it now, use this account's \
+     own refresh button.";
+
+fn predicted_balance_tag(uuid: &str, tag: gpui::Div) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("public-predicted-{uuid}")))
+        .debug_selector(|| format!("public-predicted-{uuid}"))
+        .flex_none()
+        .tooltip(|window, cx| {
+            let width = (window.viewport_size().width - window.rem_size() * 3.0)
+                .min(window.rem_size() * 20.0);
+            gpui_component::tooltip::Tooltip::element(move |_, _| {
+                div()
+                    .max_w(width)
+                    .whitespace_normal()
+                    .line_height(relative(ui::theme::APP_TEXT_LINE_HEIGHT))
+                    .child(PREDICTED_BALANCE_HELP)
+            })
+            .build(window, cx)
+        })
+        .child(tag)
 }
 
 fn relative_time_label(at: std::time::SystemTime) -> String {

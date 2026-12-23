@@ -54,6 +54,8 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
         root.select_chain(20, window, cx);
         assert!(root.public_refreshing_accounts().is_empty());
         assert!(root.public_balance_snapshot.is_none());
+        let paid = root.public_accounts[4].clone();
+        root.predict_public_payout(&[paid], &[(PublicAssetId::Native, U256::ONE)], None, cx);
         root.select_chain(10, window, cx);
         assert!(root.public_refreshing_accounts().is_empty());
         assert!(
@@ -70,12 +72,13 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
         assert_eq!(root.public_list_accounts().0.len(), 14);
         root.ui_state.public_hide_empty_accounts = false;
 
-        // Automatic refresh on: the same trigger reads only included active accounts.
+        // Automatic refresh on: the same trigger reads only included active accounts, without
+        // the one an unshield paid on this chain.
         root.ui_state.public_auto_refresh = true;
         root.select_chain(20, window, cx);
         assert_eq!(
             root.public_refreshing_accounts(),
-            ids(&[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
+            ids(&[0, 1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13])
         );
 
         // Account events read only their account, whatever the toggle says.
@@ -89,13 +92,29 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
         let gateway = root.gateway_public_view();
         assert_eq!(gateway.selected_account.as_deref(), Some("account-3"));
         assert!(!gateway.refreshing);
-        root.apply_gateway_public_command(
-            "peer",
-            wallet_ops::gateway::GatewayPublicCommand::RefreshBalances,
-            window,
-            cx,
-        );
-        assert_eq!(root.public_refreshing_accounts(), ids(&[1, 3]));
+        // An unshield paid that account, so only its user's Refresh reads it.
+        let paid = root.public_accounts[3].clone();
+        root.predict_public_payout(&[paid], &[(PublicAssetId::Native, U256::ONE)], None, cx);
+        for (selected, requested, chain_id, automatic, refreshing) in [
+            ("account-3", "account-3", 10, true, ids(&[1])),
+            ("account-3", "account-4", 10, false, ids(&[1])),
+            ("account-3", "account-3", 20, false, ids(&[1])),
+            ("account-3", "account-3", 10, false, ids(&[1, 3])),
+            ("account-5", "account-5", 10, true, ids(&[1, 3, 5])),
+        ] {
+            root.public_form.selected_account_uuid = Some(Arc::from(selected));
+            root.apply_gateway_public_command(
+                "peer",
+                wallet_ops::gateway::GatewayPublicCommand::RefreshBalances {
+                    public_account_uuid: requested.to_owned(),
+                    chain_id,
+                    automatic,
+                },
+                window,
+                cx,
+            );
+            assert_eq!(root.public_refreshing_accounts(), refreshing);
+        }
         assert!(root.gateway_public_view().refreshing);
     });
 
@@ -106,6 +125,33 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
         root.active_wallet_generation += 1;
         root.publish_gateway_desktop_state();
         let scope = root.current_public_balance_scope(10).unwrap();
+        // A predicted account leaves Refresh until its own refresh succeeds.
+        let paid = root.public_accounts[0].clone();
+        root.predict_public_payout(
+            std::slice::from_ref(&paid),
+            &[(PublicAssetId::Native, U256::ONE)],
+            None,
+            cx,
+        );
+        for (read, included) in [(false, false), (true, true)] {
+            let ticket = root
+                .public_balance_cache
+                .begin_refresh(&scope, ["account-0"])
+                .unwrap();
+            let result = read
+                .then(|| PublicBalanceSnapshot {
+                    chain_id: 10,
+                    refreshed_at: SystemTime::now(),
+                    accounts: vec![observed_native_balance(&paid)],
+                })
+                .ok_or_else(|| eyre::eyre!("rpc down"));
+            root.apply_public_balance_refresh_result(ticket, Ok(result), None, cx);
+            assert_eq!(
+                root.public_global_refresh_ids(PublicAccountStatus::Active)
+                    .contains(&paid.public_account_uuid),
+                included
+            );
+        }
         let ticket = root
             .public_balance_cache
             .begin_refresh(&scope, ["account-4", "account-5", "account-6"])
@@ -141,6 +187,7 @@ fn public_balance_triggers_follow_autorefresh_and_read_only_their_accounts(
         assert_eq!(root.public_refreshing_accounts(), ids(&others));
     });
     check_follow_up_spacing(&root, &runtime, cx);
+    check_predicted_account_loses_its_waiting_read(&root, &runtime, cx);
     cx.update(|window, _| window.remove_window());
     drop(host);
     drop(root);
@@ -195,6 +242,44 @@ fn check_follow_up_spacing(
     cx.executor().advance_clock(Duration::from_millis(3_100));
     cx.run_until_parked();
     assert_eq!(reads(), waiting);
+}
+
+fn check_predicted_account_loses_its_waiting_read(
+    root: &Entity<WalletRoot>,
+    runtime: &tokio::runtime::Runtime,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let refreshing = |cx: &gpui::VisualTestContext| {
+        root.read_with(cx, |root, _| root.public_refreshing_accounts())
+    };
+    let schedule = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+        root.update(cx, |root, cx| {
+            root.schedule_account_public_balance_refresh(10, [id], None, cx);
+        });
+        cx.run_until_parked();
+    };
+    schedule("account-4", cx);
+    schedule("account-5", cx);
+    finish_offline_reads(runtime, cx);
+    // Account 5 has the ticket and waits for the pause; account 6 is queued behind it.
+    schedule("account-6", cx);
+    assert_eq!(refreshing(cx).len(), 2);
+    root.update(cx, |root, cx| {
+        let paid = root.public_accounts[5].clone();
+        root.predict_public_payout(&[paid], &[(PublicAssetId::Native, U256::ONE)], None, cx);
+    });
+    assert_eq!(refreshing(cx), ["account-6".to_owned()].into());
+    let waiting = runtime.metrics().num_alive_tasks();
+    cx.executor().advance_clock(Duration::from_millis(3_100));
+    cx.run_until_parked();
+    assert_eq!(runtime.metrics().num_alive_tasks(), waiting + 1);
+    finish_offline_reads(runtime, cx);
+    assert!(refreshing(cx).is_empty());
+    // The offline reads failed, so the accounts read are the failed ones.
+    assert_eq!(
+        root.read_with(cx, |root, _| root.public_failed_accounts()),
+        ["account-4".to_owned(), "account-6".to_owned()].into()
+    );
 }
 
 #[gpui::test]
@@ -286,6 +371,79 @@ fn failed_account_refresh_stays_stale_after_another_account_succeeds(cx: &mut Te
         assert_eq!(gateway.selected_account.as_deref(), Some("account-0"));
         assert!(gateway.balance_error);
     });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[gpui::test]
+fn predicted_accounts_stay_listed_and_warn_only_after_a_failed_read(cx: &mut TestAppContext) {
+    use crate::root::public_balances::public_section_freshness;
+    let path = temp_wallet_db_root("public-predicted-display");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1224.), gpui::px(900.)));
+    root.update(cx, |root, cx| {
+        use_public_only_test_chains(root);
+        root.active_wallet_tab = WalletTab::Public;
+        root.ui_state.public_hide_empty_accounts = true;
+        let scope = root.current_public_balance_scope(10).unwrap();
+        let refresh = |root: &mut WalletRoot,
+                       index: usize,
+                       result: eyre::Result<U256>,
+                       cx: &mut Context<'_, WalletRoot>| {
+            let account = &root.public_accounts[index];
+            let ticket = root
+                .public_balance_cache
+                .begin_refresh(&scope, [&account.public_account_uuid])
+                .unwrap();
+            let result = result.map(|amount| {
+                let mut row = observed_native_balance(account);
+                row.balances[0].amount = PublicBalanceAmount::Available(amount);
+                PublicBalanceSnapshot {
+                    chain_id: 10,
+                    refreshed_at: SystemTime::now(),
+                    accounts: vec![row],
+                }
+            });
+            root.apply_public_balance_refresh_result(ticket, Ok(result), None, cx);
+        };
+        // Accounts 1 and 3 were read as empty, and account 2 was never read. The token has
+        // no balance entry on this chain.
+        refresh(root, 1, Ok(U256::ZERO), cx);
+        refresh(root, 3, Ok(U256::ZERO), cx);
+        let paid = root.public_accounts[1..=2].to_vec();
+        let token = PublicAssetId::Erc20(Address::repeat_byte(0x55));
+        root.predict_public_payout(&paid, &[(token, U256::from(1))], None, cx);
+
+        let listed = root.public_list_accounts().0;
+        let is_listed = |id: &str| listed.iter().any(|row| row.public_account_uuid == id);
+        assert!(is_listed("account-1") && is_listed("account-2"));
+        assert!(!is_listed("account-3"), "Hide empty is on");
+        let freshness = public_section_freshness(
+            root.public_balance_snapshot.as_deref(),
+            &root.public_accounts,
+            10,
+            PublicAccountStatus::Active,
+            &root.public_failed_accounts(),
+        );
+        // Account 2's row holds no balance, so it counts as unread.
+        assert_eq!((freshness.counted, freshness.not_refreshed), (2, 12));
+        assert!(!root.public_summary_status().1);
+
+        refresh(root, 1, Err(eyre::eyre!("rpc down")), cx);
+        let (status, marked) = root.public_summary_status();
+        assert!(marked && status.contains("rpc down"), "{status}");
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("public-predicted-account-1").is_some());
+    assert!(cx.debug_bounds("public-predicted-account-2").is_some());
+    assert!(cx.debug_bounds("public-predicted-account-0").is_none());
     cx.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();

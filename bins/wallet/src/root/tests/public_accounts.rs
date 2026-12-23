@@ -282,6 +282,7 @@ fn unobserved_balance(
         observed_at: None,
         refreshed_at: None,
         observed_block: None,
+        predicted: false,
     }
 }
 
@@ -302,6 +303,7 @@ fn observed_native_balance(account: &PublicAccountMetadata) -> PublicAccountBala
         observed_at: Some(std::time::Instant::now()),
         refreshed_at: None,
         observed_block: Some(10),
+        predicted: false,
         balances: vec![PublicBalanceEntry {
             asset: PublicBalanceAsset {
                 id: PublicAssetId::Native,
@@ -632,3 +634,4 @@ mod tron_accounts;
 mod tron_send;
 mod tron_send_review;
 mod tron_send_routes;
+mod unshield_payouts;

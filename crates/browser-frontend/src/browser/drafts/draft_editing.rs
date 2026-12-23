@@ -462,9 +462,6 @@ impl GatewayView {
     pub(super) fn dismiss_draft(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(draft) = &self.draft {
             send(&json!({"action":"dismiss", "draft_id":draft.id}));
-            if draft.status == "done" {
-                host_command("public_view", "{\"type\":\"refresh_balances\"}");
-            }
         }
         let completed = self.draft.as_ref().map(|draft| draft.id.clone());
         self.clear_draft_ui();

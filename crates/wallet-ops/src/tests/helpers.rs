@@ -77,8 +77,8 @@ pub(super) use crate::{
     self_broadcast_native_gas_cost, self_broadcast_preflight_error_message,
     self_broadcast_quote_from_fee_samples, self_broadcast_quote_from_fee_samples_with_tip_fallback,
     self_broadcast_transaction_request, send_approximate_shape, sort_specific_public_broadcasters,
-    transact_topic, unshield_approximate_shape, utxo_outputs_from_utxos,
-    validate_self_broadcast_gas_fee, vault,
+    transact_topic, unshield_approximate_shape, unshield_recipient_amount_for_fee_mode,
+    utxo_outputs_from_utxos, validate_self_broadcast_gas_fee, vault,
 };
 
 pub(super) static TEMP_DB_COUNTER: AtomicU64 = AtomicU64::new(0);

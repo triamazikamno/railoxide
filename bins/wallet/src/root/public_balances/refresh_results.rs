@@ -53,12 +53,8 @@ impl WalletRoot {
         let selected = scope.chain_id() == self.last_evm_chain;
         let mut restore_focus = false;
         if completion.accepted && selected {
-            // Keep the focused tile and any open asset menu across a background
-            // refresh; dropping a focused menu would strand keyboard focus.
-            let focused_asset = self.public_focused_asset();
             let previous = self.public_balance_snapshot.clone();
-            self.public_balance_snapshot = self.public_balance_cache.snapshot(&scope).map(Arc::new);
-            restore_focus = self.revalidate_public_asset_focus(focused_asset);
+            restore_focus = self.show_cached_public_balances(&scope);
             // A success clears the section's reason, even another account's: rows still stale
             // then show the general text instead of a failure that may be over.
             let stored_error = |failed: &str| -> Option<Arc<str>> {
@@ -94,6 +90,63 @@ impl WalletRoot {
         self.publish_gateway_desktop_state();
         cx.notify();
         restore_focus
+    }
+
+    /// Whether the caller must move the focus of a closed asset menu back to the list.
+    fn show_cached_public_balances(&mut self, scope: &wallet_ops::PublicBalanceScope) -> bool {
+        // Keep the focused tile and any open asset menu across a background
+        // refresh; dropping a focused menu would strand keyboard focus.
+        let focused_asset = self.public_focused_asset();
+        self.public_balance_snapshot = self.public_balance_cache.snapshot(scope).map(Arc::new);
+        self.revalidate_public_asset_focus(focused_asset)
+    }
+
+    /// Adds `payouts` to the balances of `accounts` on the selected EVM chain without reading
+    /// them. The section error messages stay, because nothing was read.
+    pub(in crate::root) fn predict_public_payout(
+        &mut self,
+        accounts: &[PublicAccountMetadata],
+        payouts: &[(PublicAssetId, U256)],
+        receipt_block: Option<u64>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.publish_gateway_desktop_state();
+        let Some(scope) = self.current_public_balance_scope(self.last_evm_chain) else {
+            return;
+        };
+        let Some(chain) = self.effective_chain_configs.get(self.last_evm_chain) else {
+            return;
+        };
+        // A token outside the chain's balance list has no entry after a read either.
+        let assets = public_balance_assets_for_chain_with_registry(
+            chain,
+            Some(&self.effective_token_registry),
+        );
+        let payouts: Vec<_> = payouts
+            .iter()
+            .filter_map(|(id, amount)| {
+                let asset = assets.iter().find(|asset| asset.id == *id)?;
+                Some((asset.clone(), *amount))
+            })
+            .collect();
+        let next =
+            self.public_balance_cache
+                .predict_payout(&scope, accounts, &payouts, receipt_block);
+        let previous = self.public_balance_snapshot.clone();
+        // No open asset menu closes here, because a prediction only adds to balances.
+        let _ = self.show_cached_public_balances(&scope);
+        if let Some(snapshot) = self.public_balance_snapshot.clone() {
+            self.revalidate_sponsored_estimates_for_public_balance_change(
+                previous.as_deref(),
+                &snapshot,
+                cx,
+            );
+        }
+        if let Some(ticket) = next {
+            self.run_public_balance_refresh(ticket, None, cx);
+        }
+        self.publish_gateway_desktop_state();
+        cx.notify();
     }
 
     fn finish_payer_refresh(

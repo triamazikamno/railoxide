@@ -124,6 +124,7 @@ impl WalletRoot {
         let http = self.http.clone();
         let effective_token_registry = self.effective_token_registry.clone();
         let minimum = ticket.minimum_block();
+        let is_current = cache.refresh_check(ticket);
         Some(self.runtime.spawn(async move {
             refresh_public_balances_at_least(
                 chain_id,
@@ -132,6 +133,7 @@ impl WalletRoot {
                 Some(&effective_token_registry),
                 &http,
                 minimum,
+                is_current,
             )
             .await
         }))

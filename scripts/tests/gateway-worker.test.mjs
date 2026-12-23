@@ -610,11 +610,17 @@ test('current-tab connect is view-scoped and browser-attested across navigation'
   assert.equal(sent().length, count);
   ui.request({ type: 'public_view', generation: 1, command: { type: 'select_account', public_account_uuid: 'first' } });
   assert.equal(sent().at(-1).command.public_account_uuid, 'first');
-  const selected = sent().length;
-  for (const generation of [0, 2]) ui.request({ type: 'public_view', generation, command: { type: 'refresh_balances' } });
-  provider.request({ id: 'privileged', method: 'public_view', params: { type: 'refresh_balances' } });
+  const refresh = { type: 'refresh_balances', public_account_uuid: 'first', chain_id: 1, automatic: false };
+  ui.request({ type: 'public_view', generation: 1, command: { ...refresh, extra: true } });
+  assert.deepEqual(sent().at(-1).command, refresh);
+  const refreshed = sent().length;
+  for (const invalid of [{ public_account_uuid: 'other' }, { chain_id: 2 }, { automatic: undefined }]) {
+    ui.request({ type: 'public_view', generation: 1, command: { ...refresh, ...invalid } });
+  }
+  for (const generation of [0, 2]) ui.request({ type: 'public_view', generation, command: refresh });
+  provider.request({ id: 'privileged', method: 'public_view', params: refresh });
   await flush();
-  assert.equal(sent().length, selected);
+  assert.equal(sent().length, refreshed);
 });
 
 async function bootstrapView({ popup = false, tab = false, mode = 'notification', ready = true,

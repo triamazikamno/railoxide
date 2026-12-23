@@ -20,6 +20,14 @@ impl WalletRoot {
     ) {
         window.close_all_dialogs(cx);
         self.set_public_selected_balance(public_account_uuid, asset, window, cx);
+        if self.selected_public_account_predicted() {
+            self.schedule_account_public_balance_refresh(
+                self.last_evm_chain,
+                self.public_form.selected_account_uuid.as_deref(),
+                None,
+                cx,
+            );
+        }
         self.public_form.action_mode = if self.selected_chain_has_railgun() {
             PublicActionMode::Shield
         } else {

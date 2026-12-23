@@ -7,7 +7,7 @@ pub(in crate::root::private_swap) fn route_error() -> bool {
 }
 
 /// Whether a fixture mode is on. The form of a swap paid from a Public account then works
-/// without private funds, and its jobs are scripted. An `update-check:`, `logs`,
+/// without private funds, and its jobs are scripted. An `update-check:`, `logs`, `predicted`,
 /// `first-start:`, `walletconnect-request`, `walletconnect-typed-data`, `walletconnect-flood`,
 /// `walletconnect-listed:`, `spend-review:` or `pool:` mode leaves swaps alone.
 pub(in crate::root::private_swap) fn active() -> bool {
@@ -20,11 +20,17 @@ pub(in crate::root::private_swap) fn active() -> bool {
             mode,
             Mode::UpdateCheck(_)
                 | Mode::Logs
+                | Mode::Predicted
                 | Mode::FirstStartOldNotice
                 | Mode::WalletConnect(_)
                 | Mode::Pool(_)
         )
     })
+}
+
+/// Whether opening the Public tab predicts a payout to its first active account.
+pub(in crate::root) fn predicts_balance() -> bool {
+    matches!(mode(), Some(Mode::Predicted))
 }
 
 /// Whether this read of the first-start setup record treats its accepted notice as version 0.

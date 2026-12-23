@@ -248,6 +248,7 @@ fn sponsored_balance_snapshot(amount: PublicBalanceAmount) -> PublicBalanceSnaps
             observed_at: None,
             refreshed_at: None,
             observed_block: None,
+            predicted: false,
             account: sponsored_signer(),
             balances: vec![PublicBalanceEntry {
                 asset: PublicBalanceAsset {
@@ -594,7 +595,7 @@ fn executor_route_sponsorship_binds_its_reservation_to_the_hardware_approval(
 }
 
 /// A sponsored Send result with `outcome`.
-fn sponsored_result(
+pub(super) fn sponsored_result(
     outcome: wallet_ops::SponsoredSelfBroadcastSessionOutcome,
 ) -> wallet_ops::DesktopSponsoredSelfBroadcastResult {
     let payment = sponsorship_payment(100, 1, U256::ZERO, SponsoredIncentive::Standard)

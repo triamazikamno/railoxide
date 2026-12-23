@@ -1,6 +1,6 @@
 use gpui::{Context, Window};
 use wallet_ops::{
-    PublicAssetId,
+    PublicAssetId, PublicBalanceEntry,
     gateway::{
         GatewayAccountBalances, GatewayAssetBalance, GatewayPublicCommand, GatewayPublicView,
     },
@@ -10,10 +10,22 @@ use wallet_ops::{
 use super::{
     WalletRoot,
     public_balances::{
-        public_account_usd_total_label_for_chain, public_asset_icon_path,
+        public_account_predicted, public_account_usd_total_label_for_chain, public_asset_icon_path,
         public_balance_amount_label, public_balance_usd_label,
     },
 };
+
+/// The extension fills an ERC-20 Max from this, so a predicted amount isn't offered.
+fn gateway_max_amount(entry: &PublicBalanceEntry, predicted: bool) -> Option<String> {
+    let PublicAssetId::Erc20(_) = entry.asset.id else {
+        return None;
+    };
+    let amount = entry.amount.amount().filter(|_| !predicted)?;
+    Some(super::format_send_amount_input(
+        amount,
+        Some(entry.asset.decimals),
+    ))
+}
 
 impl WalletRoot {
     pub(super) fn gateway_public_view(&self) -> GatewayPublicView {
@@ -50,6 +62,11 @@ impl WalletRoot {
                 PublicAccountStatus::Active,
                 Some(&self.public_broadcaster_anchor_cache),
             );
+            balances.predicted = public_account_predicted(
+                snapshot,
+                self.last_evm_chain,
+                &account.public_account_uuid,
+            );
             if let Some(observation) = snapshot.and_then(|snapshot| {
                 snapshot
                     .accounts
@@ -69,12 +86,7 @@ impl WalletRoot {
                         asset.symbol.clone_from(&entry.asset.symbol);
                         asset.amount =
                             public_balance_amount_label(&entry.amount, entry.asset.decimals);
-                        asset.max_amount = match entry.asset.id {
-                            PublicAssetId::Erc20(_) => entry.amount.amount().map(|amount| {
-                                super::format_send_amount_input(amount, Some(entry.asset.decimals))
-                            }),
-                            PublicAssetId::Native => None,
-                        };
+                        asset.max_amount = gateway_max_amount(entry, balances.predicted);
                         asset.usd = public_balance_usd_label(
                             self.last_evm_chain,
                             entry.asset.id,
@@ -113,6 +125,23 @@ impl WalletRoot {
             .map(|account| account.public_account_uuid.clone())
     }
 
+    /// The extension may have sent this before it saw a new selection or a prediction.
+    fn refresh_gateway_balances(
+        &self,
+        public_account_uuid: String,
+        chain_id: u64,
+        automatic: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let selected = chain_id == self.last_evm_chain
+            && self.gateway_selected_public_account().as_ref() == Some(&public_account_uuid);
+        if !selected || (automatic && self.selected_public_account_predicted()) {
+            return;
+        }
+        // A request during a refresh queues a follow-up read of the account.
+        self.schedule_account_public_balance_refresh(chain_id, [public_account_uuid], None, cx);
+    }
+
     pub(super) fn apply_gateway_public_command(
         &mut self,
         peer_id: &str,
@@ -149,16 +178,11 @@ impl WalletRoot {
                     self.select_chain(chain_id, window, cx);
                 }
             }
-            GatewayPublicCommand::RefreshBalances => {
-                // A request during a refresh queues a follow-up read of the account.
-                let account = self.gateway_selected_public_account();
-                self.schedule_account_public_balance_refresh(
-                    self.last_evm_chain,
-                    account,
-                    None,
-                    cx,
-                );
-            }
+            GatewayPublicCommand::RefreshBalances {
+                public_account_uuid,
+                chain_id,
+                automatic,
+            } => self.refresh_gateway_balances(public_account_uuid, chain_id, automatic, cx),
             _ => return,
         }
         self.publish_gateway_desktop_state();

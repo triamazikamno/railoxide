@@ -39,7 +39,8 @@ pub use balance_cache::{
 pub(crate) use balances::native_asset_for_chain;
 pub(crate) use balances::registry_balance_assets;
 pub use balances::{
-    public_balance_assets_for_chain, public_balance_refresh_interval_secs, refresh_public_balances,
+    public_balance_assets_for_chain, public_balance_assets_for_chain_with_registry,
+    public_balance_refresh_interval_secs, refresh_public_balances,
     refresh_public_balances_at_least,
 };
 pub use dapp_reads::DappRpcReadClient;
@@ -119,10 +120,7 @@ use actions::{
     public_shield_approval_amount, public_shield_approval_required,
 };
 #[cfg(test)]
-use balances::{
-    plan_public_balance_calls, public_balance_assets_for_chain_with_registry,
-    public_balance_snapshot_from_results,
-};
+use balances::{plan_public_balance_calls, public_balance_snapshot_from_results};
 #[cfg(test)]
 use gas::{
     PUBLIC_ERC20_SEND_GAS_UNITS, PUBLIC_NATIVE_APPROVE_GAS_UNITS, PUBLIC_NATIVE_SEND_GAS_UNITS,

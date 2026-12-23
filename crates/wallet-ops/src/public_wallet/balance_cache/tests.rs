@@ -48,6 +48,7 @@ fn observation(
             observed_at: Some(time),
             refreshed_at: None,
             observed_block: Some(block),
+            predicted: false,
         }],
     }
 }
@@ -415,6 +416,110 @@ async fn tickets_serve_one_random_account_and_a_fence_requeues_only_its_account(
     let mut unread = ids(&requested);
     unread.remove(first_id);
     assert_eq!(cache.refreshing_accounts(&scope), unread);
+}
+
+#[tokio::test]
+async fn predicted_payouts_add_to_balances_until_a_read_succeeds() {
+    let http = HttpContext::direct_for_tests();
+    let scope = PublicBalanceScope::new(
+        "wallet".into(),
+        1,
+        http.rpc_broker(),
+        RpcChainRoute::new(1, Vec::<url::Url>::new()),
+    );
+    let cache = PublicBalanceCache::default();
+    cache.set_scope(scope.clone());
+    let [read, unread, current] =
+        ["read", "unread", "current"].map(|id| account(id, PublicAccountStatus::Active));
+    let now = Instant::now();
+    refresh_all(&cache, &scope, &[&read], now, 10);
+    refresh_all(&cache, &scope, &[&current], now, 11);
+    let native = row(&cache, &scope, "read").unwrap().balances[0]
+        .asset
+        .clone();
+    let state = |id| {
+        let row = row(&cache, &scope, id).unwrap();
+        (
+            row.predicted,
+            row.balances[0].amount.amount(),
+            row.observed_block,
+        )
+    };
+
+    let other = cache.begin_refresh(&scope, ["other"]).unwrap();
+    assert!(cache.begin_refresh(&scope, ["read"]).is_none());
+    let next = cache.predict_payout(
+        &scope,
+        &[read.clone(), unread.clone(), current],
+        &[(native, U256::from(3))],
+        Some(11),
+    );
+    assert!(next.is_none() && cache.is_current_refresh(&other));
+    assert_eq!(state("read"), (true, Some(U256::from(8)), None));
+    assert_eq!(state("unread"), (true, Some(U256::from(3)), None));
+    // Its read at the receipt's block already holds the payout.
+    assert_eq!(state("current"), (false, Some(U256::from(5)), Some(11)));
+    for account in [&read, &unread] {
+        assert_eq!(
+            cache.eligible_balance(&scope, account, PublicAssetId::Native, now),
+            None
+        );
+    }
+    assert!(cache.finish_refresh(other, None).follow_up.is_none());
+
+    let failing = cache.begin_refresh(&scope, ["read"]).unwrap();
+    assert!(cache.finish_refresh(failing, None).accepted);
+    assert_eq!(state("read"), (true, Some(U256::from(8)), None));
+    refresh_all(&cache, &scope, &[&read], now, 12);
+    assert_eq!(state("read"), (false, Some(U256::from(5)), Some(12)));
+}
+
+#[tokio::test]
+async fn predicting_the_account_being_read_drops_its_ticket_and_admits_the_next() {
+    let http = HttpContext::direct_for_tests();
+    let scope = PublicBalanceScope::new(
+        "wallet".into(),
+        1,
+        http.rpc_broker(),
+        RpcChainRoute::new(1, Vec::<url::Url>::new()),
+    );
+    let cache = PublicBalanceCache::default();
+    cache.set_scope(scope.clone());
+    // Two records with one address, of which only the twin was read since the payout.
+    let [paid, twin] = ["paid", "twin"].map(|id| account(id, PublicAccountStatus::Active));
+    let now = Instant::now();
+    refresh_all(&cache, &scope, &[&twin], now, 11);
+    let native = row(&cache, &scope, "twin").unwrap().balances[0]
+        .asset
+        .clone();
+
+    let reading = cache.begin_refresh(&scope, ["paid"]).unwrap();
+    assert!(cache.begin_refresh(&scope, ["twin"]).is_none());
+    let next = cache
+        .predict_payout(
+            &scope,
+            &[paid.clone(), twin.clone()],
+            &[(native, U256::from(3))],
+            Some(11),
+        )
+        .expect("the unpredicted twin keeps its place in the queue");
+    assert!(next.includes_account("twin"));
+    assert!(!cache.is_current_refresh(&reading));
+    let done = cache.finish_refresh(reading, Some(observation(1, &paid, now, 12)));
+    assert!(!done.accepted && done.follow_up.is_none());
+    assert!(row(&cache, &scope, "paid").unwrap().predicted);
+    assert_eq!(cache.refreshing_accounts(&scope), ids(&["twin"]));
+
+    // A ticket for an account the prediction skipped stays current.
+    assert!(
+        cache
+            .predict_payout(&scope, std::slice::from_ref(&twin), &[], Some(11))
+            .is_none()
+    );
+    let done = cache.finish_refresh(next, Some(observation(1, &twin, now, 12)));
+    assert!(done.accepted && done.follow_up.is_none());
+    refresh_all(&cache, &scope, &[&paid], now, 12);
+    assert!(!row(&cache, &scope, "paid").unwrap().predicted);
 }
 
 #[tokio::test]

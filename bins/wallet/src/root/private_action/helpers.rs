@@ -810,23 +810,6 @@ impl WalletRoot {
         self.refresh_unshield_self_broadcast_plan(key, cx);
     }
 
-    /// The visible Public account an unshield to `recipient` pays out to, if any.
-    pub(in crate::root) fn unshield_delivery_visible_public_account(
-        &self,
-        chain_id: u64,
-        recipient: Address,
-    ) -> Option<String> {
-        if self.last_evm_chain != chain_id {
-            return None;
-        }
-        self.public_accounts
-            .iter()
-            .find(|account| {
-                account.status == PublicAccountStatus::Active && account.address == recipient
-            })
-            .map(|account| account.public_account_uuid.clone())
-    }
-
     pub(in crate::root) fn private_action_asset_options(
         &self,
         kind: DeliveryFormKind,

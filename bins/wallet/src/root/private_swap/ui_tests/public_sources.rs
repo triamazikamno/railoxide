@@ -315,6 +315,23 @@ fn pay_from_changes_clear_acknowledgements_and_global_imports_cannot_be_chosen(
                     "a read account without the Sell token shows a zero balance"
                 );
             });
+            // A predicted row may never have been read, so it can't say the account holds none.
+            let predicted = root.update(cx, |root, _| {
+                let snapshot = Arc::make_mut(root.public_balance_snapshot.as_mut().unwrap());
+                snapshot.accounts[0].predicted = true;
+                snapshot.accounts[0].account.public_account_uuid.clone()
+            });
+            swaps.read_with(cx, |swaps, cx| {
+                let unheld = Address::repeat_byte(0x77);
+                let zero = format!("0 {}", swaps.token_symbol(unheld, cx));
+                let groups = swaps.swap_source_items(unheld, cx);
+                let row = groups[0]
+                    .items
+                    .iter()
+                    .find(|item| item.account.as_ref() == Some(&predicted))
+                    .unwrap();
+                assert_ne!(row.balance, zero);
+            });
             choose_swap_source(cx, "swap-source-private");
             swaps.read_with(cx, |swaps, _| {
                 let form = swaps.form.as_ref().unwrap();

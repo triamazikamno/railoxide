@@ -536,6 +536,136 @@ fn native_shield_drafts_bind_a_stealth_operation_only_when_prepared() {
     assert_eq!(bound, software);
 }
 
+#[gpui::test]
+fn public_drafts_need_a_balance_read_after_a_prediction(cx: &mut gpui::TestAppContext) {
+    use wallet_ops::{
+        PublicAccountBalance, PublicBalanceAsset, PublicBalanceEntry, PublicBalanceSnapshot,
+    };
+
+    let ether = |amount: u64| U256::from(amount) * U256::from(1_000_000_000_000_000_000_u64);
+    // Reads `held` of the native asset and of a token.
+    let read = |root: &mut WalletRoot, held: U256, cx: &mut Context<'_, WalletRoot>| {
+        root.publish_gateway_desktop_state();
+        let scope = root.current_public_balance_scope(1).unwrap();
+        let ticket = root
+            .public_balance_cache
+            .begin_refresh(&scope, ["account-0"])
+            .unwrap();
+        let row = PublicAccountBalance {
+            account: root.public_accounts[0].clone(),
+            balances: [
+                PublicAssetId::Native,
+                PublicAssetId::Erc20(Address::repeat_byte(42)),
+            ]
+            .map(|id| PublicBalanceEntry {
+                asset: PublicBalanceAsset {
+                    id,
+                    symbol: "TEST".into(),
+                    decimals: 18,
+                },
+                amount: PublicBalanceAmount::Available(held),
+            })
+            .into(),
+            observed_at: Some(Instant::now()),
+            refreshed_at: None,
+            observed_block: Some(10),
+            predicted: false,
+        };
+        let snapshot = PublicBalanceSnapshot {
+            chain_id: 1,
+            refreshed_at: std::time::SystemTime::now(),
+            accounts: vec![row],
+        };
+        root.apply_public_balance_refresh_result(ticket, Ok(Ok(snapshot)), None, cx);
+    };
+    let create = |request_id: &str| GatewayDraftCommand::Create {
+        request_id: request_id.into(),
+        input: GatewayDraftInput {
+            account: "account-0".into(),
+            chain_id: 1,
+            kind: GatewayDraftKind::Send,
+            asset: "native".into(),
+            amount: String::new(),
+            recipient: Address::repeat_byte(9).to_string(),
+            address_book_entry: None,
+            fee: GatewayDraftFee::Normal,
+            mimic_railway: false,
+            approval: GatewayDraftApproval::Exact,
+            max: true,
+        }
+        .into(),
+    };
+    let token_max = |root: &WalletRoot| {
+        let view = root.gateway_public_view();
+        let mut rows = view.balances.iter();
+        let row = rows.find(|row| row.account_uuid == "account-0").unwrap();
+        row.assets[1].max_amount.clone()
+    };
+    // The balances the draft's estimate, and so its Max, starts from.
+    let assert_estimating = |root: &WalletRoot, held: U256| {
+        let book = root.gateway.drafts.borrow();
+        let record = &book.records["peer"];
+        assert_eq!(record.view.status, GatewayDraftStatus::Estimating);
+        let binding = record.context_binding.as_ref().unwrap();
+        assert_eq!((binding.balance, binding.native_balance), (held, held));
+    };
+    let assert_refused = |root: &WalletRoot| {
+        let book = root.gateway.drafts.borrow();
+        let record = &book.records["peer"];
+        assert_eq!(record.view.status, GatewayDraftStatus::Editing);
+        assert_eq!(
+            record.view.message,
+            "Refresh balances before preparing a transaction"
+        );
+        assert!(record.execution.is_none());
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = crate::root::tests::wallet_view_root(directory.path(), &runtime, cx);
+    root.update_in(cx, |root, window, cx| {
+        crate::root::tests::public_accounts::use_offline_payer_chain(root);
+        root.public_form.selected_account_uuid = Some("account-0".into());
+        read(root, ether(1), cx);
+        root.apply_gateway_draft_command("peer", create("read"), window, cx);
+        assert_estimating(root, ether(1));
+
+        // An unshield pays the account once that estimate has finished.
+        let draft_id = {
+            let mut book = root.gateway.drafts.borrow_mut();
+            let record = book.records.get_mut("peer").unwrap();
+            record.view.status = GatewayDraftStatus::Ready;
+            record.estimated_at = Some(Instant::now());
+            record.view.draft_id.clone()
+        };
+        let paid = root.public_accounts[0].clone();
+        root.predict_public_payout(&[paid], &[(PublicAssetId::Native, ether(1))], None, cx);
+        assert!(root.public_refreshing_accounts().is_empty());
+        assert_eq!(token_max(root), None);
+        let submit = GatewayDraftCommand::Submit {
+            draft_id,
+            revision: 0,
+        };
+        root.apply_gateway_draft_command("peer", submit, window, cx);
+        assert_refused(root);
+        root.apply_gateway_draft_command("peer", create("predicted"), window, cx);
+        assert_refused(root);
+        assert!(root.public_refreshing_accounts().is_empty());
+
+        read(root, ether(3), cx);
+        assert_eq!(token_max(root).as_deref(), Some("3"));
+        root.apply_gateway_draft_command("peer", create("refreshed"), window, cx);
+        assert_estimating(root, ether(3));
+    });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+}
+
 #[cfg(feature = "hardware")]
 #[gpui::test]
 fn discarding_a_stale_trezor_session_preserves_only_the_review_being_retried(

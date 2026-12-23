@@ -37,7 +37,7 @@ pub fn public_balance_assets_for_chain(chain: &EffectiveChainConfig) -> Vec<Publ
 }
 
 #[must_use]
-pub(super) fn public_balance_assets_for_chain_with_registry(
+pub fn public_balance_assets_for_chain_with_registry(
     chain: &EffectiveChainConfig,
     token_registry: Option<&EffectiveTokenRegistry>,
 ) -> Vec<PublicBalanceAsset> {
@@ -130,12 +130,14 @@ pub async fn refresh_public_balances(
         token_registry,
         http,
         None,
+        || true,
     )
     .await
 }
 
 /// Reads one account over its own isolated route, pinned to the block number read first on
-/// that route. A number below `minimum` is an error before any balance read is sent.
+/// that route. A number below `minimum`, or `is_current` returning false after it is read, is an
+/// error before any balance read is sent.
 pub async fn refresh_public_balances_at_least(
     chain_id: u64,
     account: &PublicAccountMetadata,
@@ -143,6 +145,7 @@ pub async fn refresh_public_balances_at_least(
     token_registry: Option<&EffectiveTokenRegistry>,
     http: &HttpContext,
     minimum: Option<u64>,
+    is_current: impl Fn() -> bool + Send,
 ) -> Result<PublicBalanceSnapshot> {
     let accounts = if account.is_available_on_chain(chain_id) {
         std::slice::from_ref(account)
@@ -179,6 +182,9 @@ pub async fn refresh_public_balances_at_least(
         BlockId::number(observed_block),
     )?;
     let reads: Vec<RpcRead> = planned_calls.iter().map(|call| call.read.clone()).collect();
+    if !is_current() {
+        return Err(eyre!("public balance refresh is no longer current"));
+    }
     let observed_at = Instant::now();
     let results = submit_public_balance_reads(http, route, reads).await?;
     if let Some(error) = total_failure(&results) {
@@ -321,6 +327,7 @@ pub(super) fn public_balance_snapshot_from_results(
                     observed_at: complete.then_some(observed_at),
                     refreshed_at: None,
                     observed_block: observed_block.filter(|_| complete),
+                    predicted: false,
                 }
             })
             .collect(),
@@ -343,6 +350,7 @@ fn empty_public_balance_snapshot(
                 observed_at: None,
                 refreshed_at: None,
                 observed_block: None,
+                predicted: false,
             })
             .collect(),
     }

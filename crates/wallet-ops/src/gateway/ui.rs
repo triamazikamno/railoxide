@@ -24,6 +24,8 @@ pub struct GatewayAccountBalances {
     pub account_uuid: String,
     pub total: Option<String>,
     pub assets: Vec<GatewayAssetBalance>,
+    /// An unshield paid the account and nothing has read its balance since.
+    pub predicted: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize)]
@@ -61,7 +63,14 @@ pub enum GatewayPublicCommand {
         #[serde(with = "railgun_ui::chain_id")]
         chain_id: u64,
     },
-    RefreshBalances,
+    /// Reads the account only if the desktop still selects it and the chain, and not for an
+    /// `automatic` request while its balance is predicted.
+    RefreshBalances {
+        public_account_uuid: String,
+        #[serde(with = "railgun_ui::chain_id")]
+        chain_id: u64,
+        automatic: bool,
+    },
     RevokePermission {
         permission_id: String,
     },

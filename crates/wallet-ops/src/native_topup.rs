@@ -148,6 +148,24 @@ pub fn native_top_up_primary_recipient_amount_for_fee_mode(
     )
 }
 
+/// What an unshield without a broadcaster fee pays its recipient of the selected token, after
+/// the protocol fee. A top-up's native amount comes on top.
+#[must_use]
+pub fn unshield_recipient_amount_for_fee_mode(
+    selected_token: Address,
+    entered_amount: U256,
+    fee_mode: FeeHandlingMode,
+    native_top_up: Option<&DesktopNativeTopUpPlan>,
+) -> U256 {
+    native_top_up_primary_recipient_amount_for_fee_mode(
+        selected_token,
+        native_top_up.map_or(selected_token, |top_up| top_up.wrapped_native_token),
+        entered_amount,
+        fee_mode,
+        native_top_up.map_or(U256::ZERO, |top_up| top_up.native_amount),
+    )
+}
+
 #[must_use]
 pub(crate) fn native_top_up_wrapped_native_amount_for_net(net_amount: U256) -> U256 {
     if net_amount.is_zero() {

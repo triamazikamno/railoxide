@@ -267,6 +267,8 @@ pub struct PublicAccountBalance {
     pub refreshed_at: Option<SystemTime>,
     /// Block number the account's read reported it was answered at.
     pub observed_block: Option<u64>,
+    /// The balances include a payout added without a read. The account's next read replaces it.
+    pub predicted: bool,
 }
 
 impl PublicAccountBalance {
@@ -274,6 +276,33 @@ impl PublicAccountBalance {
         self.observed_at = None;
         self.refreshed_at = None;
         self.observed_block = None;
+    }
+
+    pub(super) fn includes_block(&self, block: u64) -> bool {
+        self.observed_at.is_some()
+            && self
+                .observed_block
+                .is_some_and(|observed| observed >= block)
+    }
+
+    pub(super) fn add_predicted(&mut self, payouts: &[(PublicBalanceAsset, U256)]) {
+        for (asset, received) in payouts {
+            if let Some(entry) = self
+                .balances
+                .iter_mut()
+                .find(|entry| entry.asset.id == asset.id)
+            {
+                let held = entry.amount.amount().unwrap_or_default();
+                entry.amount = PublicBalanceAmount::Available(held.saturating_add(*received));
+            } else {
+                self.balances.push(PublicBalanceEntry {
+                    asset: asset.clone(),
+                    amount: PublicBalanceAmount::Available(*received),
+                });
+            }
+        }
+        self.invalidate_observation();
+        self.predicted = true;
     }
 }
 

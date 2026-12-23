@@ -344,6 +344,7 @@ fn ui_snapshot_lists_active_accounts_of_the_unlocked_wallet_and_clears_them_on_l
             account_uuid: active.public_account_uuid.clone(),
             total: None,
             assets: Vec::new(),
+            predicted: false,
         }],
         ..GatewayPublicView::default()
     };

@@ -13,7 +13,9 @@ use rand::RngExt as _;
 use wallet_ops::{
     PublicAccountBalance, PublicAssetId, PublicBalanceAmount, PublicBalanceCache,
     PublicBalanceEntry, PublicBalanceRefreshTicket, PublicBalanceSnapshot, TokenAnchorRateCache,
-    refresh_public_balances_at_least, settings::EffectiveTokenRegistry, vault::PublicAccountStatus,
+    public_balance_assets_for_chain_with_registry, refresh_public_balances_at_least,
+    settings::EffectiveTokenRegistry,
+    vault::{PublicAccountMetadata, PublicAccountStatus},
 };
 
 use super::{WalletRoot, format_report_chain, token_display_metadata};
@@ -302,6 +304,7 @@ pub(super) fn public_account_balances_for_chain<'a>(
         .map(|account| account.balances.as_slice())
 }
 
+/// `None` also for a predicted row without balances, whose account was never read.
 pub(super) fn public_account_row_for_chain<'a>(
     snapshot: Option<&'a PublicBalanceSnapshot>,
     chain_id: u64,
@@ -316,12 +319,29 @@ pub(super) fn public_account_row_for_chain<'a>(
             account.account.public_account_uuid.as_str() == public_account_uuid
                 && account.account.status == status
         })
+        .filter(|account| !account.predicted || !account.balances.is_empty())
+}
+
+/// Whether an unshield paid the account on `chain_id` and nothing has read it since.
+pub(super) fn public_account_predicted(
+    snapshot: Option<&PublicBalanceSnapshot>,
+    chain_id: u64,
+    public_account_uuid: &str,
+) -> bool {
+    snapshot
+        .filter(|snapshot| snapshot.chain_id == chain_id)
+        .is_some_and(|snapshot| {
+            snapshot
+                .accounts
+                .iter()
+                .any(|row| row.predicted && row.account.public_account_uuid == public_account_uuid)
+        })
 }
 
 /// The account's row keeps balances from an earlier read, but its latest refresh failed or
-/// was partial, which clears the observation.
+/// was partial, which clears the observation. A predicted row has its own tag instead.
 pub(super) const fn public_row_stale(row: &PublicAccountBalance) -> bool {
-    !row.balances.is_empty() && row.observed_at.is_none()
+    !row.predicted && !row.balances.is_empty() && row.observed_at.is_none()
 }
 
 #[derive(Default)]
@@ -334,7 +354,7 @@ pub(super) struct PublicSectionFreshness {
     pub(super) refreshed_at: Option<SystemTime>,
     /// Some counted row is stale.
     pub(super) stale: bool,
-    /// Some account with no selected-chain row failed its latest refresh.
+    /// Some account with no selected-chain row, or a predicted one, failed its latest refresh.
     pub(super) failed: bool,
 }
 
@@ -350,16 +370,17 @@ pub(super) fn public_section_freshness(
         .iter()
         .filter(|account| account.status == status && account.is_available_on_chain(chain_id))
     {
-        if let Some(row) =
-            public_account_row_for_chain(snapshot, chain_id, &account.public_account_uuid, status)
-        {
+        let row =
+            public_account_row_for_chain(snapshot, chain_id, &account.public_account_uuid, status);
+        if let Some(row) = row {
             freshness.counted += 1;
             freshness.refreshed_at = freshness.refreshed_at.max(row.refreshed_at);
             freshness.stale |= public_row_stale(row);
         } else {
             freshness.not_refreshed += 1;
-            freshness.failed |= failed.contains(&account.public_account_uuid);
         }
+        freshness.failed |=
+            row.is_none_or(|row| row.predicted) && failed.contains(&account.public_account_uuid);
     }
     freshness
 }

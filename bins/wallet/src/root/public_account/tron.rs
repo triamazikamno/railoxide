@@ -467,6 +467,7 @@ impl WalletRoot {
                         observed_at: Some(read.observed_at),
                         refreshed_at: None,
                         observed_block: Some(read.observed_block),
+                        predicted: false,
                     }],
                 }),
                 None,

@@ -42,6 +42,7 @@ fn public_balance_snapshot_for_test(chain_id: u64) -> PublicBalanceSnapshot {
             observed_at: None,
             refreshed_at: None,
             observed_block: None,
+            predicted: false,
             account,
             balances: vec![PublicBalanceEntry {
                 asset: PublicBalanceAsset {
@@ -68,6 +69,7 @@ fn public_native_balance_snapshot_for_test(
                 observed_at: None,
                 refreshed_at: None,
                 observed_block: None,
+                predicted: false,
                 account,
                 balances: vec![PublicBalanceEntry {
                     asset: PublicBalanceAsset {

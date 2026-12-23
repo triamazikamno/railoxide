@@ -30,6 +30,8 @@ impl WalletRoot {
         );
         if tab == WalletTab::Public {
             self.focus_public_account_search_on_render = true;
+            #[cfg(debug_assertions)]
+            self.predict_ui_fixture_payout(cx);
             self.schedule_automatic_public_balance_refresh(cx);
         }
         if tab == WalletTab::Activity {

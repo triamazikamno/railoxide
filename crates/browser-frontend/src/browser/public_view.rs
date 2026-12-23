@@ -39,6 +39,16 @@ pub(super) struct AccountBalances {
     uuid: String,
     total: String,
     pub(super) assets: Vec<AssetBalance>,
+    predicted: bool,
+}
+impl AccountBalances {
+    const fn empty_note(&self) -> &'static str {
+        if self.total.is_empty() || self.predicted {
+            "Balances unavailable. Refresh to load them."
+        } else {
+            "No assets on this network."
+        }
+    }
 }
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct AssetBalance {
@@ -96,12 +106,28 @@ impl PublicView {
                             icon: text_field(value, "icon"),
                         })
                         .collect(),
+                    predicted: flag_field(value, "predicted"),
                 })
                 .collect(),
         }
     }
     pub(super) fn balances(&self, uuid: &str) -> Option<&AccountBalances> {
         self.balances.iter().find(|balance| balance.uuid == uuid)
+    }
+    /// Names the account and chain shown here, so the desktop reads no other one selected since.
+    /// `None` while the account is already being read.
+    fn refresh_command(&self, automatic: bool) -> Option<serde_json::Value> {
+        if self.refreshing {
+            return None;
+        }
+        let account = self.selected_account.as_ref()?;
+        let chain = self.selected_chain?;
+        Some(json!({
+            "type": "refresh_balances",
+            "public_account_uuid": account,
+            "chain_id": chain_json(chain),
+            "automatic": automatic,
+        }))
     }
 }
 pub(super) fn permissions(snapshot: &JsValue) -> Vec<SitePermission> {
@@ -428,8 +454,11 @@ impl GatewayView {
             form.chain
                 .update(cx, |select, cx| select.set_selected_value(id, window, cx));
         }
-        if (new || first_accounts) && !self.accounts.is_empty() && !self.public_view.refreshing {
-            command(&json!({ "type": "refresh_balances" }));
+        if (new || first_accounts)
+            && !self.accounts.is_empty()
+            && let Some(refresh) = self.public_view.refresh_command(true)
+        {
+            command(&refresh);
         }
     }
     fn active_account(&self) -> Option<&ConnectAccount> {
@@ -598,6 +627,9 @@ impl GatewayView {
             body = body.child(note("Could not refresh balances. Try again."));
         }
         if let Some(balances) = balances {
+            if balances.predicted {
+                body = body.child(note("Predicted balance, not read since an unshield"));
+            }
             for asset in &balances.assets {
                 let asset_id = asset.id.clone();
                 body = body.child(
@@ -645,13 +677,10 @@ impl GatewayView {
                 );
             }
             if balances.assets.is_empty() {
-                body = body.child(note(if balances.total.is_empty() {
-                    "Balances unavailable. Refresh to load them."
-                } else {
-                    "No assets on this network."
-                }));
+                body = body.child(note(balances.empty_note()));
             }
         }
+        let refresh = self.public_view.refresh_command(false);
         body.child(
             div()
                 .mt_auto()
@@ -665,7 +694,7 @@ impl GatewayView {
                         .icon(Icon::empty().path(ui::icons::refresh_ccw_icon_path()))
                         .loading(self.public_view.refreshing)
                         .disabled(self.public_view.refreshing)
-                        .on_click(|_, _, _| command(&json!({ "type": "refresh_balances" }))),
+                        .on_click(move |_, _, _| refresh.iter().for_each(command)),
                 )
                 .child(div().flex_1())
                 .child(summon_desktop_button().ghost().small()),

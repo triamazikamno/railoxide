@@ -8,7 +8,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(entry) = self.selected_public_balance_entry() else {
+        let Some(entry) = self.public_max_balance_entry() else {
             return;
         };
         let Some(amount) = entry.amount.amount() else {
@@ -137,8 +137,14 @@ impl WalletRoot {
             public_account_uuid: self.public_form.selected_account_uuid.clone()?,
             profile: self.public_action_quote_route(mode).1,
             fee: self.public_max_fee(mode, cx).ok()?,
-            balance: self.selected_public_balance_entry()?.amount.amount()?,
+            balance: self.public_max_balance_entry()?.amount.amount()?,
         })
+    }
+
+    /// The balance Max may offer: none while it includes a payout no read has confirmed.
+    pub(in crate::root) fn public_max_balance_entry(&self) -> Option<PublicBalanceEntry> {
+        self.selected_public_balance_entry()
+            .filter(|_| !self.selected_public_account_predicted())
     }
 
     /// The Max button spins only while its request's result would still apply.

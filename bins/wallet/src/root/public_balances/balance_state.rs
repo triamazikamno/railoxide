@@ -52,12 +52,43 @@ impl WalletRoot {
             .map(Arc::new);
     }
 
-    /// The listed network's accounts of `status` that a global refresh reads.
+    pub(in crate::root) fn selected_public_account_predicted(&self) -> bool {
+        self.public_form
+            .selected_account_uuid
+            .as_deref()
+            .is_some_and(|uuid| {
+                public_account_predicted(
+                    self.public_balance_snapshot.as_deref(),
+                    self.last_evm_chain,
+                    uuid,
+                )
+            })
+    }
+
+    /// Debug UI fixture: the `predicted` mode pays the first active account 0.5 native token.
+    #[cfg(debug_assertions)]
+    pub(in crate::root) fn predict_ui_fixture_payout(&mut self, cx: &mut Context<'_, Self>) {
+        if !crate::root::private_swap::ui_fixture_predicts_balance() {
+            return;
+        }
+        let account = self.public_accounts.iter().find(|account| {
+            account.status == PublicAccountStatus::Active
+                && account.is_available_on_chain(self.last_evm_chain)
+        });
+        if let Some(account) = account.cloned() {
+            let amount = U256::from(500_000_000_000_000_000_u64);
+            self.predict_public_payout(&[account], &[(PublicAssetId::Native, amount)], None, cx);
+        }
+    }
+
+    /// The listed network's accounts of `status` that a global refresh reads. Reading a
+    /// predicted account beside the others would let the RPC link it to its unshield.
     pub(in crate::root) fn public_global_refresh_ids(
         &self,
         status: PublicAccountStatus,
     ) -> Vec<String> {
         let chain_id = self.listed_public_chain();
+        let snapshot = self.listed_public_snapshot();
         self.listed_public_accounts()
             .iter()
             .filter(|account| {
@@ -67,6 +98,7 @@ impl WalletRoot {
                         .ui_state
                         .public_refresh_excluded
                         .contains(&account.public_account_uuid)
+                    && !public_account_predicted(snapshot, chain_id, &account.public_account_uuid)
             })
             .map(|account| account.public_account_uuid.clone())
             .collect()

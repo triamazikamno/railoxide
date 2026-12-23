@@ -422,12 +422,16 @@ pub(in crate::root) fn self_broadcast_native_balance_label(
     {
         return "Not fetched".to_owned();
     }
+    let predicted = public_account_predicted(snapshot, chain_id, public_account_uuid);
     match self_broadcast_native_balance_entry(snapshot, chain_id, public_account_uuid) {
         Some(entry) if matches!(entry.amount, PublicBalanceAmount::Available(_)) => format!(
-            "{} {}",
+            "{} {}{}",
             public_balance_amount_label(&entry.amount, entry.asset.decimals),
-            native_token_display_label(chain_id)
+            native_token_display_label(chain_id),
+            if predicted { " (predicted)" } else { "" }
         ),
+        // An unshield paid another asset to an account that was never read.
+        None if predicted => "Not fetched".to_owned(),
         // The native read failed.
         _ => "unavailable".to_owned(),
     }

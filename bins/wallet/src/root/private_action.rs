@@ -81,7 +81,9 @@ use super::private_broadcaster::{
 };
 use super::public_account::public_account_display_label;
 use super::public_action::public_action_protocol_fee_label;
-use super::public_balances::{public_account_balances_for_chain, public_balance_entry_for_chain};
+use super::public_balances::{
+    public_account_balances_for_chain, public_account_predicted, public_balance_entry_for_chain,
+};
 use super::public_broadcaster::resolve_selected_public_broadcaster_fee_token;
 use super::public_broadcaster_cost::{
     public_broadcaster_cost_status, render_public_broadcaster_cost_estimate,
@@ -127,6 +129,7 @@ mod render_forms;
 mod render_helpers;
 mod self_broadcast;
 mod types;
+mod unshield_payout;
 
 pub(super) use delivery::*;
 #[cfg(test)]
@@ -140,3 +143,4 @@ pub(super) use recipient_picker::*;
 pub(super) use render_helpers::*;
 pub(super) use self_broadcast::*;
 pub(super) use types::*;
+pub(super) use unshield_payout::*;

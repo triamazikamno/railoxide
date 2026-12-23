@@ -81,6 +81,8 @@ pub(super) use ui_fixture::locked_sell_value as ui_fixture_locked_sell_value;
 pub(super) use ui_fixture::native_top_up_plan as ui_fixture_native_top_up_plan;
 #[cfg(debug_assertions)]
 pub(super) use ui_fixture::ppoi as ui_fixture_ppoi;
+#[cfg(debug_assertions)]
+pub(super) use ui_fixture::predicts_balance as ui_fixture_predicts_balance;
 pub(super) use ui_fixture::refund_dialog_state as ui_fixture_refund_dialog_state;
 #[cfg(debug_assertions)]
 pub(super) use ui_fixture::refund_step_inputs as ui_fixture_refund_step_inputs;

@@ -315,6 +315,49 @@ fn wrapped_native_top_up_report_amounts_match_combined_private_spend() {
 }
 
 #[test]
+fn unshield_recipient_amount_matches_the_reported_amount_without_a_fee() {
+    let wrapped_native = wrapped_native_token_for_chain(1).expect("weth");
+    let entered = uint!(1_000_000_000_000_000_001_U256);
+    let native_amount = uint!(3_000_000_000_000_000_U256);
+    let top_up = DesktopNativeTopUpPlan {
+        recipient: address(0x53),
+        wrapped_native_token: wrapped_native,
+        native_amount,
+        wrapped_native_amount: native_top_up_wrapped_native_amount(native_amount),
+    };
+    for token in [wrapped_native, address(0x57)] {
+        for fee_mode in [
+            FeeHandlingMode::DeductFromAmount,
+            FeeHandlingMode::AddToAmount,
+        ] {
+            for top_up in [None, Some(&top_up)] {
+                let split = public_broadcaster_amount_split_for_tokens_and_protocol(
+                    entered,
+                    U256::ZERO,
+                    fee_mode,
+                    true,
+                    RAILGUN_PROTOCOL_FEE_BPS,
+                )
+                .expect("split without a broadcaster fee");
+                let reported = public_broadcaster_reported_amounts(
+                    token,
+                    token,
+                    split,
+                    RAILGUN_PROTOCOL_FEE_BPS,
+                    top_up,
+                );
+                assert_eq!(
+                    unshield_recipient_amount_for_fee_mode(token, entered, fee_mode, top_up),
+                    reported.recipient_amount,
+                    "{token} {fee_mode:?} top-up: {}",
+                    top_up.is_some()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn native_top_up_primary_recipient_amount_for_fee_mode_reports_protocol_net() {
     let token = address(0x57);
     let wrapped_native = wrapped_native_token_for_chain(1).expect("weth");

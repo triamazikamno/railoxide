@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use alloy::primitives::U256;
 use rand::RngExt as _;
@@ -129,6 +129,42 @@ impl Namespace {
             minimum: self.minimum,
         }
     }
+
+    /// Whether `payouts` were added to `account`'s row, which is created if it has none. Not
+    /// when the row was observed at `included_in` or later.
+    fn predict(
+        &mut self,
+        account: &PublicAccountMetadata,
+        payouts: &[(PublicBalanceAsset, U256)],
+        included_in: Option<u64>,
+    ) -> bool {
+        let snapshot = self.snapshot.get_or_insert_with(|| PublicBalanceSnapshot {
+            chain_id: self.scope.chain_id(),
+            refreshed_at: SystemTime::now(),
+            accounts: Vec::new(),
+        });
+        let index = snapshot
+            .accounts
+            .iter()
+            .position(|row| row.account.public_account_uuid == account.public_account_uuid)
+            .unwrap_or_else(|| {
+                snapshot.accounts.push(PublicAccountBalance {
+                    account: account.clone(),
+                    balances: Vec::new(),
+                    observed_at: None,
+                    refreshed_at: None,
+                    observed_block: None,
+                    predicted: false,
+                });
+                snapshot.accounts.len() - 1
+            });
+        let row = &mut snapshot.accounts[index];
+        if included_in.is_some_and(|block| row.includes_block(block)) {
+            return false;
+        }
+        row.add_predicted(payouts);
+        true
+    }
 }
 
 /// Requires a non-empty `ids`.
@@ -247,16 +283,35 @@ impl PublicBalanceCache {
     /// Panics if the cache mutex is poisoned.
     #[must_use]
     pub fn is_current_refresh(&self, ticket: &PublicBalanceRefreshTicket) -> bool {
+        self.is_active(ticket.scope.chain_id(), ticket.generation, &ticket.identity)
+    }
+
+    /// `is_current_refresh` for the task that reads `ticket`, which doesn't hold the ticket.
+    ///
+    /// # Panics
+    /// The returned check panics if the cache mutex is poisoned.
+    pub fn refresh_check(
+        &self,
+        ticket: &PublicBalanceRefreshTicket,
+    ) -> impl Fn() -> bool + Send + 'static + use<> {
+        let cache = self.clone();
+        let chain_id = ticket.scope.chain_id();
+        let generation = ticket.generation;
+        let identity = Arc::clone(&ticket.identity);
+        move || cache.is_active(chain_id, generation, &identity)
+    }
+
+    fn is_active(&self, chain_id: u64, generation: u64, identity: &Arc<()>) -> bool {
         self.namespaces
             .lock()
             .expect("public balance cache poisoned")
-            .get(&ticket.scope.chain_id())
+            .get(&chain_id)
             .is_some_and(|entry| {
-                entry.generation == ticket.generation
+                entry.generation == generation
                     && entry
                         .active
                         .as_ref()
-                        .is_some_and(|(active, _)| Arc::ptr_eq(active, &ticket.identity))
+                        .is_some_and(|(active, _)| Arc::ptr_eq(active, identity))
             })
     }
 
@@ -599,6 +654,48 @@ impl PublicBalanceCache {
         if queue {
             entry.queued.insert(account.public_account_uuid.clone());
         }
+    }
+
+    /// Add `payouts` to the balances of `accounts` without reading them. A row observed at
+    /// `included_in` or later already holds the payout and stays as it is.
+    ///
+    /// The predicted accounts leave the queue. If the in-flight ticket reads one of them, it is
+    /// cleared without queuing its account again, and the next queued account's ticket is returned.
+    ///
+    /// # Panics
+    /// Panics if the cache mutex is poisoned.
+    #[must_use]
+    pub fn predict_payout(
+        &self,
+        scope: &PublicBalanceScope,
+        accounts: &[PublicAccountMetadata],
+        payouts: &[(PublicBalanceAsset, U256)],
+        included_in: Option<u64>,
+    ) -> Option<PublicBalanceRefreshTicket> {
+        let mut namespaces = self
+            .namespaces
+            .lock()
+            .expect("public balance cache poisoned");
+        let entry = namespaces.get_mut(&scope.chain_id())?;
+        if !entry.scope.matches(scope) {
+            return None;
+        }
+        let predicted: BTreeSet<_> = accounts
+            .iter()
+            .filter(|account| account.is_scoped_to_wallet(&scope.wallet_uuid))
+            .filter(|account| entry.predict(account, payouts, included_in))
+            .map(|account| account.public_account_uuid.clone())
+            .collect();
+        entry.queued.retain(|id| !predicted.contains(id));
+        if entry
+            .active
+            .as_ref()
+            .is_none_or(|(_, ids)| ids.is_disjoint(&predicted))
+        {
+            return None;
+        }
+        entry.active = None;
+        (!entry.queued.is_empty()).then(|| entry.start_queued(&mut self.rng()))
     }
 
     /// # Panics

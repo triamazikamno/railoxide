@@ -142,6 +142,7 @@ fn public_account_usd_total_label_sums_priced_balances() {
             observed_at: None,
             refreshed_at: None,
             observed_block: None,
+            predicted: false,
             account,
             balances: vec![
                 PublicBalanceEntry {
@@ -189,6 +190,7 @@ fn public_account_usd_total_label_omits_unpriced_and_unavailable_balances() {
             observed_at: None,
             refreshed_at: None,
             observed_block: None,
+            predicted: false,
             account,
             balances: vec![
                 PublicBalanceEntry {

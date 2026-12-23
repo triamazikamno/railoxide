@@ -917,8 +917,11 @@ chrome.runtime.onConnect.addListener(port => {
         value = { type: input.type, public_account_uuid: input.public_account_uuid };
       } else if (input.type === 'select_chain' && uiSnapshot.chains?.some(chain => chain.id === input.chain_id)) {
         value = { type: input.type, chain_id: input.chain_id };
-      } else if (input.type === 'refresh_balances') {
-        value = { type: input.type };
+      } else if (input.type === 'refresh_balances' && typeof input.automatic === 'boolean' &&
+          uiSnapshot.accounts.some(account => account.uuid === input.public_account_uuid) &&
+          uiSnapshot.chains?.some(chain => chain.id === input.chain_id)) {
+        value = { type: input.type, public_account_uuid: input.public_account_uuid, chain_id: input.chain_id,
+          automatic: input.automatic };
       } else if (input.type === 'draft') {
         const draft = input.command;
         if (!draft || typeof draft.action !== 'string') return;

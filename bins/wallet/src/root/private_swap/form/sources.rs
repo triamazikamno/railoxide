@@ -37,19 +37,22 @@ impl PrivateSwapsView {
             .filter(|account| wallet.is_some_and(|wallet| account.is_active_for_wallet(wallet)))
             .filter(|account| !matches!(account.source, PublicAccountSource::ExecutorDerived(_)))
             .map(|account| {
-                // An account whose balances are read holds none of a token they don't list.
-                let balance = crate::root::public_balances::public_account_balances_for_chain(
+                // An account whose balances are read holds none of a token they don't list. A
+                // predicted row may never have been read.
+                let balance = crate::root::public_balances::public_account_row_for_chain(
                     root.public_balance_snapshot.as_deref(),
                     self.origin_chain_id,
                     &account.public_account_uuid,
                     account.status,
                 )
-                .and_then(|balances| {
-                    let entry = balances
+                .and_then(|row| {
+                    let entry = row
+                        .balances
                         .iter()
                         .find(|entry| entry.asset.id.token_address().unwrap_or_default() == sell);
                     let Some(entry) = entry else {
-                        return Some(format!("0 {}", self.token_symbol(sell, cx)));
+                        return (!row.predicted)
+                            .then(|| format!("0 {}", self.token_symbol(sell, cx)));
                     };
                     // A balance the read failed for stays unavailable.
                     entry.amount.amount().map(|_| {

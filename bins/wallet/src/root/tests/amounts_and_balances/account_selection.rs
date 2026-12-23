@@ -345,7 +345,7 @@ fn self_broadcast_native_balance_label_separates_not_fetched_failed_and_amount()
         public_account_for_search_with_uuid("public-1", Some("Funded"), Address::from([0x11; 20]));
     let failed =
         public_account_for_search_with_uuid("public-2", Some("Failed"), Address::from([0x22; 20]));
-    let snapshot = public_native_balance_snapshot_for_test(
+    let mut snapshot = public_native_balance_snapshot_for_test(
         1,
         vec![
             (funded, PublicBalanceAmount::Available(U256::from(5_u64))),
@@ -369,6 +369,18 @@ fn self_broadcast_native_balance_label_separates_not_fetched_failed_and_amount()
     );
     assert_eq!(
         self_broadcast_native_balance_label(Some(&snapshot), 1, "missing"),
+        "Not fetched"
+    );
+
+    snapshot.accounts[0].predicted = true;
+    assert_eq!(
+        self_broadcast_native_balance_label(Some(&snapshot), 1, "public-1"),
+        format!("{amount} ETH (predicted)")
+    );
+    // The unshield paid a token, and the native balance was never read.
+    snapshot.accounts[0].balances[0].asset.id = PublicAssetId::Erc20(Address::from([0x33; 20]));
+    assert_eq!(
+        self_broadcast_native_balance_label(Some(&snapshot), 1, "public-1"),
         "Not fetched"
     );
 }

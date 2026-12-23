@@ -74,7 +74,7 @@ impl DappProvider {
                 }
                 return Some(command);
             }
-            GatewayPublicCommand::RefreshBalances => {
+            GatewayPublicCommand::RefreshBalances { .. } => {
                 return Some(command);
             }
             GatewayPublicCommand::RevokePermission { permission_id }

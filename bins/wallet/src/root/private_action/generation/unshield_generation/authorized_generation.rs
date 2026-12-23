@@ -348,6 +348,16 @@ impl WalletRoot {
         };
         let chain_id = asset.chain_id;
         let token = asset.token;
+        let submitted = SubmittedUnshield {
+            chain_id,
+            token,
+            amount,
+            fee_mode,
+            unwrap,
+            native_top_up,
+            recipient,
+            gas_payer: self_broadcast_payer.as_ref().map(|payer| payer.address),
+        };
         let join = match delivery_mode {
             DeliveryMode::ManualCalldata => {
                 let request = DesktopUnshieldCalldataRequest {
@@ -552,9 +562,7 @@ impl WalletRoot {
                 let mut sponsored_progress_outcome = None;
                 let mut progress_error = None;
                 let mut clear_spend_authorization = false;
-                let mut refresh_public_account = None;
-                let visible_public_account =
-                    root.unshield_delivery_visible_public_account(chain_id, recipient);
+                let mut payout = None;
                 {
                     let Some(form) = root.unshield_forms.get_mut(&key) else {
                         return;
@@ -568,33 +576,7 @@ impl WalletRoot {
                     form.generating = false;
                     match result {
                         Ok(result) => {
-                            refresh_public_account = match &result {
-                                UnshieldResult::PublicBroadcaster(result)
-                                    if matches!(
-                                        result.result,
-                                        PublicBroadcasterResultKind::Submitted { .. }
-                                    ) =>
-                                {
-                                    visible_public_account
-                                }
-                                UnshieldResult::SelfBroadcast(result)
-                                    if result
-                                        .tx
-                                        .receipt()
-                                        .is_some_and(|receipt| receipt.receipt.status) =>
-                                {
-                                    visible_public_account
-                                }
-                                UnshieldResult::Sponsored(result)
-                                    if result
-                                        .outcome
-                                        .receipt()
-                                        .is_some_and(|receipt| receipt.receipt.status) =>
-                                {
-                                    visible_public_account
-                                }
-                                _ => None,
-                            };
+                            payout = submitted.payout(&result);
                             if let UnshieldResult::PublicBroadcaster(result) = &result {
                                 progress_result = Some((**result).clone());
                                 form.input_pin =
@@ -645,9 +627,8 @@ impl WalletRoot {
                 {
                     root.debounce_sponsored_funding_estimate(DeliveryFormKind::Unshield, key, cx);
                 }
-                if let Some(account) = refresh_public_account {
-                    root.http.rpc_broker().invalidate_block(chain_id);
-                    root.schedule_account_public_balance_refresh(chain_id, [account], None, cx);
+                if let Some(payout) = &payout {
+                    root.apply_unshield_payout(&submitted, payout, cx);
                 }
                 if let Some(result) = progress_result {
                     root.finish_private_broadcaster_progress(

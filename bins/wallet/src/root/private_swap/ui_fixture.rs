@@ -3,7 +3,8 @@
 //! cancelled preparation and delivery to a non-EVM network, at the Stealth accounts inspector, at the refund dialog of a blocked
 //! Shield, at a private Send's broadcaster progress and review, at a finished sponsored Send's
 //! progress, at the rows of the UTXO table,
-//! at the privacy hints of Shield and Unshield, at the Pool tab, and at a hardware wallet's
+//! at the privacy hints of Shield and Unshield, at the Pool tab, at a Public account's
+//! predicted balance, and at a hardware wallet's
 //! Derive from private dialog and Ledger unlock warnings without a device: it opens
 //! them on a scratch wallet without private
 //! funds and holds a chosen state on screen. It is compiled only with `debug_assertions`, and
@@ -329,6 +330,10 @@
 //!   native token when the wallet holds nothing it can unshield, so the form's Output toggle
 //!   and gas top-up can be looked at. The network's private session must be started. Nothing
 //!   about the asset is real, so its estimates and Unshield fail.
+//! - `predicted` adds 0.5 of the selected EVM network's native token to the first active Public
+//!   account each time the Public tab is opened, as an unshield to that account would. Its row
+//!   shows the Predicted tag until its balance is read, by its own refresh or by opening an
+//!   action on it, which are the wallet's own. With one active account Refresh is disabled.
 //! - `max:fragmented` and `max:locked` let the Private tab's Send and Unshield offer a
 //!   stand-in 12.345678901234567891 of the network's wrapped native token, with its icon, whose
 //!   Max is 7.123456789012345678, when the wallet holds nothing it can spend. Swap is offered
@@ -782,6 +787,7 @@ enum Mode {
     SpendReview(ReviewExample),
     UpdateCheck(UpdateCheck),
     Logs,
+    Predicted,
     FirstStartOldNotice,
     WalletConnect(WalletConnectFixture),
 }

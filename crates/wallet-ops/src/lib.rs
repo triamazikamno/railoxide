@@ -234,7 +234,7 @@ pub use native_topup::{
     native_top_up_primary_recipient_amount_for_fee_mode,
     native_top_up_required_wrapped_native_amount,
     native_top_up_required_wrapped_native_amount_for_fee_mode, native_top_up_wrapped_native_amount,
-    sponsored_unshield_additional_wrapped_native_spend,
+    sponsored_unshield_additional_wrapped_native_spend, unshield_recipient_amount_for_fee_mode,
 };
 pub(crate) use native_topup::{
     native_top_up_net_after_protocol_fee, native_top_up_wrapped_native_amount_for_net,
@@ -277,10 +277,10 @@ pub use public_wallet::{
     prepare_native_shield, prepare_native_shield_max, project_public_action_fee,
     public_action_maximum_gas_cost_is_significant, public_action_replacement_bumped_fee,
     public_action_reviewed_gas_limits, public_balance_assets_for_chain,
-    public_balance_refresh_interval_secs, public_native_action_gas_reserve,
-    public_native_action_gas_units, public_native_action_gas_units_from_walletconnect_intent,
-    public_shield_protocol_fee_amount, public_shield_recipient,
-    public_walletconnect_operation_gas_limit, quote_public_action_gas_fee,
+    public_balance_assets_for_chain_with_registry, public_balance_refresh_interval_secs,
+    public_native_action_gas_reserve, public_native_action_gas_units,
+    public_native_action_gas_units_from_walletconnect_intent, public_shield_protocol_fee_amount,
+    public_shield_recipient, public_walletconnect_operation_gas_limit, quote_public_action_gas_fee,
     quote_public_action_gas_fee_bundle_with_profile, quote_public_action_gas_fee_with_profile,
     quote_public_action_gas_fee_with_reads, refresh_public_balances,
     refresh_public_balances_at_least, resolve_public_action_gas_fee, resolve_public_ens_recipient,

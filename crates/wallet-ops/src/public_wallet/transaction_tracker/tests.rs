@@ -28,6 +28,7 @@ fn observation(
             observed_at: Some(Instant::now()),
             refreshed_at: None,
             observed_block: Some(block.number),
+            predicted: false,
         }],
     }
 }

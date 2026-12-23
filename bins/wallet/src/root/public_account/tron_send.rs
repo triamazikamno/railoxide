@@ -1651,6 +1651,7 @@ mod ui_fixture {
             observed_at: Some(Instant::now()),
             refreshed_at: Some(refreshed_at),
             observed_block: Some(BLOCK),
+            predicted: false,
         }
     }
 

@@ -134,6 +134,8 @@ async fn balance_refresh_pins_one_account_to_its_route_block_number() {
         FailedToken,
         // The first two-member aggregate answers -32000, so the broker splits it.
         Reduced,
+        // A prediction drops the account's ticket while the block number is pending.
+        Predicted,
     }
     let account = PublicAccountMetadata {
         public_account_uuid: "public-1".to_string(),
@@ -169,12 +171,26 @@ async fn balance_refresh_pins_one_account_to_its_route_block_number() {
         Case::BelowMinimum,
         Case::FailedToken,
         Case::Reduced,
+        Case::Predicted,
     ] {
         let minimum = match case {
             Case::Accepted => Some(BLOCK),
             Case::BelowMinimum => Some(BLOCK + 1),
-            Case::FailedToken | Case::Reduced => None,
+            Case::FailedToken | Case::Reduced | Case::Predicted => None,
         };
+        let http = HttpContext::direct_for_tests();
+        let cache = PublicBalanceCache::default();
+        let scope = PublicBalanceScope::new(
+            "wallet-1".to_string(),
+            1,
+            http.rpc_broker(),
+            RpcChainRoute::new(1, Vec::<Url>::new()),
+        );
+        cache.set_scope(scope.clone());
+        let ticket = cache.begin_refresh(&scope, ["public-1"]).unwrap();
+        let is_current = cache.refresh_check(&ticket);
+        let predict = matches!(case, Case::Predicted);
+        let paid = account.clone();
         let fail_token = matches!(case, Case::FailedToken);
         let reduce = Arc::new(AtomicBool::new(matches!(case, Case::Reduced)));
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -183,6 +199,10 @@ async fn balance_refresh_pins_one_account_to_its_route_block_number() {
             Arc::new(move |request| {
                 recorded.lock().unwrap().push(request.clone());
                 if request["method"] == "eth_blockNumber" {
+                    if predict {
+                        let paid = std::slice::from_ref(&paid);
+                        assert!(cache.predict_payout(&scope, paid, &[], None).is_none());
+                    }
                     return json!({"jsonrpc": "2.0", "id": request["id"], "result": "0xa"});
                 }
                 let members = aggregated_calls_for_test(&request);
@@ -217,11 +237,17 @@ async fn balance_refresh_pins_one_account_to_its_route_block_number() {
         )
         .await;
         let chain = effective_chain_for_rpc(endpoint.as_str(), 0);
-        let http = HttpContext::direct_for_tests();
         let started = Instant::now();
-        let result =
-            refresh_public_balances_at_least(1, &account, &chain, Some(&registry), &http, minimum)
-                .await;
+        let result = refresh_public_balances_at_least(
+            1,
+            &account,
+            &chain,
+            Some(&registry),
+            &http,
+            minimum,
+            is_current,
+        )
+        .await;
         let calls = calls.lock().unwrap();
         // The route's block number comes first, then the balances pinned to it.
         assert_eq!(calls[0]["method"], "eth_blockNumber");
@@ -236,8 +262,8 @@ async fn balance_refresh_pins_one_account_to_its_route_block_number() {
             }));
         }
         match case {
-            Case::BelowMinimum => {
-                assert!(result.is_err(), "a number below the minimum is not current");
+            Case::BelowMinimum | Case::Predicted => {
+                assert!(result.is_err(), "the read is no longer current");
                 assert!(balance_calls.is_empty(), "no balance read is sent");
             }
             Case::Accepted | Case::Reduced => {
@@ -293,9 +319,11 @@ async fn balance_refresh_pins_one_account_to_its_route_block_number() {
     let chain = effective_chain_for_rpc(endpoint.as_str(), 0);
     let http = http_context_for_route(WalletNetworkMode::Tor, "tor");
     assert!(
-        refresh_public_balances_at_least(1, &account, &chain, Some(&registry), &http, None)
-            .await
-            .is_err()
+        refresh_public_balances_at_least(1, &account, &chain, Some(&registry), &http, None, || {
+            true
+        })
+        .await
+        .is_err()
     );
     assert!(calls.lock().unwrap().is_empty());
     server.abort();

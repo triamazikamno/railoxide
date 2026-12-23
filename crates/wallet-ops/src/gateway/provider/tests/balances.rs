@@ -49,6 +49,7 @@ fn seed_balance(
                         observed_at: Some(observed_at.into_std()),
                         refreshed_at: None,
                         observed_block: Some(10),
+                        predicted: false,
                     }],
                 })
             )

@@ -197,7 +197,7 @@ impl WalletRoot {
                 snapshot
                     .accounts
                     .iter()
-                    .find(|entry| entry.account == account)
+                    .find(|entry| entry.account == account && !entry.predicted)
             })
             .ok_or("Refresh balances before preparing a transaction")?;
         let entry = balances

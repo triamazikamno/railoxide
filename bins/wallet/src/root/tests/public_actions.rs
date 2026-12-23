@@ -781,6 +781,119 @@ fn max_spinner_follows_the_request_whose_result_still_applies(cx: &mut gpui::Tes
         "an earlier balance's Max applied"
     );
 
+    // So does an unshield's payout to the account, until its balance is read.
+    let (tx, finished) = start_max(false, cx);
+    assert!(max_spinning(cx));
+    root.update_in(cx, |root, _, _| {
+        let snapshot = Arc::make_mut(root.public_balance_snapshot.as_mut().unwrap());
+        for balance in &mut snapshot.accounts {
+            balance.predicted = true;
+        }
+    });
+    assert!(!max_spinning(cx), "a predicted balance's Max kept spinning");
+    tx.send(()).unwrap();
+    wait_for(&finished, cx);
+    assert_eq!(
+        finished.get(),
+        Some(false),
+        "a predicted balance's Max applied"
+    );
+
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[gpui::test]
+fn opening_an_action_reads_a_predicted_account_before_it_offers_max(cx: &mut gpui::TestAppContext) {
+    let path = temp_wallet_db_root("public-action-predicted");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = operation_test_root(
+        cx,
+        &path,
+        &runtime,
+        reqwest::Url::parse("http://127.0.0.1:1").unwrap(),
+        ALL_ROLES,
+    );
+    // Reads account 0's native and token balances.
+    let token = PublicAssetId::Erc20(Address::repeat_byte(42));
+    let read = |root: &mut WalletRoot, cx: &mut gpui::Context<'_, WalletRoot>| {
+        root.publish_gateway_desktop_state();
+        let scope = root.current_public_balance_scope(1).unwrap();
+        let ticket = root
+            .public_balance_cache
+            .begin_refresh(&scope, ["account-0"])
+            .unwrap();
+        let row = PublicAccountBalance {
+            account: root.public_accounts[0].clone(),
+            balances: [PublicAssetId::Native, token]
+                .map(|id| PublicBalanceEntry {
+                    asset: PublicBalanceAsset {
+                        id,
+                        symbol: "TEST".to_owned(),
+                        decimals: 18,
+                    },
+                    amount: PublicBalanceAmount::Available(uint!(1_000_000_000_000_000_000_U256)),
+                })
+                .into(),
+            observed_at: Some(std::time::Instant::now()),
+            refreshed_at: None,
+            observed_block: Some(10),
+            predicted: false,
+        };
+        let snapshot = PublicBalanceSnapshot {
+            chain_id: 1,
+            refreshed_at: SystemTime::now(),
+            accounts: vec![row],
+        };
+        root.apply_public_balance_refresh_result(ticket, Ok(Ok(snapshot)), None, cx);
+    };
+    // Clicks Max and returns the amount it entered.
+    let max = |cx: &mut gpui::VisualTestContext| {
+        root.update_in(cx, |root, window, cx| {
+            root.set_public_action_amount_to_max(PublicActionMode::Send, window, cx);
+            root.public_form
+                .send_amount_input
+                .read(cx)
+                .value()
+                .to_string()
+        })
+    };
+
+    root.update_in(cx, |root, window, cx| {
+        read(root, cx);
+        root.open_public_action_dialog(Arc::from("account-0"), token, window, cx);
+        assert!(root.public_refreshing_accounts().is_empty());
+        let paid = root.public_accounts[..2].to_vec();
+        root.predict_public_payout(&paid, &[(PublicAssetId::Native, U256::from(1))], None, cx);
+        root.open_public_action_dialog(Arc::from("account-0"), token, window, cx);
+        assert_eq!(
+            root.public_refreshing_accounts(),
+            ["account-0".to_owned()].into()
+        );
+        root.set_public_action_mode(PublicActionMode::Send, window, cx);
+    });
+    assert_eq!(max(cx), "");
+    cx.run_until_parked();
+    runtime.block_on(tokio::time::sleep(Duration::from_secs(60)));
+    cx.run_until_parked();
+    assert_eq!(
+        root.read_with(cx, |root, _| root.public_failed_accounts()),
+        ["account-0".to_owned()].into()
+    );
+    assert_eq!(max(cx), "", "a failed read offers no Max");
+    root.update(cx, read);
+    assert_eq!(max(cx), "1");
+
+    // Let the dialogs' gas quotes fail before the runtime goes away.
+    cx.run_until_parked();
+    runtime.block_on(tokio::time::sleep(Duration::from_secs(60)));
     cx.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();

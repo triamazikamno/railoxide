@@ -13,7 +13,7 @@ impl WalletRoot {
         let mode = self.public_form.action_mode;
         let account = self.selected_public_account();
         let selected_asset = self.public_form.selected_asset;
-        let balance_entry = self.selected_public_balance_entry();
+        let balance_entry = self.public_max_balance_entry();
         let asset_label = selected_asset.map_or_else(
             || "selected asset".to_string(),
             |asset| {

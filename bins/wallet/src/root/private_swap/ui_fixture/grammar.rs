@@ -18,6 +18,7 @@ fn parse_keyword(value: &str) -> Option<Mode> {
         "ppoi" => Mode::Ppoi,
         "activity" => Mode::Activity,
         "logs" => Mode::Logs,
+        "predicted" => Mode::Predicted,
         "walletconnect-request" => Mode::WalletConnect(WalletConnectFixture::Approval),
         "walletconnect-typed-data" => Mode::WalletConnect(WalletConnectFixture::TypedData),
         "walletconnect-flood" => Mode::WalletConnect(WalletConnectFixture::Flood),

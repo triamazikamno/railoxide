@@ -57,13 +57,15 @@ Token metadata is built in or user-configured. Price anchors for evaluating tran
 
 When RailOxide refreshes a Public account's balances, it queries every token set up for that chain. In built-in Tor mode, each account is read over its own circuit, except on endpoints set to Direct. Accounts are read in random order with short random pauses, which makes linking them by timing harder but not impossible. If a balance read goes to an endpoint set to Direct, that provider sees your IP address and can link it to the accounts it reads. The built-in token list is the same in every RailOxide wallet. Whether you added a custom token in Settings or approved a dapp's request to watch it, the same token list applies across wallets in the profile. An RPC provider that sees that token queried for several accounts on the chain can use it to link them. A dapp can propose a token no one else uses for this purpose, but it learns nothing unless it works with the RPC provider.
 
+When you unshield to one of your own Public accounts, the wallet adds the amount to that account's balance instead of reading it, and marks the balance as predicted. Refresh, Fetch balances and Auto then skip the account, and opening the browser extension doesn't read it. The next read comes when you act on the account, such as refreshing it or opening Send or Shield for it in the desktop app. If the account also paid the gas for the unshield, the wallet reads it right away. If you switch networks before the result arrives, the wallet predicts nothing, and a later refresh reads the account. Predictions aren't saved, so after a restart or a wallet switch Refresh and Auto include the account again. Refreshing the account or spending from it soon after the unshield still shows the RPC provider its address at that time. If you connect your own node, public RPCs don't get these balance reads.
+
 Self-broadcast and public-account actions may preflight or submit against multiple configured RPC providers for reliability. Each selected provider can observe the public transaction metadata it receives.
 
 Artifact gateways can observe artifact downloads, including timing and requested artifact paths. With the recommended Tor or proxy modes, those requests are routed through the selected network path. In direct mode, gateways can also observe your network address.
 
 ## Connecting Your Own Node
 
-A public RPC sees which Public addresses you check on a chain, and when. If you unshield to an address and check its balance soon after, the timing can link that address to your private transaction. It can also link your Public addresses to each other. Tor hides your IP address but not this timing.
+A public RPC sees which Public addresses you check on a chain, and when. If you unshield to an address and check its balance soon after, the timing can link that address to your private transaction. For one of your own Public accounts the wallet usually shows a predicted balance instead of reading it, but refreshing or spending from that account soon after has the same effect. Checking several addresses can also link your Public addresses to each other. Tor hides your IP address but not this timing.
 
 If you run a node, select **Connect your own node** in first-start setup or in a chain's settings. It works for each chain separately and does this:
 
