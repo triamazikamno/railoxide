@@ -234,7 +234,7 @@ pub(in crate::root) fn unshield_public_broadcaster_estimate_input_error(
     asset: &UnshieldAsset,
 ) -> Option<String> {
     let recipient = recipient.trim();
-    if !recipient.is_empty() && recipient.parse::<Address>().is_err() {
+    if !recipient.is_empty() && parse_address(recipient).is_none() {
         return Some("Enter a valid public EVM recipient address".to_string());
     }
     private_action_amount_input_error(amount_raw, asset, parse_unshield_amount)

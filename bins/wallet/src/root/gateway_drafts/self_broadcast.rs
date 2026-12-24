@@ -571,9 +571,8 @@ impl WalletRoot {
                 asset.max_batched
             }
             GatewayPrivateDraftKind::Unshield => {
-                recipient
-                    .parse::<Address>()
-                    .map_err(|_| eyre::eyre!("Enter a public recipient"))?;
+                parse_address(&recipient)
+                    .ok_or_else(|| eyre::eyre!("Enter a valid public EVM recipient address"))?;
                 crate::root::unshield_max_entered_amount_for_mode(asset.max_batched, fee_mode)
             }
         };
@@ -1020,6 +1019,51 @@ mod tests {
             record.estimated_at = Some(Instant::now());
             key
         }
+    }
+
+    #[gpui::test]
+    fn a_self_broadcast_unshield_draft_refuses_a_recipient_with_a_wrong_checksum(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (root, cx) = crate::root::tests::wallet_view_root(directory.path(), &runtime, cx);
+        let (store, session) =
+            crate::root::tests::start_ready_session(&root, directory.path(), &runtime, cx);
+        let execution = GatewayDraftExecution::private("draft".into());
+        root.update_in(cx, |root, window, cx| {
+            root.install_gateway_test_send(&execution, "account-1", window, cx);
+            let payload = root.gateway.drafts.borrow().records["peer"]
+                .view
+                .input
+                .clone();
+            let GatewayDraftPayload::Private(mut input) = payload else {
+                panic!("a private draft");
+            };
+            input.kind = GatewayPrivateDraftKind::Unshield;
+            let prepare = |recipient: &str| {
+                root.prepare_gateway_self_broadcast(&input, recipient.into())
+                    .map(|(prepared, _)| prepared.recipient)
+                    .map_err(|error| error.to_string())
+            };
+            let correct = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+            assert_eq!(prepare(correct).as_deref(), Ok(correct));
+            assert_eq!(
+                prepare("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96046"),
+                Err("Enter a valid public EVM recipient address".into())
+            );
+        });
+        cx.update(|window, _| window.remove_window());
+        drop(root);
+        cx.run_until_parked();
+        runtime.block_on(async {
+            session.stop().await.unwrap();
+            store.shutdown().await;
+        });
     }
 
     #[tokio::test]

@@ -515,10 +515,13 @@ fn public_broadcaster_estimate_validation_reports_invalid_unshield_recipient() {
         icon_path: None,
     };
 
-    assert_eq!(
-        unshield_public_broadcaster_estimate_input_error("not-0x", "1", &asset),
-        Some("Enter a valid public EVM recipient address".to_string())
-    );
+    // The second one is an address with its last digit mistyped, so its checksum is wrong.
+    for recipient in ["not-0x", "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96046"] {
+        assert_eq!(
+            unshield_public_broadcaster_estimate_input_error(recipient, "1", &asset),
+            Some("Enter a valid public EVM recipient address".to_string())
+        );
+    }
 }
 
 #[test]
