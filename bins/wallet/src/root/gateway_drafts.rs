@@ -39,6 +39,7 @@ use super::public_action::{
 };
 use super::public_balances::public_asset_icon_path;
 use super::spend_authorization::SpendAuthorizationIntent;
+use super::tokens::parse_address;
 use super::{WalletRoot, format_send_amount_input, public_balance_amount_label};
 
 mod draft_book;
@@ -273,19 +274,19 @@ async fn estimate_draft(
 ) -> DraftEstimation {
     // Resolve first so a slow ENS lookup cannot age the subsequently captured quote.
     // A resolution failure still permits the gas hint to be returned for editing.
+    let typed_recipient = context.input.recipient.trim();
     let recipient_error = if context.input.kind == GatewayDraftKind::Send
         && context.recipient.is_none()
-        && !context.input.recipient.trim().is_empty()
+        && !typed_recipient.is_empty()
     {
-        if let Some(ethereum) = context.ethereum.as_ref()
+        if typed_recipient.parse::<Address>().is_ok() {
+            // `parse_address` refused its checksum: a mistyped address, not a name to look up.
+            Some("Enter a valid EVM recipient address".to_owned())
+        } else if let Some(ethereum) = context.ethereum.as_ref()
             && let Ok(client) = operation.client().await
-            && let Ok(recipient) = resolve_public_ens_recipient(
-                context.input.recipient.trim(),
-                ethereum,
-                &context.http,
-                &client,
-            )
-            .await
+            && let Ok(recipient) =
+                resolve_public_ens_recipient(typed_recipient, ethereum, &context.http, &client)
+                    .await
         {
             context.recipient = Some(recipient);
             None

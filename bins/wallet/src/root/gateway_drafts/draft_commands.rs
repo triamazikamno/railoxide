@@ -232,7 +232,7 @@ impl WalletRoot {
                     .address,
             )
         } else {
-            input.recipient.trim().parse::<Address>().ok()
+            parse_address(input.recipient.trim())
         };
         Ok(EstimationContext {
             input: input.clone(),

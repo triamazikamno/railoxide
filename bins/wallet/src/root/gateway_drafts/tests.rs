@@ -627,62 +627,141 @@ fn native_shield_drafts_bind_a_stealth_operation_only_when_prepared() {
     assert_eq!(bound, software);
 }
 
-#[gpui::test]
-fn public_drafts_need_a_balance_read_after_a_prediction(cx: &mut gpui::TestAppContext) {
+/// Reads `held` of the native asset and of a token for the first Public account.
+fn read_public_balances(root: &mut WalletRoot, held: U256, cx: &mut Context<'_, WalletRoot>) {
     use wallet_ops::{
         PublicAccountBalance, PublicBalanceAsset, PublicBalanceEntry, PublicBalanceSnapshot,
     };
 
-    let ether = |amount: u64| U256::from(amount) * U256::from(1_000_000_000_000_000_000_u64);
-    // Reads `held` of the native asset and of a token.
-    let read = |root: &mut WalletRoot, held: U256, cx: &mut Context<'_, WalletRoot>| {
-        root.publish_gateway_desktop_state();
-        let scope = root.current_public_balance_scope(1).unwrap();
-        let ticket = root
-            .public_balance_cache
-            .begin_refresh(&scope, ["account-0"])
-            .unwrap();
-        let row = PublicAccountBalance {
-            account: root.public_accounts[0].clone(),
-            balances: [
-                PublicAssetId::Native,
-                PublicAssetId::Erc20(Address::repeat_byte(42)),
-            ]
-            .map(|id| PublicBalanceEntry {
-                asset: PublicBalanceAsset {
-                    id,
-                    symbol: "TEST".into(),
-                    decimals: 18,
-                },
-                amount: PublicBalanceAmount::Available(held),
-            })
-            .into(),
-            observed_at: Some(Instant::now()),
-            refreshed_at: None,
-            observed_block: Some(10),
-            predicted: false,
-        };
-        let snapshot = PublicBalanceSnapshot {
-            chain_id: 1,
-            refreshed_at: std::time::SystemTime::now(),
-            accounts: vec![row],
-        };
-        root.apply_public_balance_refresh_result(ticket, Ok(Ok(snapshot)), None, cx);
+    root.publish_gateway_desktop_state();
+    let scope = root.current_public_balance_scope(1).unwrap();
+    let ticket = root
+        .public_balance_cache
+        .begin_refresh(&scope, ["account-0"])
+        .unwrap();
+    let row = PublicAccountBalance {
+        account: root.public_accounts[0].clone(),
+        balances: [
+            PublicAssetId::Native,
+            PublicAssetId::Erc20(Address::repeat_byte(42)),
+        ]
+        .map(|id| PublicBalanceEntry {
+            asset: PublicBalanceAsset {
+                id,
+                symbol: "TEST".into(),
+                decimals: 18,
+            },
+            amount: PublicBalanceAmount::Available(held),
+        })
+        .into(),
+        observed_at: Some(Instant::now()),
+        refreshed_at: None,
+        observed_block: Some(10),
+        predicted: false,
     };
+    let snapshot = PublicBalanceSnapshot {
+        chain_id: 1,
+        refreshed_at: std::time::SystemTime::now(),
+        accounts: vec![row],
+    };
+    root.apply_public_balance_refresh_result(ticket, Ok(Ok(snapshot)), None, cx);
+}
+
+fn native_send_input(recipient: String) -> GatewayDraftInput {
+    GatewayDraftInput {
+        account: "account-0".into(),
+        chain_id: 1,
+        kind: GatewayDraftKind::Send,
+        asset: "native".into(),
+        amount: "0.1".into(),
+        recipient,
+        address_book_entry: None,
+        fee: GatewayDraftFee::Normal,
+        mimic_railway: false,
+        approval: GatewayDraftApproval::Exact,
+        max: false,
+    }
+}
+
+#[gpui::test]
+fn a_public_send_draft_refuses_a_recipient_with_a_wrong_checksum(cx: &mut gpui::TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = crate::root::tests::wallet_view_root(directory.path(), &runtime, cx);
+    let _gateway = root.update_in(cx, |root, _, cx| {
+        crate::root::tests::public_accounts::use_offline_payer_chain(root);
+        root.public_form.selected_account_uuid = Some("account-0".into());
+        let ether = U256::from(1_000_000_000_000_000_000_u64);
+        read_public_balances(root, ether, cx);
+        // A running gateway drops the drafts of peers it hasn't paired.
+        root.gateway.take_shutdown_handle()
+    });
+    for (recipient, status, message) in [
+        (
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+            GatewayDraftStatus::Ready,
+            "",
+        ),
+        // The last digit is mistyped. The message shows it wasn't looked up as a name either.
+        (
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96046",
+            GatewayDraftStatus::Editing,
+            "Enter a valid EVM recipient address",
+        ),
+    ] {
+        let estimation = root.update_in(cx, |root, window, cx| {
+            let input = GatewayDraftInput {
+                fee: GatewayDraftFee::Custom {
+                    max_fee_gwei: "5".into(),
+                    priority_fee_gwei: "2".into(),
+                },
+                ..native_send_input(recipient.into())
+            };
+            let create = GatewayDraftCommand::Create {
+                request_id: recipient.into(),
+                input: input.into(),
+            };
+            root.apply_gateway_draft_command("peer", create, window, cx);
+            root.gateway.drafts.borrow().records["peer"]
+                .estimation
+                .clone()
+                .unwrap()
+        });
+        runtime.block_on(async {
+            while !estimation.is_finished() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            let book = root.gateway.drafts.borrow();
+            let record = &book.records["peer"];
+            assert_eq!(record.view.status, status, "{recipient}");
+            assert_eq!(record.view.message, message, "{recipient}");
+            assert_eq!(
+                record.prepared.is_some(),
+                status == GatewayDraftStatus::Ready
+            );
+        });
+    }
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn public_drafts_need_a_balance_read_after_a_prediction(cx: &mut gpui::TestAppContext) {
+    let ether = |amount: u64| U256::from(amount) * U256::from(1_000_000_000_000_000_000_u64);
     let create = |request_id: &str| GatewayDraftCommand::Create {
         request_id: request_id.into(),
         input: GatewayDraftInput {
-            account: "account-0".into(),
-            chain_id: 1,
-            kind: GatewayDraftKind::Send,
-            asset: "native".into(),
             amount: String::new(),
-            recipient: Address::repeat_byte(9).to_string(),
-            address_book_entry: None,
-            fee: GatewayDraftFee::Normal,
-            mimic_railway: false,
-            approval: GatewayDraftApproval::Exact,
             max: true,
+            ..native_send_input(Address::repeat_byte(9).to_string())
         }
         .into(),
     };
@@ -721,7 +800,7 @@ fn public_drafts_need_a_balance_read_after_a_prediction(cx: &mut gpui::TestAppCo
     root.update_in(cx, |root, window, cx| {
         crate::root::tests::public_accounts::use_offline_payer_chain(root);
         root.public_form.selected_account_uuid = Some("account-0".into());
-        read(root, ether(1), cx);
+        read_public_balances(root, ether(1), cx);
         root.apply_gateway_draft_command("peer", create("read"), window, cx);
         assert_estimating(root, ether(1));
 
@@ -747,7 +826,7 @@ fn public_drafts_need_a_balance_read_after_a_prediction(cx: &mut gpui::TestAppCo
         assert_refused(root);
         assert!(root.public_refreshing_accounts().is_empty());
 
-        read(root, ether(3), cx);
+        read_public_balances(root, ether(3), cx);
         assert_eq!(token_max(root).as_deref(), Some("3"));
         root.apply_gateway_draft_command("peer", create("refreshed"), window, cx);
         assert_estimating(root, ether(3));
