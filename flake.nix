@@ -83,7 +83,6 @@
           libusb1
           eudev
           hidapi
-          aws-lc
         ];
 
         darwinBuildInputs = with pkgs; [
@@ -214,9 +213,6 @@
           LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
 
           CARGO_TOOLCHAIN = "";
-
-          # Wayland, Vulkan and other graphics libraries are loaded at runtime.
-          LD_LIBRARY_PATH = pkgs.lib.optionalString isLinux (pkgs.lib.makeLibraryPath linuxBuildInputs);
 
           shellHook = ''
             echo "RailOxide dev shell"
