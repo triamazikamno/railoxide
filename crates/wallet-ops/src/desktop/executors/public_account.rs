@@ -34,6 +34,37 @@ impl ExecutorPublicSigningGuard {
 }
 
 impl ExecutorOwner {
+    /// A saved account's address and private key as unprefixed hex. Hardware wallets are refused.
+    pub fn export_private_key(
+        &self,
+        operation: ExecutorOperationId,
+        authorization: &DesktopPrivateSpendAuthorization,
+    ) -> Result<(alloy::primitives::Address, zeroize::Zeroizing<String>)> {
+        self.ensure_active()?;
+        let record = self
+            .store
+            .records()?
+            .into_iter()
+            .find(|record| record.operation() == operation)
+            .ok_or_else(|| eyre!("saved account is unavailable"))?;
+        let (mut grant, seed) = authorization.executor_spend_grant(&self.vault)?;
+        let (_, signer) = self.vault.executor_spend_signers_for_session(
+            &mut grant,
+            &self.view,
+            seed,
+            self.chain.chain_id,
+            record.index(),
+        )?;
+        if record.address() != Some(signer.address()) {
+            return Err(eyre!("the derived key does not match this account"));
+        }
+        let key = zeroize::Zeroizing::new(signer.to_bytes().0);
+        Ok((
+            signer.address(),
+            zeroize::Zeroizing::new(alloy::hex::encode(key.as_slice())),
+        ))
+    }
+
     pub async fn register_public_account(
         &self,
         operation: ExecutorOperationId,

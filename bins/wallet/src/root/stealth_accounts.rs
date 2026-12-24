@@ -28,6 +28,7 @@ use super::spend_authorization::{
 use super::{ChainUtxoState, WalletRoot, labeled_field};
 
 mod inspector;
+mod key_export;
 mod observations;
 mod overlays;
 mod presentation;
@@ -78,12 +79,17 @@ enum StealthAction {
         operation: ExecutorOperationId,
         refund: Option<wallet_ops::BlockedShieldRescueUtxoId>,
     },
+    /// Software wallets only.
+    ExportKey {
+        operation: ExecutorOperationId,
+    },
 }
 
 impl StealthAuthorization {
-    pub(super) fn hardware_executor_action(&self) -> wallet_ops::HardwareExecutorAction {
+    pub(super) fn hardware_executor_action(&self) -> Option<wallet_ops::HardwareExecutorAction> {
         use wallet_ops::HardwareExecutorAction;
-        match &self.action {
+        Some(match &self.action {
+            StealthAction::ExportKey { .. } => return None,
             StealthAction::Discover { range } => HardwareExecutorAction::Restore(range.clone()),
             StealthAction::AddToPublic { operation, .. } => {
                 HardwareExecutorAction::Register(*operation)
@@ -99,7 +105,7 @@ impl StealthAuthorization {
                     }
                 }
             },
-        }
+        })
     }
 
     pub(super) const fn session(&self) -> &Arc<WalletSession> {
@@ -798,6 +804,10 @@ impl StealthAccountsView {
         }
         if let StealthAction::AddToPublic { operation, refund } = command.action {
             self.continue_public_registration(operation, refund, authorization, window, cx);
+            return;
+        }
+        if let StealthAction::ExportKey { operation } = command.action {
+            self.show_exported_key(operation, &authorization, window, cx);
             return;
         }
         let StealthAction::Discover { range } = command.action.clone() else {

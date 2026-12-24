@@ -647,6 +647,11 @@ impl StealthAccountsView {
             .is_some_and(|root| root.read(cx).private_swaps_view().is_some());
         let public_view = view.clone();
         let recover_view = view.clone();
+        let export_view = view.clone();
+        let export_available = this
+            .root
+            .upgrade()
+            .is_some_and(|root| !root.read(cx).selected_wallet_source().is_hardware_derived());
         let hide_view = view.clone();
         let hide_disabled = this.job.is_some();
         let hide_label = if record.is_hidden() {
@@ -694,6 +699,17 @@ impl StealthAccountsView {
                                     });
                                 });
                             }
+                        });
+                    }),
+            )
+        })
+        .when(export_available, |menu| {
+            menu.item(
+                PopupMenuItem::new("Export private key…")
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        export_view.update(cx, |view, cx| {
+                            view.request_key_export(operation, window, cx);
                         });
                     }),
             )

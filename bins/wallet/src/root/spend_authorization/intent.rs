@@ -81,7 +81,7 @@ impl SpendAuthorizationIntent {
             Self::ExecutorUnshield(_, review, _) => {
                 return Some(HardwareExecutorAction::Execute(review.prepared.operation()));
             }
-            Self::StealthAccounts(_, command) => return Some(command.hardware_executor_action()),
+            Self::StealthAccounts(_, command) => return command.hardware_executor_action(),
             Self::PrivateSwap(_, command) => return Some(command.hardware_executor_action()),
             Self::PublicSwap(_, command) => return Some(command.hardware_executor_action()),
             Self::PrivateSend(key, sponsored, ..) | Self::PrivateUnshield(key, sponsored, ..) => {
