@@ -1,9 +1,9 @@
 use super::observations::CheckAttempt;
 use super::{
     AccountObservations, Context, Disableable, Entity, ExecutorAsset, ExecutorOperationId,
-    ExecutorRecord, IntoElement, ParentElement, Render, SharedString, Sizable, StealthAccountsView,
-    Styled, WalletRoot, Window, app_button, app_input, app_muted_text, app_segment_button,
-    app_strong_text, asset_label, div,
+    ExecutorRecord, IntoElement, ParentElement, Render, SharedString, Sizable,
+    StealthAccountTarget, StealthAccountsView, Styled, WalletRoot, Window, app_button, app_input,
+    app_muted_text, app_segment_button, app_strong_text, asset_label, div,
 };
 use gpui::{
     App, InteractiveElement as _, RenderOnce, StatefulInteractiveElement as _,
@@ -618,6 +618,25 @@ impl StealthAccountsView {
         let _ = self.root.update(cx, WalletRoot::close_stealth_accounts);
     }
 
+    fn open_key_export(
+        &self,
+        operation: ExecutorOperationId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let address = self
+            .records
+            .iter()
+            .find(|record| record.operation() == operation)
+            .and_then(ExecutorRecord::address);
+        if let Some(address) = address {
+            let target = StealthAccountTarget::new(&self.session, operation);
+            let _ = self.root.update(cx, |root, cx| {
+                root.open_stealth_key_export_dialog(target, address, window, cx);
+            });
+        }
+    }
+
     fn account_menu(
         view: &Entity<Self>,
         operation: ExecutorOperationId,
@@ -709,7 +728,7 @@ impl StealthAccountsView {
                     .disabled(disabled)
                     .on_click(move |_, window, cx| {
                         export_view.update(cx, |view, cx| {
-                            view.request_key_export(operation, window, cx);
+                            view.open_key_export(operation, window, cx);
                         });
                     }),
             )

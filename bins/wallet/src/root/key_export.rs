@@ -36,7 +36,7 @@ use super::{
 };
 
 pub(in crate::root) const WALLET_EXPORT_MENU_LABEL: &str = "Export keys";
-pub(super) const KEY_EXPORT_DIALOG_WIDTH: Pixels = px(560.0);
+const KEY_EXPORT_DIALOG_WIDTH: Pixels = px(560.0);
 const KEY_EXPORT_PASSWORD_DIALOG_WIDTH: Pixels = px(420.0);
 const MASKED_VALUE: &str = "********************************";
 
@@ -733,7 +733,7 @@ fn render_key_export_unavailable_row(label: &'static str, message: &'static str)
         .child(app_muted_text(message).whitespace_normal())
 }
 
-pub(super) fn render_key_export_value_field(
+fn render_key_export_value_field(
     value: String,
     revealed: bool,
     copy_button_id: &'static str,

@@ -3,6 +3,8 @@ use super::{
     WalletRoot, dialog_max_height, key_export_field, key_export_reveal_button_id,
     secondary_dialog_content_width,
 };
+use crate::root::stealth_accounts::StealthAccountTarget;
+use alloy::primitives::Address;
 use gpui::{
     App, Context, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window, div,
 };
@@ -29,7 +31,7 @@ use zeroize::Zeroizing;
 
 const CONTEXT_CHANGED: &str =
     "The wallet or network family changed. Close this dialog and export again.";
-const UNAVAILABLE: &str = "This imported account is no longer available.";
+const UNAVAILABLE: &str = "This account is no longer available.";
 pub(super) const FAILED: &str = "Couldn’t export the private key. Close this dialog and try again.";
 const WARNING: &str = "Anyone with this key can spend from this account wherever the key is accepted. Other apps, clipboard history and sync services may keep a copy.";
 
@@ -73,7 +75,23 @@ impl ImportedAccountTarget {
     }
 }
 
+enum ExportTarget {
+    Imported(ImportedAccountTarget),
+    Stealth(StealthAccountTarget),
+}
+
 impl WalletRoot {
+    fn validate_export(&self, target: &ExportTarget) -> Result<(), &'static str> {
+        match target {
+            ExportTarget::Imported(target) => self.validate_imported_account(target),
+            ExportTarget::Stealth(target) => target
+                .session()
+                .is_some_and(|session| self.stealth_session_is_current(&session))
+                .then_some(())
+                .ok_or(CONTEXT_CHANGED),
+        }
+    }
+
     fn public_account_family(&self) -> PublicAccountFamily {
         if self.tron_selected() {
             PublicAccountFamily::Tron
@@ -124,9 +142,30 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let address = self.listed_address(&target.account);
+        self.open_private_key_dialog(ExportTarget::Imported(target), address, window, cx);
+    }
+
+    pub(in crate::root) fn open_stealth_key_export_dialog(
+        &mut self,
+        target: StealthAccountTarget,
+        address: Address,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let address = address.to_checksum(None);
+        self.open_private_key_dialog(ExportTarget::Stealth(target), address, window, cx);
+    }
+
+    fn open_private_key_dialog(
+        &mut self,
+        target: ExportTarget,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         window.close_all_dialogs(cx);
         let root = cx.entity();
-        let address = self.listed_address(&target.account);
         let export = Rc::new(PublicExport {
             target,
             key: RefCell::default(),
@@ -159,22 +198,33 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
     ) -> Result<(), Arc<str>> {
         let export = self.key_export.imported.upgrade().ok_or(UNAVAILABLE)?;
-        let target = &export.target;
-        if let Err(message) = self.validate_imported_account(target) {
+        if let Err(message) = self.validate_export(&export.target) {
             export.error.set(Some(message));
         } else {
-            let result = self
-                .vault_store
-                .as_ref()
-                .ok_or(PublicKeyExportError::Vault)
-                .and_then(|store| {
-                    store.export_imported_account_key(
-                        password,
-                        &target.session,
-                        target.family,
-                        &target.account,
-                    )
-                });
+            let result = match &export.target {
+                ExportTarget::Imported(target) => self
+                    .vault_store
+                    .as_ref()
+                    .ok_or(PublicKeyExportError::Vault)
+                    .and_then(|store| {
+                        store.export_imported_account_key(
+                            password,
+                            &target.session,
+                            target.family,
+                            &target.account,
+                        )
+                    }),
+                ExportTarget::Stealth(target) => {
+                    let seed = self.spend_seed_session()?;
+                    target
+                        .session()
+                        .and_then(|session| session.executor_owner())
+                        .ok_or(PublicKeyExportError::Unavailable)
+                        .and_then(|owner| {
+                            owner.export_private_key(target.operation(), password, seed.as_deref())
+                        })
+                }
+            };
             export.finish(action, result, window, cx)?;
         }
         cx.notify();
@@ -183,7 +233,7 @@ impl WalletRoot {
 }
 
 pub(super) struct PublicExport {
-    target: ImportedAccountTarget,
+    target: ExportTarget,
     pub(super) key: RefCell<Option<Zeroizing<String>>>,
     error: Cell<Option<&'static str>>,
     prompt: RefCell<PromptLease>,
@@ -229,7 +279,7 @@ impl PublicExport {
 
     fn check(&self, root: &Entity<WalletRoot>, window: &Window, cx: &mut App) -> bool {
         if self.error.get().is_none()
-            && let Err(message) = root.read(cx).validate_imported_account(&self.target)
+            && let Err(message) = root.read(cx).validate_export(&self.target)
         {
             self.invalidate(message, window, cx);
         }
@@ -237,17 +287,21 @@ impl PublicExport {
     }
 
     fn account_details(&self, address: &str) -> gpui::Div {
-        let family = match self.target.family {
-            PublicAccountFamily::Evm => "EVM",
-            PublicAccountFamily::Tron => "Tron",
+        let (description, label) = match &self.target {
+            ExportTarget::Imported(target) => {
+                let family = match target.family {
+                    PublicAccountFamily::Evm => "EVM",
+                    PublicAccountFamily::Tron => "Tron",
+                };
+                let scope = if target.account.is_global() {
+                    "Global"
+                } else {
+                    "This wallet"
+                };
+                (format!("{family} · {scope}"), target.account.label.as_ref())
+            }
+            ExportTarget::Stealth(_) => ("Stealth account".to_owned(), None),
         };
-        let account = &self.target.account;
-        let scope = if account.is_global() {
-            "Global"
-        } else {
-            "This wallet"
-        };
-        let description = format!("{family} · {scope}");
         div()
             .flex()
             .flex_col()
@@ -258,7 +312,7 @@ impl PublicExport {
                     .flex_col()
                     .gap_1()
                     .child(app_muted_text(description.clone()).test_text(description))
-                    .children(account.label.iter().map(|label| {
+                    .children(label.map(|label| {
                         app_strong_text(label.clone())
                             .whitespace_normal()
                             .test_text(label.clone())
