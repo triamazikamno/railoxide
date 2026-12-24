@@ -95,6 +95,17 @@ A private send or unshield that takes several transactions goes to the broadcast
 
 RailOxide also monitors public broadcaster availability through Waku. In proxy mode, embedded Waku libp2p transports are disabled to prevent proxy bypass.
 
+## Block Builder Sponsorship
+
+With block builder sponsorship, a block builder sends ETH for gas to the Public account that signs your self-broadcast, and the private transaction pays the builder back from your private WETH. Every sponsored bundle relay set for the chain receives the signed transaction, and the chain shows which account signed it.
+
+You trust the builder to send that ETH. Nobody can change the recipient or amounts you approved, but nothing on chain makes the payment to the builder depend on the ETH arriving. You can pay for ETH you didn't get in two ways:
+
+- A dishonest builder can take the private part of the transaction and send it from its own account. Your send or unshield still goes through, but the builder keeps the unused gas money that the fee card lists as "Excess deposited to signer".
+- If the signing account holds more ETH than the wallet last read, the builder may send less ETH than you pay for, or none. The account then pays gas from its own balance, and the builder still gets the full payment. An honest builder can do this too, so refresh the account's balance before you send.
+
+Either way, the loss can't exceed the sponsorship payment you approved.
+
 ## Amount Privacy Hints
 
 The Shield and Unshield forms show how many past deposits and exits used the same amount, how many deposits of the token sit in the relevant commitment tree, and a list of good and bad privacy factors.
