@@ -64,6 +64,14 @@ impl WalletRoot {
         });
     }
 
+    /// Device auth and the extension unlock the vault without submitting a typed password, which
+    /// would otherwise still be there after the next lock.
+    pub(super) fn clear_unlock_password(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.vault_inputs
+            .unlock_password_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     pub(super) fn clear_hardware_wallet_restore_account_index(
         &mut self,
         window: &mut Window,

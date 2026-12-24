@@ -110,6 +110,43 @@ fn vault_device_auth_ignores_results_after_password_unlock_and_relock(cx: &mut T
     cx.update(|window, _| window.remove_window());
 }
 
+#[gpui::test]
+fn device_auth_unlock_clears_an_unsubmitted_password(cx: &mut TestAppContext) {
+    const PASSWORD: &str = "public list test password";
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = crate::root::tests::wallet_view_root(directory.path(), &runtime, cx);
+    cx.executor().allow_parking();
+    root.update_in(cx, |root, window, cx| {
+        root.lock_vault(window, cx);
+        root.vault_inputs
+            .unlock_password_input
+            .update(cx, |input, cx| input.set_value(PASSWORD, window, cx));
+        root.finish_vault_device_auth_unlock(
+            root.active_wallet_generation,
+            DeviceAuthPassword::Password(Zeroizing::new(PASSWORD.into())),
+            window,
+            cx,
+        );
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while root.read_with(cx, |root, _| root.unlock_in_progress) {
+        assert!(std::time::Instant::now() < deadline, "unlock timed out");
+        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(10)));
+        cx.run_until_parked();
+    }
+    root.read_with(cx, |root, cx| {
+        assert!(!matches!(root.vault_state, VaultState::UnlockVault));
+        let input = root.vault_inputs.unlock_password_input.read(cx);
+        assert!(input.value().is_empty(), "the next lock would offer it");
+    });
+    cx.update(|window, _| window.remove_window());
+}
+
 #[cfg(feature = "hardware")]
 fn assert_enter_on_trezor_passphrase_mode_submits(
     root: &Entity<WalletRoot>,

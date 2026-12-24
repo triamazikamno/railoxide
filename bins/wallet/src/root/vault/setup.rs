@@ -328,6 +328,7 @@ impl WalletRoot {
                 }
                 match result {
                     Ok(Ok(unlock)) if unlock.session.is_some() => {
+                        root.clear_unlock_password(window, cx);
                         if let Some(guard) = &remote {
                             guard.finish(wallet_ops::gateway::GatewayUnlockPhase::Opening);
                         }
@@ -343,6 +344,7 @@ impl WalletRoot {
                         );
                     }
                     Ok(Ok(unlock)) => {
+                        root.clear_unlock_password(window, cx);
                         if let Some(guard) = &remote {
                             if unlock.pending_software_profile_open.is_some() {
                                 guard.finish(wallet_ops::gateway::GatewayUnlockPhase::Passphrase);
