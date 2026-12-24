@@ -695,7 +695,7 @@ async fn proposed_chain_requires_current_approval_and_runtime_before_add_then_sw
         let permissions = provider.permissions.clone();
         let raw = json!([{
             "chainId": "0x20000000000001", "chainName": "Custom",
-            "nativeCurrency": {"name":"Custom coin", "symbol":"CSTM", "decimals":6, "futureCurrencyField": true},
+            "nativeCurrency": {"name":"Custom coin", "symbol":"CSTM", "decimals":18, "futureCurrencyField": true},
             "rpcUrls": ["https://synthetic:credential@custom.invalid/rpc"],
             "iconUrls": ["https://never-fetched.invalid/icon.svg"], "futureExtension": {"keep":true}
         }]);
@@ -739,7 +739,7 @@ async fn proposed_chain_requires_current_approval_and_runtime_before_add_then_sw
             panic!("complete new definition expected")
         };
         assert_eq!((*chain_id, retained), (ID, &raw));
-        assert_eq!(definition.native_currency.decimals, 6);
+        assert_eq!(definition.native_currency.decimals, 18);
         assert!(provider.jobs.is_empty());
         assert!(before.same_state(&provider.wallet));
         if outcome == "reject" {

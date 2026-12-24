@@ -22,7 +22,7 @@ fn request_slot(rpc: reqwest::Client) -> crate::OperationHttpClientSlot {
 fn dapp_chain_metadata_cannot_install_native_pricing() {
     let metadata = serde_json::json!([{
         "chainId": "0x7a69", "chainName": "Custom",
-        "nativeCurrency": { "name": "Coin", "symbol": "COIN", "decimals": 6, "extension": true },
+        "nativeCurrency": { "name": "Coin", "symbol": "COIN", "decimals": 18, "extension": true },
         "rpcUrls": ["https://rpc.example"],
         "native_usd_pricing": { "type": "oracle", "contract_address": Address::repeat_byte(7).to_string() },
         "nativeUsdPricing": { "type": "oracle", "contractAddress": Address::repeat_byte(7).to_string() }
@@ -32,6 +32,22 @@ fn dapp_chain_metadata_cannot_install_native_pricing() {
         definition.native_usd_pricing,
         crate::settings::NativeUsdPricing::Default
     );
+}
+
+#[test]
+fn dapp_chain_cannot_choose_native_decimals() {
+    let propose = |decimals: u8| {
+        let metadata = serde_json::json!([{
+            "chainId": "0x7a69", "chainName": "Custom",
+            "nativeCurrency": { "name": "Coin", "symbol": "COIN", "decimals": decimals },
+            "rpcUrls": ["https://rpc.example"]
+        }]);
+        proposed_chain(31337, &metadata)
+    };
+    assert!(propose(18).is_ok());
+    // More decimals would make a review show less than is sent.
+    assert!(propose(24).is_err());
+    assert!(propose(6).is_err());
 }
 
 #[test]

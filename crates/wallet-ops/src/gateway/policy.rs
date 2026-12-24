@@ -50,6 +50,10 @@ pub(super) fn proposed_chain(
     if metadata.block_explorer_urls.len() > crate::settings::MAX_CHAIN_ENDPOINTS {
         return Err("Too many explorer URLs");
     }
+    // Reviews scale native amounts by this, so a page must not choose it. Settings still can.
+    if metadata.native_currency.decimals != 18 {
+        return Err("Dapp-proposed native currencies must have 18 decimals");
+    }
     let definition = CustomChainSettings {
         native_usd_pricing: crate::settings::NativeUsdPricing::Default,
         name: crate::sanitize_display_name(&metadata.chain_name).ok_or("Invalid chain metadata")?,
