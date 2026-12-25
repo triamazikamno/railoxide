@@ -307,8 +307,7 @@ fn factor_text(
         ),
         PrivacyFactorKind::Sender(sender) => sender_text(sender, send).to_owned(),
         PrivacyFactorKind::RecipientDeposited => {
-            "The recipient is one of your Public accounts and already deposited into the pool."
-                .to_owned()
+            "This address previously deposited into the pool. Withdrawing to it may make it easier to correlate your deposits and withdrawals.".to_owned()
         }
         PrivacyFactorKind::GasTopUp => ui::private_action::NATIVE_TOP_UP_LINKAGE_WARNING.to_owned(),
         PrivacyFactorKind::Network(route) => network_text(route).to_owned(),
