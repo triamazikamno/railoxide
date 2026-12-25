@@ -3,7 +3,10 @@ use super::{
     eyre,
 };
 use crate::desktop::executor_discovery::inspect_for_recovery_signing;
-use crate::vault::{PublicAccountMetadata, PublicAccountScope, PublicAccountSource};
+use crate::vault::{
+    ProtectedSoftwareSeedSession, PublicAccountMetadata, PublicAccountScope, PublicAccountSource,
+    PublicKeyExportError, VaultError,
+};
 use crate::{DesktopPrivateSpendAuthorization, OperationHttpClient};
 
 /// Owned by the Public signer through signed-data handoff. Every signing caller
@@ -34,6 +37,44 @@ impl ExecutorPublicSigningGuard {
 }
 
 impl ExecutorOwner {
+    /// Export a saved account's private key, authenticating independently of any remembered
+    /// signing approval. Hardware wallets are refused.
+    pub fn export_private_key(
+        &self,
+        operation: ExecutorOperationId,
+        password: &str,
+        seed: Option<&ProtectedSoftwareSeedSession>,
+    ) -> Result<zeroize::Zeroizing<String>, PublicKeyExportError> {
+        let mut grant = self
+            .vault
+            .create_spend_grant(password)
+            .map_err(|error| match error {
+                VaultError::UnlockFailed => PublicKeyExportError::WrongPassword,
+                _ => PublicKeyExportError::Vault,
+            })?;
+        let record = self
+            .records()
+            .map_err(|_| PublicKeyExportError::Vault)?
+            .into_iter()
+            .find(|record| record.operation() == operation)
+            .ok_or(PublicKeyExportError::Unavailable)?;
+        let (_, signer) = self
+            .vault
+            .executor_spend_signers_for_session(
+                &mut grant,
+                &self.view,
+                seed,
+                self.chain.chain_id,
+                record.index(),
+            )
+            .map_err(|_| PublicKeyExportError::Vault)?;
+        if record.address() != Some(signer.address()) {
+            return Err(PublicKeyExportError::AddressMismatch);
+        }
+        let key = zeroize::Zeroizing::new(signer.to_bytes().0);
+        Ok(zeroize::Zeroizing::new(alloy::hex::encode(key.as_slice())))
+    }
+
     pub async fn register_public_account(
         &self,
         operation: ExecutorOperationId,

@@ -1,9 +1,9 @@
 use super::observations::CheckAttempt;
 use super::{
     AccountObservations, Context, Disableable, Entity, ExecutorAsset, ExecutorOperationId,
-    ExecutorRecord, IntoElement, ParentElement, Render, SharedString, Sizable, StealthAccountsView,
-    Styled, WalletRoot, Window, app_button, app_input, app_muted_text, app_segment_button,
-    app_strong_text, asset_label, div,
+    ExecutorRecord, IntoElement, ParentElement, Render, SharedString, Sizable,
+    StealthAccountTarget, StealthAccountsView, Styled, WalletRoot, Window, app_button, app_input,
+    app_muted_text, app_segment_button, app_strong_text, asset_label, div,
 };
 use gpui::{
     App, InteractiveElement as _, RenderOnce, StatefulInteractiveElement as _,
@@ -618,6 +618,25 @@ impl StealthAccountsView {
         let _ = self.root.update(cx, WalletRoot::close_stealth_accounts);
     }
 
+    fn open_key_export(
+        &self,
+        operation: ExecutorOperationId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let address = self
+            .records
+            .iter()
+            .find(|record| record.operation() == operation)
+            .and_then(ExecutorRecord::address);
+        if let Some(address) = address {
+            let target = StealthAccountTarget::new(&self.session, operation);
+            let _ = self.root.update(cx, |root, cx| {
+                root.open_stealth_key_export_dialog(target, address, window, cx);
+            });
+        }
+    }
+
     fn account_menu(
         view: &Entity<Self>,
         operation: ExecutorOperationId,
@@ -647,6 +666,11 @@ impl StealthAccountsView {
             .is_some_and(|root| root.read(cx).private_swaps_view().is_some());
         let public_view = view.clone();
         let recover_view = view.clone();
+        let export_view = view.clone();
+        let export_available = this
+            .root
+            .upgrade()
+            .is_some_and(|root| !root.read(cx).selected_wallet_source().is_hardware_derived());
         let hide_view = view.clone();
         let hide_disabled = this.job.is_some();
         let hide_label = if record.is_hidden() {
@@ -694,6 +718,17 @@ impl StealthAccountsView {
                                     });
                                 });
                             }
+                        });
+                    }),
+            )
+        })
+        .when(export_available, |menu| {
+            menu.item(
+                PopupMenuItem::new("Export private key…")
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        export_view.update(cx, |view, cx| {
+                            view.open_key_export(operation, window, cx);
                         });
                     }),
             )

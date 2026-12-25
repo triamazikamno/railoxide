@@ -181,7 +181,7 @@ impl WalletRoot {
         })
     }
 
-    pub(super) fn spend_seed_session(
+    pub(in crate::root) fn spend_seed_session(
         &self,
     ) -> Result<Option<Arc<wallet_ops::vault::ProtectedSoftwareSeedSession>>, Arc<str>> {
         let wallet_uuid = self

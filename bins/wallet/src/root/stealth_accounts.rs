@@ -59,6 +59,14 @@ impl StealthAccountTarget {
             operation,
         }
     }
+
+    pub(super) fn session(&self) -> Option<Arc<WalletSession>> {
+        self.session.upgrade()
+    }
+
+    pub(super) const fn operation(&self) -> ExecutorOperationId {
+        self.operation
+    }
 }
 
 pub(super) struct StealthAuthorization {
