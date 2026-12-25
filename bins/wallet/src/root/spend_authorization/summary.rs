@@ -130,7 +130,7 @@ impl SpendAuthorizationSummary {
         self
     }
 
-    /// The form's privacy factors and statistics notice, under the rows. They inform only: a
+    /// The form's privacy factors and notices, under the rows. They inform only: a
     /// remembered spend authorization still skips the review, whatever their levels.
     pub(in crate::root) fn with_privacy_hints(
         mut self,

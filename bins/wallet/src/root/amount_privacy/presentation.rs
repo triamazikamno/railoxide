@@ -1,5 +1,5 @@
 //! The words of the amount privacy hints: wallet-ops' evaluation as lines, common amounts, a
-//! notice and one sentence per factor, ready for the component to render or the review to keep.
+//! list of notices and one line per factor, ready for the component to render or the review to keep.
 
 use std::ops::Range;
 
@@ -33,17 +33,17 @@ pub(in crate::root) struct AmountPrivacyPresentation {
     /// factor offers in a popover, or that many recent exits used, which Unshield offers after
     /// its factors.
     pub(in crate::root) common_amounts: Option<CommonAmounts>,
-    /// Why the counts are missing.
-    pub(in crate::root) notice: Option<&'static str>,
+    /// Shield disclosure and any explanation of missing counts.
+    pub(in crate::root) notices: Vec<&'static str>,
     /// Bad first, then caution, then good, as wallet-ops orders them.
     pub(in crate::root) factors: Vec<PrivacyFactorLine>,
 }
 
 impl AmountPrivacyPresentation {
-    /// The notice and the factors, which the review repeats.
+    /// The notices and the factors, which the review repeats.
     pub(in crate::root) fn factors_only(self) -> Self {
         Self {
-            notice: self.notice,
+            notices: self.notices,
             factors: self.factors,
             ..Self::default()
         }
@@ -106,13 +106,16 @@ pub(in crate::root) fn shield_presentation(
 ) -> AmountPrivacyPresentation {
     let format_amount = |amount| token_amount(amount, decimals, symbol);
     let mut presentation = AmountPrivacyPresentation {
+        notices: vec![
+            "Shielding is public. Observers may link this deposit to a later withdrawal by token, amount and timing.",
+        ],
         factors: factor_lines(&hints.factors, 1, &format_amount, false),
         ..AmountPrivacyPresentation::default()
     };
     let lines = match &hints.lines {
         Ok(lines) => lines,
         Err(notice) => {
-            presentation.notice = Some(notice_text(*notice));
+            presentation.notices.push(notice_text(*notice));
             return presentation;
         }
     };
@@ -191,7 +194,7 @@ pub(in crate::root) fn unshield_presentation(
         Err(notice) => (None, Some(notice_text(*notice))),
     };
     let mut presentation = AmountPrivacyPresentation {
-        notice,
+        notices: notice.into_iter().collect(),
         factors: factor_lines(
             &hints.factors,
             lines.map_or(1, |lines| lines.unshields.len()),
@@ -299,7 +302,7 @@ fn factor_text(
             suggest_waiting,
         } => quiet_period_text(exits_24h, exits_30d, suggest_waiting),
         PrivacyFactorKind::RecentDeposit { age_secs } => format!(
-            "A note this exit spends came from a deposit made {} ago.",
+            "This exit spends funds deposited {} ago. The short interval can make the two transactions easier to link.",
             age_text(age_secs)
         ),
         PrivacyFactorKind::Sender(sender) => sender_text(sender, send).to_owned(),

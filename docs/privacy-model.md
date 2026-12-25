@@ -110,6 +110,8 @@ Either way, the loss can't exceed the sponsorship payment you approved.
 
 The Shield and Unshield forms show how many past deposits and exits used the same amount, how many deposits of the token sit in the relevant commitment tree, and a list of good and bad privacy factors.
 
+Shield explains that the token, amount and timing can link a public deposit to a later withdrawal. When an Unshield spends a note from a deposit less than 24 hours old, the wallet shows the deposit's age and explains the timing risk. Both explanations work without amount statistics.
+
 The counts come from an amount-statistics snapshot that the indexed artifact source publishes for each chain. The wallet resolves the source's amount-statistics IPNS name and downloads the whole snapshot through the artifact gateways when a chain session starts and then once an hour. Every wallet syncing a chain from the same source downloads the same snapshot. No request depends on the selected token, an entered amount, your balances or history, or which form is open, and nothing is fetched before first-start setup finishes. The requests use the active network mode, like other artifact downloads.
 
 The wallet checks the publisher's signature on the manifest that names the snapshot, the chain, and the snapshot's hash and size before using it, and keeps it in the public cache outside the encrypted vault. The stored snapshot holds no wallet data. A custom indexed artifact source without an amount-statistics IPNS name, or disabled indexed artifacts, means nothing is fetched. The forms then show only the factors that need no statistics: who sends the transaction, whether the recipient deposited before, how old the spent deposit is, and the network mode.

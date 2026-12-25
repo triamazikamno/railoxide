@@ -76,7 +76,7 @@ pub(in crate::root) fn render_amount_privacy_hints(
     let (common_icon, common_row, mut common_end) =
         common_amounts_trigger(id, presentation, on_use_amount, folded);
     let empty = presentation.lines.is_empty()
-        && presentation.notice.is_none()
+        && presentation.notices.is_empty()
         && presentation.factors.is_empty()
         && common_end.is_none();
     let fold_common = common_end.take_if(|_| folded);
@@ -106,9 +106,12 @@ pub(in crate::root) fn render_amount_privacy_hints(
                 .iter()
                 .map(|line| clear_icon(app_muted_text(line.clone()).whitespace_normal())),
         )
-        .when_some(presentation.notice, |this, notice| {
-            this.child(clear_icon(app_muted_text(notice).whitespace_normal()))
-        })
+        .children(
+            presentation
+                .notices
+                .iter()
+                .map(|&notice| clear_icon(app_muted_text(notice).whitespace_normal())),
+        )
         .map(|this| match fold {
             Some(fold) => {
                 let (others, folded) = render_folded_factors(
@@ -136,7 +139,7 @@ fn factors_first(presentation: &AmountPrivacyPresentation, folds: bool) -> bool 
     // reaches 14px into the content area, plus a 14px gap. When the factors come first, that is
     // their first row, not the whole list. A folded good factor is never first: the fold line is.
     presentation.lines.is_empty()
-        && presentation.notice.is_none()
+        && presentation.notices.is_empty()
         && (!folds
             || presentation
                 .factors

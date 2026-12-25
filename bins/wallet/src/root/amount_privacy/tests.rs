@@ -272,7 +272,7 @@ fn review_repeats_the_factors_and_a_bad_one_never_forces_it() {
         .privacy_hints_for_test()
         .expect("the review shows the hints");
     assert_eq!(review.factors, form.factors);
-    assert_eq!(review.notice, form.notice);
+    assert_eq!(review.notices, form.notices);
     assert!(
         spend_authorization_can_use_cached_password(&summary),
         "a remembered spend authorization still skips the review"

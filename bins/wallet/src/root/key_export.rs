@@ -648,11 +648,6 @@ impl WalletRoot {
         source: WalletSource,
         shareable_viewing_key: Option<&Zeroizing<String>>,
     ) -> gpui::Div {
-        let help = if source.is_hardware_derived() {
-            "Requires the matching hardware-derived Private wallet view session to be active. Unlock/select the matching hardware wallet first."
-        } else {
-            "This key gives full viewing access to your entire transaction history, including future activity. It cannot be revoked."
-        };
         render_key_export_reveal_row(
             root,
             KeyExportSecretKind::ShareableViewingKey,
@@ -661,7 +656,18 @@ impl WalletRoot {
             "wallet-key-export-view-only-copy",
             shareable_viewing_key,
         )
-        .child(app_muted_text(help).whitespace_normal())
+        .child(
+            app_muted_text(
+                "Anyone with this key can see this wallet’s past and future private transactions. You cannot revoke that access.",
+            )
+            .whitespace_normal(),
+        )
+        .when(source.is_hardware_derived(), |row| {
+            row.child(
+                app_muted_text("Unlock and select the matching hardware wallet before exporting this key.")
+                    .whitespace_normal(),
+            )
+        })
     }
 }
 

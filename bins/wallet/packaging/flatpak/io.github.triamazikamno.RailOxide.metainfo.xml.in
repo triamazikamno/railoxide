@@ -14,8 +14,8 @@
       managing public accounts, and connecting applications through WalletConnect.
     </p>
     <p>
-      RailOxide is alpha software. Verify transaction details independently and
-      use it only with funds you can afford to lose.
+      Verify transaction details independently and use RailOxide only with
+      funds you can afford to lose.
     </p>
   </description>
   <launchable type="desktop-id">io.github.triamazikamno.RailOxide.desktop</launchable>

@@ -15,6 +15,7 @@
   <a href="#macos">macOS</a> ·
   <a href="#windows">Windows</a> ·
   <a href="#build">Build</a> ·
+  <a href="docs/privacy-policy.md">Privacy Policy</a> ·
   <a href="#privacy-model">Privacy Model</a>
 </p>
 
@@ -22,7 +23,7 @@
 
 ## Status
 
-RailOxide is under active development. APIs, wallet storage formats, and UI flows may change before a stable release.
+See the [release notes](https://github.com/triamazikamno/railoxide/releases) for the latest version, changes and upgrade instructions. Versions marked `alpha`, `beta` or `rc` are pre-releases.
 
 ## Features
 
@@ -89,7 +90,7 @@ Other Windows versions and architectures can install from source. See the [`Wind
 
 ## Install From Source
 
-RailOxide is alpha software. On platforms without a prebuilt package, or to build it yourself, install from source. The installer prompts for the source to build and defaults to the latest published GitHub release.
+On platforms without a prebuilt package, or to build it yourself, install from source. The installer prompts for the source to build and defaults to the latest published GitHub release, which may be a pre-release.
 
 macOS/Linux:
 
@@ -184,4 +185,4 @@ RailOxide depends on shared RAILGUN Rust crates from [`railgun-rust`](https://gi
 
 RailOxide is free and open-source software distributed under the [MIT License](LICENSE). It is provided **"as is", without warranty of any kind**, express or implied. To the maximum extent permitted by law, the authors and contributors accept no liability for any claim, damages, or loss — including loss of funds — arising from the use of, or inability to use, this software.
 
-This is alpha software that interacts with real cryptocurrency networks. You are solely responsible for your keys, your backups, and every transaction you sign. Verify transaction details before signing, keep offline backups of your recovery material, and do not commit funds you cannot afford to lose.
+RailOxide interacts with real cryptocurrency networks. You are solely responsible for your keys, your backups, and every transaction you sign. Verify transaction details before signing, keep offline backups of your recovery material, and do not commit funds you cannot afford to lose.
