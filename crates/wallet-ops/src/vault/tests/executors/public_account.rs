@@ -344,6 +344,41 @@ async fn executor_public_registration_is_atomic_idempotent_and_preserves_custody
 }
 
 #[tokio::test]
+async fn executor_private_key_export_checks_the_password_and_matches_the_saved_address() {
+    let (root, db, vault) = desktop_store_with_vault();
+    let view = Arc::new(import_wallet_with_metadata(
+        &vault,
+        TEST_WALLET_ID,
+        "Wallet",
+    ));
+    let record = restore(&vault, &view, &db, 42);
+    let owner = ExecutorOwner::new(
+        0,
+        db.clone(),
+        view.clone(),
+        chain(),
+        HttpContext::direct_for_tests(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        owner
+            .export_private_key(record.operation(), "wrong password", None)
+            .unwrap_err(),
+        PublicKeyExportError::WrongPassword
+    );
+    let key = owner
+        .export_private_key(record.operation(), TEST_PASSWORD, None)
+        .unwrap();
+    let signer: alloy::signers::local::PrivateKeySigner = key.parse().unwrap();
+    assert_eq!(Some(signer.address()), record.address());
+
+    owner.shutdown().await;
+    drop((owner, view, vault, db));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn executor_public_message_signing_requires_the_original_passphrase_session() {
     let (root, db, vault) = desktop_store_with_vault();
     let base = import_wallet_with_metadata(&vault, "base", "Base");
