@@ -94,14 +94,18 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
+    env:
+      CHECKOUT_PATH: ${{ github.event_name == 'workflow_dispatch' && format('w{0}-{1}', github.run_id, github.run_attempt) || '.' }}
     defaults:
       run:
         shell: pwsh
+        working-directory: ${{ env.CHECKOUT_PATH }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
+          path: ${{ env.CHECKOUT_PATH }}
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
@@ -121,7 +125,7 @@ jobs:
 
       - name: Fetch locked inputs and check offline metadata
         env:
-          CARGO_HOME: ${{ runner.temp }}/cargo-home
+          CARGO_HOME: ${{ runner.temp }}/${{ github.event_name == 'workflow_dispatch' && format('c{0}-{1}', github.run_id, github.run_attempt) || 'cargo-home' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python dev/release/prepare.py x86_64-pc-windows-msvc
@@ -146,7 +150,13 @@ jobs:
 
       - name: Package offline
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           "Windows SDK $env:WindowsSDKVersion, MSVC $env:VCToolsVersion" >> $env:GITHUB_STEP_SUMMARY
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            New-Item -ItemType Directory -Path target -Force | Out-Null
+            $env:RAILOXIDE_BUILD_INPUTS = Join-Path $PWD 'target/build-inputs.json'
+            python scripts/collect_build.py start $env:RAILOXIDE_BUILD_INPUTS
+          }
           ./dev/release/windows-offline.ps1
 
       - name: Check release assets and packaged imports
@@ -239,14 +249,30 @@ jobs:
           $summary += $provenance.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" }
           $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
+      - name: Measure the diagnostic Windows package
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python scripts/windows-packaging.py version
+          python scripts/collect_build.py finish target/build-inputs.json `
+            "target/windows/release/RailOxide-v$version-windows-x64.zip" target/windows/windows.json --pre-fix
+
+      - name: Upload Windows build record
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-record
+          path: ${{ env.CHECKOUT_PATH }}/target/windows/windows.json
+          if-no-files-found: error
+
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release
           path: |
-            target/windows/release/RailOxide-v*-windows-x64.zip
-            target/windows/release/RailOxide-v*-windows-SHA256SUMS
-            target/windows/build-provenance.json
+            ${{ env.CHECKOUT_PATH }}/target/windows/release/RailOxide-v*-windows-x64.zip
+            ${{ env.CHECKOUT_PATH }}/target/windows/release/RailOxide-v*-windows-SHA256SUMS
+            ${{ env.CHECKOUT_PATH }}/target/windows/build-provenance.json
           if-no-files-found: error
 
       - name: Upload unverified manifest

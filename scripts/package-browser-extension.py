@@ -2,12 +2,15 @@
 """Stage locked browser assets and web bindings. Called by build-browser-extension."""
 import hashlib
 import json
+import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
 from zip_timestamp import zip_timestamp
 
@@ -61,7 +64,7 @@ def package_protocol_licenses(metadata, stage):
     (notices / 'SOURCES.md').write_text('\n'.join(index) + '\n', encoding='utf-8')
 
 
-def write_archive(output, files):
+def write_archive(output, files, wasm_args=()):
     """Write a deterministic zip beside the staged directory, extension files at the archive root."""
     archive = output.with_suffix('.zip')
     if archive.is_symlink():
@@ -75,10 +78,22 @@ def write_archive(output, files):
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 bundle.writestr(entry, (output / name).read_bytes())
         staged.replace(archive)
+    if os.environ.get('RAILOXIDE_BUILD_INPUTS'):
+        # The host interpreter can differ from the one inside the Flatpak SDK.
+        from collect_build import rust_flags
+        compression = {
+            'wasm': wasm_args,
+            'wasmRust': rust_flags('wasm32-unknown-unknown'),
+            'pythonImplementation': platform.python_implementation(),
+            'pythonVersion': platform.python_version(),
+            'zlibRuntime': zlib.ZLIB_RUNTIME_VERSION,
+            'extensionSha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+        }
+        archive.with_suffix('.inputs.json').write_text(json.dumps(compression), encoding='utf-8')
     return archive
 
 
-def package(metadata_path):
+def package(metadata_path, wasm_args=()):
     metadata = json.loads(Path(metadata_path).read_text(encoding='utf-8'))
     packages = [p for p in metadata['packages'] if p['name'] == 'gpui-kit-assets']
     if len(packages) != 1:
@@ -152,7 +167,7 @@ def package(metadata_path):
             shutil.rmtree(output)
         shutil.move(str(stage), output)
     files = [p for p in output.rglob('*') if p.is_file()]
-    archive = write_archive(output, files)
+    archive = write_archive(output, files, wasm_args)
     print(f'Load unpacked: {output}')
     print(f'Archive: {archive}')
     print('Rebuild the desktop app to embed the archive. If it was built before the archive existed, touch bins/wallet/build.rs first.')
@@ -160,6 +175,6 @@ def package(metadata_path):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2:
         raise SystemExit('This helper expects the locked Cargo metadata file from build-browser-extension.')
-    package(sys.argv[1])
+    package(sys.argv[1], sys.argv[2:])

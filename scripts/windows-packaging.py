@@ -103,17 +103,15 @@ def build_extension(cargo):
     ).stdout.strip() != 'wasm-bindgen 0.2.127':
         raise PackagingError('expected exactly wasm-bindgen 0.2.127 on PATH; see docs/browser-extension.md')
     # wasm_thread requires the unstable stdarch_wasm_atomic_wait feature on WASM.
-    run(
-        cargo + ['build', '-p', 'browser-frontend', '-p', 'dapp-gateway-protocol',
-                 '--target', 'wasm32-unknown-unknown', '--release', '--locked'],
-        env={**os.environ, 'RUSTC_BOOTSTRAP': '1'},
-    )
+    wasm_args = ['build', '-p', 'browser-frontend', '-p', 'dapp-gateway-protocol',
+                 '--target', 'wasm32-unknown-unknown', '--release', '--locked']
+    run(cargo + wasm_args, env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
     with tempfile.TemporaryDirectory() as temporary:
         metadata = Path(temporary) / 'metadata.json'
         with open(metadata, 'wb') as output:
             run(cargo + ['metadata', '--format-version', '1', '--locked',
                          '--filter-platform', 'wasm32-unknown-unknown'], stdout=output)
-        run([sys.executable, ROOT / 'scripts/package-browser-extension.py', metadata])
+        run([sys.executable, ROOT / 'scripts/package-browser-extension.py', metadata, *wasm_args])
     if not EXTENSION_BUNDLE.is_file() or EXTENSION_BUNDLE.stat().st_size == 0:
         raise PackagingError('extension build did not produce a ZIP')
 
@@ -159,15 +157,16 @@ def command_package(args):
     cargo = ['cargo'] + ([f'+{toolchain}'] if toolchain else [])
 
     build_extension(cargo)
-    run(
-        cargo + ['build', '--release', '--locked', '-p', 'wallet', '--features', 'hardware', '--target', TARGET],
-        env={
-            **os.environ,
-            'RAILOXIDE_EXTENSION_BUNDLE': str(EXTENSION_BUNDLE),
-            # Target-specific, so the WASM extension build and host build scripts keep the default.
-            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS': '-C target-feature=+crt-static',
-        },
-    )
+    native_args = ['build', '--release', '--locked', '-p', 'wallet', '--features', 'hardware', '--target', TARGET]
+    native_env = {
+        **os.environ,
+        'RAILOXIDE_EXTENSION_BUNDLE': str(EXTENSION_BUNDLE),
+        # Target-specific, so the WASM extension build and host build scripts keep the default.
+        'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS': '-C target-feature=+crt-static',
+    }
+    run(cargo + native_args, env=native_env)
+    if os.environ.get('RAILOXIDE_BUILD_INPUTS'):
+        run([sys.executable, ROOT / 'scripts/collect_build.py', 'capture', TARGET, *native_args], env=native_env)
     run([sys.executable, ROOT / 'scripts/verify-browser-extension.py',
          PACKAGE_FILES['wallet.exe'], EXTENSION_BUNDLE])
     archive = write_package(version, PACKAGE_FILES, RELEASE_DIR)

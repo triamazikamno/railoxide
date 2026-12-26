@@ -18,6 +18,7 @@ repo_dir=""
 build_dir=""
 state_dir=""
 bundle_path=""
+pre_fix_record=0
 cargo_sources=""
 generate_sources_path=""
 generator_metadata_path=""
@@ -35,6 +36,7 @@ Options:
   --build-dir PATH                Flatpak application build directory
   --state-dir PATH                flatpak-builder state/cache directory
   --bundle PATH                   Also produce a single-file Flatpak bundle
+  --pre-fix-record                Measure a baseline bundle in PATH.build.json
   --cargo-sources PATH            Reuse generated Cargo source manifest
   --generate-sources PATH         Generate Cargo source manifest and exit
   --generator-metadata PATH       Record generator identity with --generate-sources
@@ -93,6 +95,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || die "--bundle requires a value"
       bundle_path="$(absolute_path "$2")"
       shift 2
+      ;;
+    --pre-fix-record)
+      pre_fix_record=1
+      shift
       ;;
     --cargo-sources)
       [[ $# -ge 2 ]] || die "--cargo-sources requires a value"
@@ -220,6 +226,10 @@ if not locked or generated != locked:
 PY
 }
 
+if [[ "$pre_fix_record" -eq 1 ]]; then
+  [[ -n "$bundle_path" && -z "$generate_sources_path" ]] || die "--pre-fix-record requires a bundle build"
+  require_command ostree
+fi
 if [[ -n "$generate_sources_path" ]]; then
   [[ -z "$cargo_sources" ]] || die "--generate-sources and --cargo-sources cannot be combined"
   generate_cargo_sources "$generate_sources_path"
@@ -374,6 +384,14 @@ fi
 builder_args+=("$build_dir" "$generated_manifest")
 export CCACHE_DIR="$state_dir/ccache"
 
+# Exchange the snapshot with the SDK outside the restored sccache directory.
+build_inputs="$CCACHE_DIR/railoxide-build-inputs.json"
+[[ ! -e "$build_inputs" ]] || die "unexpected build snapshot: $build_inputs"
+if [[ "$pre_fix_record" -eq 1 ]]; then
+  trap 'rm -f -- "$build_inputs"; rm -rf -- "$temporary_dir"' EXIT
+  (cd -- "$repo_root" && python3 scripts/collect_build.py start "$build_inputs")
+fi
+
 build_and_bundle() {
   flatpak-builder "$@"
   if [[ -n "$bundle_path" ]]; then
@@ -382,6 +400,10 @@ build_and_bundle() {
       --arch="$arch" \
       --runtime-repo="$runtime_repository" \
       "$repo_dir" "$bundle_path" "$app_id" "$branch"
+    if [[ "$pre_fix_record" -eq 1 ]]; then
+      (cd -- "$repo_root" && python3 scripts/collect_build.py finish "$build_inputs" \
+        "$bundle_path" "$bundle_path.build.json" --manifest "$generated_manifest" --pre-fix)
+    fi
   fi
 }
 
@@ -399,6 +421,7 @@ probe_file="$temporary_dir/control.json"
 # Keep the check, builder and optional unsigned bundle in one network namespace.
 export -f build_and_bundle
 export bundle_path arch runtime_repository repo_dir app_id branch
+export pre_fix_record repo_root build_inputs generated_manifest
 unshare --net -- bash -euo pipefail -c '
   python3 "$1" check "$2"
   shift 2

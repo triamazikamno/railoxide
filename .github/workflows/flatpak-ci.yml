@@ -162,6 +162,7 @@ jobs:
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-${{ matrix.arch }}.flatpak
+          ${{ github.event_name == 'workflow_dispatch' && '--pre-fix-record' || '' }}
 
       - name: Build no-hardware variant
         run: >-
@@ -172,6 +173,7 @@ jobs:
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-no-hardware-${{ matrix.arch }}.flatpak
+          ${{ github.event_name == 'workflow_dispatch' && '--pre-fix-record' || '' }}
 
       - name: Record build time and disk usage
         if: always() && steps.sdk.outcome == 'success'
@@ -217,5 +219,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flatpak-bundles-${{ matrix.arch }}
-          path: out/flatpak/*.flatpak
+          path: |
+            out/flatpak/*.flatpak
+            out/flatpak/*.flatpak.build.json
           if-no-files-found: error

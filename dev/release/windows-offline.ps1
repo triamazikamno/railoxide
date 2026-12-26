@@ -154,6 +154,9 @@ function Assert-DatagramBlocks($user, $password, $scratch) {
 
 function Invoke-BuildChild($user, $password, $scratch) {
     $start = New-BuildStartInfo $user $password $scratch
+    if ($env:RAILOXIDE_BUILD_INPUTS) {
+        $start.Environment['RAILOXIDE_BUILD_INPUTS'] = $env:RAILOXIDE_BUILD_INPUTS
+    }
     $start.FileName = "$PSHOME\pwsh.exe"
     $start.Arguments = "-NoProfile -NonInteractive -File dev\release\windows-build.ps1 -ExpectedSid $($user.SID)"
     $start.RedirectStandardError = $true

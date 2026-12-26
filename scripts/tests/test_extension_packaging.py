@@ -147,21 +147,54 @@ class ExtensionPackagingTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('LICENSE', result.stderr)
 
-    def test_embedding_rejects_missing_and_stale_archives(self):
+    def test_embedded_archive_recovery_preserves_bytes_and_checks_build_input(self):
         verifier = load_script('verify-browser-extension')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             archive = root / 'extension.zip'
             binary = root / 'wallet'
+            for content in (b'first', b'updated'):
+                write_zip(archive, content)
+                with zipfile.ZipFile(archive, 'a') as bundle:
+                    bundle.comment = b'build comment'
+                original = archive.read_bytes()
+                binary.write_bytes(b'executable' + original + b'trailing data')
+                self.assertEqual(verifier.recover(binary), original)
+                verifier.verify(binary, archive)
+                digest = hashlib.sha256(original).hexdigest()
+                output = subprocess.check_output(
+                    [sys.executable, ROOT / 'scripts/verify-browser-extension.py', binary], text=True)
+                self.assertIn(digest, output)
+            write_zip(archive, b'stale')
+            with self.assertRaises(RuntimeError):
+                verifier.verify(binary, archive)
+
+    def test_recovery_requires_one_intact_extension(self):
+        verifier = load_script('verify-browser-extension')
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'wallet'
+            archive = Path(temporary) / 'extension.zip'
             write_zip(archive)
-            binary.write_bytes(b'executable')
-            with self.assertRaises(RuntimeError):
-                verifier.verify(binary, archive)
-            binary.write_bytes(b'executable' + archive.read_bytes())
-            verifier.verify(binary, archive)
+            with zipfile.ZipFile(archive, 'a') as bundle:
+                bundle.writestr('asset', b'resource')
+            original = archive.read_bytes()
+            corrupt = original.replace(b'resource', b'modified', 1)
             write_zip(archive, b'updated')
+            for payload in (b'', corrupt, original + archive.read_bytes()):
+                with self.subTest(size=len(payload)):
+                    binary.write_bytes(b'executable' + payload)
+                    for pre_fix in (False, True):
+                        with self.assertRaises(RuntimeError):
+                            verifier.recover(binary, pre_fix=pre_fix)
+            binary.write_bytes(original + original)
             with self.assertRaises(RuntimeError):
-                verifier.verify(binary, archive)
+                verifier.recover(binary)
+            self.assertEqual(verifier.recover(binary, pre_fix=True), original)
+            # A different ZIP or a spurious end marker is not a second extension.
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.writestr('manifest.json', '{"version":"1"}')
+            binary.write_bytes(archive.read_bytes() + original + b'PK\x05\x06')
+            self.assertEqual(verifier.recover(binary), original)
 
     def test_tool_install_checks_download_and_repairs_cache_without_extracting_links(self):
         installer = load_script('install-browser-extension-tools')
