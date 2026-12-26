@@ -1,13 +1,16 @@
-"""Protect the generated Scoop manifest and the Windows DLL import check."""
+"""Test Windows release packaging, the Scoop manifest and DLL imports."""
 
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,7 +40,8 @@ File Type: EXECUTABLE IMAGE
 def load_helper():
     spec = importlib.util.spec_from_file_location('windows_packaging', HELPER)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.object(sys, 'path', [str(HELPER.parent), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -57,6 +61,28 @@ class WindowsPackagingTests(unittest.TestCase):
             capture_output=True, text=True,
         )
         return result, output
+
+    @patch.dict(os.environ, SOURCE_DATE_EPOCH='1735689601')
+    def test_zip_uses_source_time_and_ignores_file_metadata_and_order(self):
+        helper = load_helper()
+        files = {name: self.root / name for name in ('wallet.exe', 'LICENSE')}
+        for name, path in files.items():
+            path.write_bytes(name.encode())
+            os.utime(path, (1700000000, 1700000000))
+        release = self.root / 'release'
+        original = helper.write_package(VERSION, files, release).read_bytes()
+
+        for path in files.values():
+            path.chmod(0o755)
+            os.utime(path, (1800000000, 1800000000))
+        rebuilt = helper.write_package(VERSION, dict(reversed(files.items())), release)
+        with zipfile.ZipFile(rebuilt) as archive:
+            for name, path in files.items():
+                entry = archive.getinfo(f'{rebuilt.stem}/{name}')
+                # The commit is one second after midnight UTC. ZIP stores even seconds.
+                self.assertEqual(entry.date_time, (2025, 1, 1, 0, 0, 0))
+                self.assertEqual(archive.read(entry), path.read_bytes())
+        self.assertEqual(rebuilt.read_bytes(), original)
 
     def test_manifest_pins_release_asset_and_runs_no_scripts(self):
         digest = hashlib.sha256(b'zip').hexdigest()

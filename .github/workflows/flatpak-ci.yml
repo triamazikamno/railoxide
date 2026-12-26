@@ -10,6 +10,7 @@ on:
       - extensions/**
       - dev/release/probe.py
       - scripts/*browser-extension*
+      - scripts/zip_timestamp.py
       - scripts/build-wallet-flatpak
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
@@ -26,6 +27,7 @@ on:
       - extensions/**
       - dev/release/probe.py
       - scripts/*browser-extension*
+      - scripts/zip_timestamp.py
       - scripts/build-wallet-flatpak
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py

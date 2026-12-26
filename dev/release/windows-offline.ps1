@@ -7,6 +7,8 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -noti
 
 $sha = git rev-parse HEAD
 if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot identify checkout' }
+$sourceDateEpoch = git show -s --format=%ct $sha
+if ($sourceDateEpoch -notmatch '^[0-9]+$') { throw 'Cannot determine checkout timestamp' }
 $rustBin = Split-Path (rustup which --toolchain $env:CARGO_TOOLCHAIN cargo)
 $pythonBin = Split-Path (Get-Command python.exe).Source
 $wasmBin = Split-Path (Get-Command wasm-bindgen.exe).Source
@@ -49,6 +51,7 @@ function New-BuildStartInfo($user, $password, $scratch) {
     foreach ($key in 'USERPROFILE','TEMP','TMP','APPDATA','LOCALAPPDATA') { $vars[$key] = $scratch }
     $vars['GITHUB_STEP_SUMMARY'] = "$scratch\summary.md"
     $vars['RAILOXIDE_BUILD_GIT_SHORT_HASH'] = $sha.Substring(0,7)
+    $vars['SOURCE_DATE_EPOCH'] = $sourceDateEpoch
     $vars['CARGO_NET_OFFLINE'] = 'true'
     $vars['PROBE_CONTROL'] = $control
     $start.RedirectStandardOutput = $true

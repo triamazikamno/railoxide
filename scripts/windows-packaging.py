@@ -15,6 +15,8 @@ import sys
 import tempfile
 import zipfile
 
+from zip_timestamp import zip_timestamp
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = 'x86_64-pc-windows-msvc'
@@ -116,14 +118,29 @@ def build_extension(cargo):
         raise PackagingError('extension build did not produce a ZIP')
 
 
+def zip_entry(name, entry, timestamp):
+    # Keep checkout times and host permissions out of the signed checksum.
+    info = zipfile.ZipInfo(f'{name}/{entry}', date_time=timestamp)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.create_system = 3  # Unix file modes, including on Windows runners.
+    info.external_attr = (0o100755 if entry == 'wallet.exe' else 0o100644) << 16
+    return info
+
+
 def write_package(version, files, release_dir):
+    try:
+        timestamp = zip_timestamp(ROOT)
+    except ValueError as error:
+        raise PackagingError(str(error)) from error
     name = package_name(version)
     archive_name = f'{name}.zip'
     shutil.rmtree(release_dir, ignore_errors=True)
     release_dir.mkdir(parents=True)
-    with zipfile.ZipFile(release_dir / archive_name, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for entry, source in files.items():
-            archive.write(source, f'{name}/{entry}')
+    with zipfile.ZipFile(release_dir / archive_name, 'w') as archive:
+        for entry, source in sorted(files.items()):
+            info = zip_entry(name, entry, timestamp)
+            with source.open('rb') as src, archive.open(info, 'w') as dst:
+                shutil.copyfileobj(src, dst)
     digest = hashlib.sha256((release_dir / archive_name).read_bytes()).hexdigest()
     (release_dir / checksums_name(version)).write_bytes(f'{digest}  {archive_name}\n'.encode())
     return release_dir / archive_name

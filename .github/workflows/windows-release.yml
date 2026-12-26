@@ -12,6 +12,7 @@ on:
       - scripts/tests/test_release_assets.py
       - scripts/tests/test_promote_release.py
       - scripts/*browser-extension*
+      - scripts/zip_timestamp.py
       - bins/wallet/packaging/windows/**
       - bins/wallet/packaging/icons/windows/**
       - bins/wallet/packaging/macos/libusb-LICENSE-LGPL-2.1.txt
@@ -160,6 +161,9 @@ jobs:
           $listing = (Get-ChildItem -LiteralPath $release -Name | Sort-Object) -join "`n"
           $expected = (@($zip, $sums) | Sort-Object) -join "`n"
           if ($listing -ne $expected) { throw "unexpected release directory contents:`n$listing" }
+
+          $epoch = git show -s --format=%ct HEAD
+          python scripts/zip_timestamp.py $epoch target/browser-extension.zip "$release\$zip"
 
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "$release\$zip").Hash.ToLowerInvariant()
           $checksums = Get-Content -LiteralPath "$release\$sums" -Raw

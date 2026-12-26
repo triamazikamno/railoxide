@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def load_script(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / f'{name}.py')
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -103,6 +104,48 @@ class ExtensionPackagingTests(unittest.TestCase):
                 self.assertIn('ui/icons/arrow-big-right-dash.svg', wallet_assets)
                 for path in wallet_assets:
                     self.assertIn(f'assets/{path}', archive.namelist())
+
+    def test_archive_uses_source_epoch_then_commit_time_then_zip_epoch(self):
+        packager = load_script('package-browser-extension')
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ):
+            os.environ.pop('SOURCE_DATE_EPOCH', None)
+            root = Path(temporary)
+            output = root / 'browser-extension'
+            output.mkdir()
+            manifest = output / 'manifest.json'
+            manifest.write_bytes(b'{}')
+
+            def archive_date():
+                with patch.object(packager, 'ROOT', root):
+                    path = packager.write_archive(output, [manifest])
+                with zipfile.ZipFile(path) as archive:
+                    return archive.getinfo('manifest.json').date_time
+
+            self.assertEqual(archive_date(), (1980, 1, 1, 0, 0, 0))
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.org',
+                            'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'fixture'],
+                           cwd=root, check=True, env=dict(os.environ, GIT_COMMITTER_DATE='2025-02-01T04:05:07+02:00'))
+            self.assertEqual(archive_date(), (2025, 2, 1, 2, 5, 6))
+            os.environ['SOURCE_DATE_EPOCH'] = '1735689601'
+            self.assertEqual(archive_date(), (2025, 1, 1, 0, 0, 0))
+
+    def test_timestamp_check_rejects_one_stale_entry_in_second_archive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            extension = Path(temporary) / 'browser-extension.zip'
+            release = Path(temporary) / 'windows.zip'
+            for path in (extension, release):
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr(zipfile.ZipInfo('file', (2025, 1, 1, 0, 0, 0)), b'payload')
+            # The checkout time is odd, and the build environment has the wrong epoch.
+            command = [sys.executable, ROOT / 'scripts/zip_timestamp.py', '1735689601', extension, release]
+            env = dict(os.environ, SOURCE_DATE_EPOCH='1735689602')
+            subprocess.run(command, env=env, check=True, capture_output=True)
+            with zipfile.ZipFile(release, 'a') as archive:
+                archive.writestr(zipfile.ZipInfo('LICENSE', (2025, 1, 1, 0, 0, 2)), b'license')
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('LICENSE', result.stderr)
 
     def test_embedding_rejects_missing_and_stale_archives(self):
         verifier = load_script('verify-browser-extension')

@@ -118,6 +118,10 @@ python scripts/windows-packaging.py package
 The offline setting applies to Cargo for this session. [Release CI](releasing.md#offline-builds)
 also runs the package command under a temporary standard account with an outbound firewall rule.
 
+Each ZIP entry uses the Git commit time in UTC, rounded down to ZIP's two-second
+precision. CI passes that time through `SOURCE_DATE_EPOCH`. Local packaging
+reads the timestamp from `HEAD` when the variable is unset.
+
 ## Hardware Wallet USB Access
 
 The `hardware` feature enables Ledger and Trezor integration through `coins-ledger`, `hidapi-rusb`, and `trezor-client`.

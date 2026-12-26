@@ -12,6 +12,7 @@ on:
       - scripts/tests/test_release_assets.py
       - scripts/tests/test_promote_release.py
       - scripts/*browser-extension*
+      - scripts/zip_timestamp.py
       - bins/wallet/packaging/macos/**
       - bins/wallet/Cargo.toml
       - bins/wallet/build.rs
@@ -173,6 +174,9 @@ jobs:
                 exec scripts/package-wallet-macos
               ' bash "$control"
           df -h . >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Check extension ZIP timestamps
+        run: python3 scripts/zip_timestamp.py "$(git show -s --format=%ct HEAD)" target/browser-extension.zip
 
       - name: Check app metadata, signature and linkage
         run: |
