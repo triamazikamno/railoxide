@@ -18,6 +18,8 @@ FAMILIES = {'IPv4': socket.AF_INET, 'IPv6': socket.AF_INET6}
 DENIAL = {'darwin': (errno.EPERM, 'EPERM'), 'win32': (10013, 'WSAEACCES'),
           'linux': (errno.ENETUNREACH, 'ENETUNREACH')}
 NO_ROUTE = {errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065}
+WSANO_DATA = 11004
+RESOLVERS = {'IPv4': '1.1.1.1', 'IPv6': '2606:4700:4700::1111'}
 # Standard recursive A query for static.crates.io.
 DNS = bytes.fromhex('524f01000001000000000000') + b'\x06static\x06crates\x02io\0\0\1\0\1'
 
@@ -38,8 +40,7 @@ def attempt(family, ip, kind):
             if tcp:
                 sock.connect((ip, 443))
             elif kind == 'DNS':
-                resolver = '1.1.1.1' if family == 'IPv4' else '2606:4700:4700::1111'
-                sock.sendto(DNS, (resolver, 53))
+                sock.sendto(DNS, (RESOLVERS[family], 53))
             else:
                 sock.sendto(b'', (ip, 443))
         except OSError as error:
@@ -47,8 +48,28 @@ def attempt(family, ip, kind):
     return [0, time.monotonic() - start]
 
 
+def no_external_route(family):
+    # A UDP connect asks the OS to select a route without sending a packet.
+    with socket.socket(FAMILIES[family], socket.SOCK_DGRAM) as sock:
+        code = sock.connect_ex((RESOLVERS[family], 53))
+    print(f'{family} lookup returned WSANO_DATA, UDP route check returned {code}', file=sys.stderr)
+    return code in NO_ROUTE
+
+
+def resolve_control(family):
+    try:
+        return socket.getaddrinfo(HOST, 443, FAMILIES[family], socket.SOCK_STREAM)[0][4][0]
+    except socket.gaierror as error:
+        # Windows can return no AAAA record on IPv4-only runners.
+        if error.errno == WSANO_DATA and no_external_route(family):
+            return None
+        raise
+
+
 def control_address(family):
-    ip = socket.getaddrinfo(HOST, 443, FAMILIES[family], socket.SOCK_STREAM)[0][4][0]
+    ip = resolve_control(family)
+    if ip is None:
+        return None
     if not ipaddress.ip_address(ip).is_global:
         raise RuntimeError('control must use an external address')
     code, _ = attempt(family, ip, 'TCP')

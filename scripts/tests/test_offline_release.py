@@ -87,6 +87,17 @@ class ProbeTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         self.probe.control_address('IPv4')
 
+    def test_windows_missing_ipv6_record_requires_independent_no_route_evidence(self):
+        socket = self.probe.socket
+        with patch.object(socket, 'getaddrinfo', side_effect=socket.gaierror(11004, 'WSANO_DATA')), \
+                patch.object(socket, 'socket') as create_socket:
+            connect = create_socket.return_value.__enter__.return_value.connect_ex
+            connect.return_value = 10051  # WSAENETUNREACH
+            self.assertIsNone(self.probe.control_address('IPv6'))
+            connect.return_value = 0
+            with self.assertRaises(socket.gaierror):
+                self.probe.control_address('IPv6')
+
     def test_only_immediate_platform_denials_pass_for_every_reachable_family(self):
         self.path.write_text(json.dumps({'IPv4': '1.1.1.1', 'IPv6': '2606:4700:4700::1111'}))
         for platform, expected in [('linux', errno.ENETUNREACH), ('win32', 10013), ('darwin', errno.EPERM)]:
