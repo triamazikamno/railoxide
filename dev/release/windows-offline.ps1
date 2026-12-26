@@ -225,6 +225,8 @@ function Invoke-IsolatedTrial([switch]$InjectFailure) {
             $grants[$control] = 'R'
             $grants[(Split-Path $rustBin)] = 'RX'
             $grants[$wasmBin] = 'RX'
+            # The installer moves this file from a private temporary directory, so it can retain that ACL.
+            $grants[(Join-Path $wasmBin 'wasm-bindgen.exe')] = 'RX'
             $grants[$pythonBin] = 'RX'
             $grants[(Get-Item -LiteralPath $env:CARGO_HOME).FullName] = 'M'
             $grants[(New-Item -ItemType Directory -Path target -Force).FullName] = 'M'
