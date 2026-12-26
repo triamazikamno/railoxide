@@ -1,6 +1,7 @@
 name: Windows release
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - scripts/windows-packaging.py
@@ -15,7 +16,12 @@ on:
       - bins/wallet/packaging/icons/windows/**
       - bins/wallet/packaging/macos/libusb-LICENSE-LGPL-2.1.txt
       - bins/wallet/Cargo.toml
-      - crates/wallet-ops/Cargo.toml
+      - bins/wallet/build.rs
+      - crates/**
+      - extensions/**
+      - dev/release/**
+      - scripts/tests/test_extension_packaging.py
+      - scripts/tests/test_offline_release.py
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/windows-release.yml
@@ -44,6 +50,12 @@ jobs:
 
       - name: Test Windows packaging helpers
         run: python3 -m unittest discover -s scripts/tests -p test_windows_packaging.py -v
+
+      - name: Test offline preparation and extension packaging
+        if: github.event_name != 'release'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_offline_release.py -v
+          python3 -m unittest discover -s scripts/tests -p test_extension_packaging.py -v
 
       - name: Test release asset publication
         run: python3 -m unittest discover -s scripts/tests -p test_release_assets.py -v
@@ -87,8 +99,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Empty for pull requests, which selects the default ref.
-          ref: ${{ needs.source.outputs.release_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
@@ -106,6 +117,17 @@ jobs:
           python scripts/install-browser-extension-tools.py "$env:RUNNER_TEMP\browser-extension-tools"
           "$env:RUNNER_TEMP\browser-extension-tools\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
+      - name: Fetch locked inputs and check offline metadata
+        if: github.event_name != 'release'
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-home
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python dev/release/prepare.py x86_64-pc-windows-msvc
+          "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
+          $rust = rustc "+$env:CARGO_TOOLCHAIN" --version
+          "Prepared $rust, $(wasm-bindgen --version) and locked native/WASM inputs." >> $env:GITHUB_STEP_SUMMARY
+
       # Later steps inherit the developer environment, including the PATH set above.
       - name: Enter Visual Studio developer environment
         run: |
@@ -121,7 +143,14 @@ jobs:
             }
           }
 
+      - name: Package offline
+        if: github.event_name != 'release'
+        run: |
+          "Windows SDK $env:WindowsSDKVersion, MSVC $env:VCToolsVersion" >> $env:GITHUB_STEP_SUMMARY
+          ./dev/release/windows-offline.ps1
+
       - name: Package release
+        if: github.event_name == 'release'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/windows-packaging.py package
@@ -212,6 +241,10 @@ jobs:
           $summary = @('### Windows build provenance', '', '| Field | Value |', '| --- | --- |')
           $summary += $provenance.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" }
           $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - name: Record Windows rehearsal outcome
+        if: always() && github.event_name != 'release'
+        run: '"ZIP build and checks — ${{ job.status }}" >> $env:GITHUB_STEP_SUMMARY'
 
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

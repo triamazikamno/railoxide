@@ -1,6 +1,7 @@
 name: macOS release
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - scripts/package-wallet-macos
@@ -13,7 +14,12 @@ on:
       - scripts/*browser-extension*
       - bins/wallet/packaging/macos/**
       - bins/wallet/Cargo.toml
-      - crates/wallet-ops/Cargo.toml
+      - bins/wallet/build.rs
+      - crates/**
+      - extensions/**
+      - dev/release/**
+      - scripts/tests/test_extension_packaging.py
+      - scripts/tests/test_offline_release.py
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/macos-release.yml
@@ -42,6 +48,12 @@ jobs:
 
       - name: Test macOS packaging helpers
         run: python3 -m unittest discover -s scripts/tests -p test_macos_packaging.py -v
+
+      - name: Test offline preparation and extension packaging
+        if: github.event_name != 'release'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_offline_release.py -v
+          python3 -m unittest discover -s scripts/tests -p test_extension_packaging.py -v
 
       - name: Test release asset publication
         run: python3 -m unittest discover -s scripts/tests -p test_release_assets.py -v
@@ -82,8 +94,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Empty for pull requests, which selects the default ref.
-          ref: ${{ needs.source.outputs.release_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check runner architecture
@@ -109,6 +120,18 @@ jobs:
           python3 scripts/install-browser-extension-tools.py "$RUNNER_TEMP/browser-extension-tools"
           printf '%s\n' "$RUNNER_TEMP/browser-extension-tools/bin" >>"$GITHUB_PATH"
 
+      - name: Fetch locked inputs and check offline metadata
+        if: github.event_name != 'release'
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-home
+        run: |
+          set -euo pipefail
+          python3 dev/release/prepare.py aarch64-apple-darwin
+          printf 'CARGO_HOME=%s\n' "$CARGO_HOME" >>"$GITHUB_ENV"
+          printf 'Prepared %s, SDK %s, %s and locked native/WASM inputs.\n' \
+            "$(rustc "+$CARGO_TOOLCHAIN" --version)" "$(xcrun --show-sdk-version)" \
+            "$(wasm-bindgen --version)" >>"$GITHUB_STEP_SUMMARY"
+
       # Lint before the long build; style does not depend on the digest value.
       - name: Check cask style
         env:
@@ -129,7 +152,30 @@ jobs:
             --output "$(brew --repository railoxide/ci)/Casks/railoxide.rb"
           brew style --cask railoxide/ci/railoxide
 
+      - name: Package offline
+        if: github.event_name != 'release'
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          MACOS_MINIMUM_VERSION: '15.0'
+        run: |
+          set -euo pipefail
+          control="$RUNNER_TEMP/control.json"
+          python3 dev/release/probe.py control "$control" aarch64-apple-darwin
+          echo 'Testing sandbox-exec with network denied and no local IPC exceptions.' >>"$GITHUB_STEP_SUMMARY"
+          df -h . >>"$GITHUB_STEP_SUMMARY"
+          env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
+            CARGO_HOME="$CARGO_HOME" CARGO_TOOLCHAIN="$CARGO_TOOLCHAIN" \
+            CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE" MACOS_MINIMUM_VERSION="$MACOS_MINIMUM_VERSION" \
+            GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+              /bin/bash -euc '
+                python3 dev/release/probe.py check "$1"
+                exec scripts/package-wallet-macos
+              ' bash "$control"
+          df -h . >>"$GITHUB_STEP_SUMMARY"
+
       - name: Package release
+        if: github.event_name == 'release'
         env:
           MACOS_MINIMUM_VERSION: '15.0'
         run: scripts/package-wallet-macos
@@ -247,6 +293,10 @@ jobs:
             printf '### macOS build provenance\n\n| Field | Value |\n| --- | --- |\n'
             jq -r 'to_entries[] | "| \(.key) | \(.value // "") |"' target/macos/build-provenance.json
           } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Record macOS rehearsal outcome
+        if: always() && github.event_name != 'release'
+        run: echo "DMG build and checks — ${{ job.status }}" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

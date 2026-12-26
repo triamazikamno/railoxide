@@ -8,10 +8,12 @@ on:
       - bins/wallet/**
       - crates/**
       - extensions/**
+      - dev/release/**
       - scripts/*browser-extension*
       - scripts/build-wallet-flatpak
       - scripts/package-wallet-flatpak-release
-      - scripts/tests/test_flatpak_cache.py
+      - scripts/tests/test_flatpak*.py
+      - scripts/tests/test_offline_release.py
       - .github/workflows/flatpak-ci.yml
       - .github/workflows/flatpak-release.yml
   push:
@@ -23,10 +25,12 @@ on:
       - bins/wallet/**
       - crates/**
       - extensions/**
+      - dev/release/**
       - scripts/*browser-extension*
       - scripts/build-wallet-flatpak
       - scripts/package-wallet-flatpak-release
-      - scripts/tests/test_flatpak_cache.py
+      - scripts/tests/test_flatpak*.py
+      - scripts/tests/test_offline_release.py
       - .github/workflows/flatpak-ci.yml
       - .github/workflows/flatpak-release.yml
   workflow_dispatch:
@@ -104,20 +108,42 @@ jobs:
           name: flatpak-cargo-sources
           path: out/flatpak/generated
 
+      - name: Test offline build and missing Git source with a temporary SDK project
+        run: python3 -m unittest discover -s scripts/tests -p test_flatpak_offline.py -v
+
+      - name: Record SDK and initial build state
+        id: sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_commit="$(flatpak info --arch=${{ matrix.arch }} --show-commit org.freedesktop.Sdk//25.08)"
+          [[ "$sdk_commit" =~ ^[0-9a-f]{64}$ ]]
+          printf 'commit=%s\n' "$sdk_commit" >>"$GITHUB_OUTPUT"
+          printf 'start=%s\n' "$(date +%s)" >>"$GITHUB_OUTPUT"
+          {
+            printf '### Flatpak %s at %s\n\n' '${{ matrix.arch }}' "$(git rev-parse HEAD)"
+            printf 'Runner %s, SDK 25.08 commit %s, %s\n\n' '${{ matrix.runner }}' "$sdk_commit" "$(flatpak-builder --version)"
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              [[ ! -e .flatpak-builder/${{ matrix.arch }} ]]
+              echo 'Cold build with empty module and compiler caches.'
+            fi
+            printf 'Free space before builds: %s MiB\n' "$(df -Pm . | awk 'NR==2 {print $4}')"
+          } >>"$GITHUB_STEP_SUMMARY"
+
       - name: Resolve sccache environment
+        if: github.event_name != 'workflow_dispatch'
         id: sccache
         shell: bash
         env:
           # sccache checks dependency sources and compiler inputs per compilation.
           # Share snapshots across application version and dependency updates.
-          CACHE_CONFIG_HASH: ${{ hashFiles('bins/wallet/packaging/flatpak/rust-toolchain.yml', 'bins/wallet/packaging/flatpak/sccache.yml', 'bins/wallet/packaging/flatpak/rustc-cache') }}
+          CACHE_CONFIG_HASH: ${{ github.event_name != 'workflow_dispatch' && hashFiles('bins/wallet/packaging/flatpak/rust-toolchain.yml', 'bins/wallet/packaging/flatpak/sccache.yml', 'bins/wallet/packaging/flatpak/rustc-cache') }}
         run: |
           set -euo pipefail
-          sdk_commit="$(flatpak info --arch=${{ matrix.arch }} --show-commit org.freedesktop.Sdk//25.08)"
-          [[ "$sdk_commit" =~ ^[0-9a-f]{64}$ ]]
-          printf 'prefix=flatpak-sccache-%s-%s-%s-\n' '${{ matrix.arch }}' "$sdk_commit" "$CACHE_CONFIG_HASH" >>"$GITHUB_OUTPUT"
+          printf 'prefix=flatpak-sccache-%s-%s-%s-\n' '${{ matrix.arch }}' '${{ steps.sdk.outputs.commit }}' "$CACHE_CONFIG_HASH" >>"$GITHUB_OUTPUT"
 
       - name: Restore sccache
+        if: github.event_name != 'workflow_dispatch'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         continue-on-error: true
         with:
@@ -129,6 +155,7 @@ jobs:
         run: >-
           scripts/build-wallet-flatpak
           --variant hardware
+          --isolate
           --arch ${{ matrix.arch }}
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
@@ -138,12 +165,22 @@ jobs:
         run: >-
           scripts/build-wallet-flatpak
           --variant no-hardware
+          --isolate
           --arch ${{ matrix.arch }}
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-no-hardware-${{ matrix.arch }}.flatpak
 
+      - name: Record build time and disk usage
+        if: always() && steps.sdk.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Build steps %s after %s seconds, %s MiB free.\n' '${{ job.status }}' \
+            "$(($(date +%s) - ${{ steps.sdk.outputs.start }}))" "$(df -Pm . | awk 'NR==2 {print $4}')" >>"$GITHUB_STEP_SUMMARY"
+
       - name: Save sccache
+        if: github.event_name != 'workflow_dispatch'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         continue-on-error: true
         with:
