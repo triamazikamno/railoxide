@@ -89,6 +89,35 @@ Create a redistributable ZIP:
 Compress-Archive -LiteralPath "target\windows\RailOxide-x86_64-windows" -DestinationPath "target\windows\RailOxide-x86_64-windows.zip" -Force
 ```
 
+## Build a release ZIP offline
+
+Use a fresh checkout, Python 3 and a new x64 Visual Studio Developer PowerShell
+session on an x64 host. While online, install the workspace toolchain and
+checksum-verified wasm-bindgen, then prepare an empty Cargo home for native,
+host and WASM dependencies.
+
+```powershell
+$match = Select-String -LiteralPath Cargo.toml -Pattern '^rust-version = "([0-9]+\.[0-9]+\.[0-9]+)"$'
+$env:CARGO_TOOLCHAIN = $match.Matches[0].Groups[1].Value
+rustup toolchain install $env:CARGO_TOOLCHAIN --profile minimal --target wasm32-unknown-unknown
+python scripts/install-browser-extension-tools.py target/browser-extension-tools
+$env:Path = "$PWD\target\browser-extension-tools\bin;$env:Path"
+$env:CARGO_HOME = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+python dev/release/prepare.py x86_64-pc-windows-msvc
+```
+
+After the offline metadata checks pass, disconnect and run the package
+command in the same session. It builds the extension and the wallet with a
+static C runtime, then writes the ZIP and checksum to `target\windows\release`.
+
+```powershell
+$env:CARGO_NET_OFFLINE = 'true'
+python scripts/windows-packaging.py package
+```
+
+The offline setting applies to Cargo for this session. [Release CI](releasing.md#offline-builds)
+also runs the package command under a temporary standard account with an outbound firewall rule.
+
 ## Hardware Wallet USB Access
 
 The `hardware` feature enables Ledger and Trezor integration through `coins-ledger`, `hidapi-rusb`, and `trezor-client`.

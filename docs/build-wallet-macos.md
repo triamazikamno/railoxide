@@ -167,6 +167,32 @@ target/macos/release/RailOxide-v<VERSION>-macos-SHA256SUMS
 Without `MACOS_MINIMUM_VERSION`, source installs keep the checked-in 13.0
 `LSMinimumSystemVersion` and set no deployment target.
 
+### Build a release DMG offline
+
+Use a fresh checkout and a new shell on Apple Silicon. While online, install the
+workspace toolchain and checksum-verified wasm-bindgen, then prepare an empty
+Cargo home for native, host and WASM dependencies.
+
+```bash
+export CARGO_TOOLCHAIN="$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)"
+rustup toolchain install "$CARGO_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+python3 scripts/install-browser-extension-tools.py target/browser-extension-tools
+export PATH="$PWD/target/browser-extension-tools/bin:$PATH"
+export CARGO_HOME="$(mktemp -d)"
+python3 dev/release/prepare.py aarch64-apple-darwin
+```
+
+Preparation checks locked metadata offline and makes the locked GPUI source
+available to the Apple shader build. After preparation succeeds, disconnect
+and run the package command in the same shell.
+
+```bash
+CARGO_NET_OFFLINE=true MACOS_MINIMUM_VERSION=15.0 scripts/package-wallet-macos
+```
+
+The offline setting applies to Cargo. [Release CI](releasing.md#offline-builds)
+also runs the package script and its children inside a network sandbox.
+
 ## Troubleshooting
 
 If `cargo` is not found after installing Rust, load rustup's environment:

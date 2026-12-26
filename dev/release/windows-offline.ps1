@@ -1,8 +1,8 @@
-# Non-publishing trial on a disposable windows-2022 runner, after VsDevCmd and preparation.
+# Run after VsDevCmd and preparation on a disposable windows-2022 runner.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -notin 'pull_request','workflow_dispatch') {
-    throw 'Windows isolation trials require a non-publishing hosted job'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -notin 'pull_request','workflow_dispatch','release') {
+    throw 'Offline packaging requires a GitHub-hosted Windows build job'
 }
 
 $sha = git rev-parse HEAD
@@ -71,7 +71,6 @@ function Get-BlockedDestination($event, $processId) {
         $fields[$node.GetAttribute('Name')] = $node.InnerText
     }
     if ([long]$fields.ProcessID -ne $processId) { return }
-    Write-Host "WFP $($event.Id) for PID $processId, direction $($fields.Direction), protocol $($fields.Protocol), port $($fields.DestPort)"
     if ($fields.Protocol -eq '17' -and $fields.Direction -eq '%%14593') {
         return [Net.IPEndPoint]::new([ipaddress]$fields.DestAddress, [int]$fields.DestPort)
     }
@@ -126,7 +125,7 @@ function Test-FailureAudit($category) {
 }
 
 function Set-FailureAudit($category, $state) {
-    auditpol.exe /set "/subcategory:$category" "/failure:$state" | Out-Host
+    auditpol.exe /set "/subcategory:$category" "/failure:$state" | Out-Null
     if ((Test-FailureAudit $category) -ne ($state -eq 'enable')) {
         throw "Cannot $state failure auditing for $category"
     }
@@ -150,11 +149,10 @@ function Assert-DatagramBlocks($user, $password, $scratch) {
     }
 }
 
-function Invoke-BuildChild($user, $password, $scratch, $injectFailure) {
+function Invoke-BuildChild($user, $password, $scratch) {
     $start = New-BuildStartInfo $user $password $scratch
     $start.FileName = "$PSHOME\pwsh.exe"
     $start.Arguments = "-NoProfile -NonInteractive -File dev\release\windows-build.ps1 -ExpectedSid $($user.SID)"
-    if ($injectFailure) { $start.Arguments += ' -InjectFailure' }
     $start.RedirectStandardError = $true
     $child = [Diagnostics.Process]::Start($start)
     $stdout = $child.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
@@ -164,9 +162,7 @@ function Invoke-BuildChild($user, $password, $scratch, $injectFailure) {
     while (-not $child.WaitForExit(15000)) {
         $leastFree = [Math]::Min($leastFree, $volume.AvailableFreeSpace)
     }
-    if (-not $injectFailure) {
-        "Lowest sampled free space on the checkout volume (15 s interval) was $leastFree bytes." >> $env:GITHUB_STEP_SUMMARY
-    }
+    "Lowest sampled free space on the checkout volume (15 s interval) was $leastFree bytes." >> $env:GITHUB_STEP_SUMMARY
     if (-not [Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)) {
         throw 'A descendant kept the build log open after the package command exited'
     }
@@ -180,7 +176,7 @@ function Grant-BuildAccess($grants, $sid) {
     }
 }
 
-function Remove-Trial($user, $rule, $grants, $scratch) {
+function Remove-BuildAccount($user, $rule, $grants, $scratch) {
     $name = $user.Name
     $sid = $user.SID.Value
     Disable-LocalUser -SID $user.SID
@@ -203,7 +199,7 @@ function Remove-Trial($user, $rule, $grants, $scratch) {
     }
 }
 
-function Invoke-IsolatedTrial([switch]$InjectFailure) {
+function Invoke-IsolatedBuild {
     $name = 'offline-' + [guid]::NewGuid().ToString('N').Substring(0,10)
     $scratch = "$env:RUNNER_TEMP\$name"
     $password = ConvertTo-SecureString ("aB9!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
@@ -219,33 +215,28 @@ function Invoke-IsolatedTrial([switch]$InjectFailure) {
         New-Item -ItemType Directory -Path $scratch | Out-Null
         $grants[$scratch] = 'M'
         $grants[$PWD.Path] = 'RX'
-        if (-not $InjectFailure) {
-            # A successful control also proves that the runner remains online with the rule in place.
-            python dev/release/probe.py control $control $target | Out-Host
-            $grants[$control] = 'R'
-            $grants[(Split-Path $rustBin)] = 'RX'
-            $grants[$wasmBin] = 'RX'
-            # The installer moves this file from a private temporary directory, so it can retain that ACL.
-            $grants[(Join-Path $wasmBin 'wasm-bindgen.exe')] = 'RX'
-            $grants[$pythonBin] = 'RX'
-            $grants[(Get-Item -LiteralPath $env:CARGO_HOME).FullName] = 'M'
-            $grants[(New-Item -ItemType Directory -Path target -Force).FullName] = 'M'
-        }
+        # A successful control also proves that the runner remains online with the rule in place.
+        python dev/release/probe.py control $control $target | Out-Host
+        $grants[$control] = 'R'
+        $grants[(Split-Path $rustBin)] = 'RX'
+        $grants[$wasmBin] = 'RX'
+        # The installer moves this file from a private temporary directory, so it can retain that ACL.
+        $grants[(Join-Path $wasmBin 'wasm-bindgen.exe')] = 'RX'
+        $grants[$pythonBin] = 'RX'
+        $grants[(Get-Item -LiteralPath $env:CARGO_HOME).FullName] = 'M'
+        $grants[(New-Item -ItemType Directory -Path target -Force).FullName] = 'M'
         Grant-BuildAccess $grants $sid
-        if (-not $InjectFailure) { Assert-DatagramBlocks $user $password $scratch }
-        $status = Invoke-BuildChild $user $password $scratch $InjectFailure
-        Write-Host "Build child exited $status (injected failure: $InjectFailure)"
+        Assert-DatagramBlocks $user $password $scratch
+        $status = Invoke-BuildChild $user $password $scratch
         Assert-BlockRule $name $sddl
         return $status
     } finally {
-        Remove-Trial $user $rule $grants $scratch
+        Remove-BuildAccount $user $rule $grants $scratch
     }
 }
 
 $initialFree = (Get-PSDrive -Name $PWD.Drive.Name).Free
-if ((Invoke-IsolatedTrial -InjectFailure) -ne 37) { throw 'Injected failure did not propagate' }
-'Windows SID rule and user cleanup passed after injected exit 37.' >> $env:GITHUB_STEP_SUMMARY
-$status = Invoke-IsolatedTrial
+$status = Invoke-IsolatedBuild
 $free = (Get-PSDrive -Name $PWD.Drive.Name).Free
 "Windows packaging exited $status. Free checkout volume bytes before $initialFree, after $free." >> $env:GITHUB_STEP_SUMMARY
 if ($status -ne 0) { exit $status }

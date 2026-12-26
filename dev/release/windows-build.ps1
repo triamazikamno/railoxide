@@ -1,5 +1,5 @@
 # Runs as the temporary standard user, never as the Actions runner.
-param([Parameter(Mandatory)][string]$ExpectedSid, [switch]$InjectFailure)
+param([Parameter(Mandatory)][string]$ExpectedSid)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -7,7 +7,6 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if ($identity.User.Value -ne $ExpectedSid -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Wrong build identity or elevated token'
 }
-if ($InjectFailure) { exit 37 }
 
 # The runner already verified UDP and direct DNS blocks for this account.
 python dev/release/probe.py check-tcp $env:PROBE_CONTROL

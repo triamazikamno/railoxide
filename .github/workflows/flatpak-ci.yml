@@ -8,12 +8,11 @@ on:
       - bins/wallet/**
       - crates/**
       - extensions/**
-      - dev/release/**
+      - dev/release/probe.py
       - scripts/*browser-extension*
       - scripts/build-wallet-flatpak
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
-      - scripts/tests/test_offline_release.py
       - .github/workflows/flatpak-ci.yml
       - .github/workflows/flatpak-release.yml
   push:
@@ -25,12 +24,11 @@ on:
       - bins/wallet/**
       - crates/**
       - extensions/**
-      - dev/release/**
+      - dev/release/probe.py
       - scripts/*browser-extension*
       - scripts/build-wallet-flatpak
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
-      - scripts/tests/test_offline_release.py
       - .github/workflows/flatpak-ci.yml
       - .github/workflows/flatpak-release.yml
   workflow_dispatch:
@@ -116,12 +114,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          checkout="$(git rev-parse HEAD)"
+          [[ "$checkout" == "$GITHUB_SHA" ]]
           sdk_commit="$(flatpak info --arch=${{ matrix.arch }} --show-commit org.freedesktop.Sdk//25.08)"
           [[ "$sdk_commit" =~ ^[0-9a-f]{64}$ ]]
           printf 'commit=%s\n' "$sdk_commit" >>"$GITHUB_OUTPUT"
           printf 'start=%s\n' "$(date +%s)" >>"$GITHUB_OUTPUT"
           {
-            printf '### Flatpak %s at %s\n\n' '${{ matrix.arch }}' "$(git rev-parse HEAD)"
+            printf '### Flatpak %s at %s\n\n' '${{ matrix.arch }}' "$checkout"
             printf 'Runner %s, SDK 25.08 commit %s, %s\n\n' '${{ matrix.runner }}' "$sdk_commit" "$(flatpak-builder --version)"
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
               [[ ! -e .flatpak-builder/${{ matrix.arch }} ]]

@@ -17,7 +17,8 @@ on:
       - bins/wallet/build.rs
       - crates/**
       - extensions/**
-      - dev/release/**
+      - dev/release/prepare.py
+      - dev/release/probe.py
       - scripts/tests/test_extension_packaging.py
       - scripts/tests/test_offline_release.py
       - Cargo.toml
@@ -50,7 +51,6 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p test_macos_packaging.py -v
 
       - name: Test offline preparation and extension packaging
-        if: github.event_name != 'release'
         run: |
           python3 -m unittest discover -s scripts/tests -p test_offline_release.py -v
           python3 -m unittest discover -s scripts/tests -p test_extension_packaging.py -v
@@ -86,7 +86,9 @@ jobs:
 
   build:
     needs: [tooling, source]
-    if: ${{ !cancelled() && needs.tooling.result == 'success' && (needs.source.result == 'success' || needs.source.result == 'skipped') }}
+    if: >-
+      ${{ !cancelled() && needs.tooling.result == 'success' &&
+          (needs.source.result == 'success' || (github.event_name != 'release' && needs.source.result == 'skipped')) }}
     runs-on: macos-15
     permissions:
       contents: read
@@ -121,7 +123,6 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/browser-extension-tools/bin" >>"$GITHUB_PATH"
 
       - name: Fetch locked inputs and check offline metadata
-        if: github.event_name != 'release'
         env:
           CARGO_HOME: ${{ runner.temp }}/cargo-home
         run: |
@@ -153,7 +154,6 @@ jobs:
           brew style --cask railoxide/ci/railoxide
 
       - name: Package offline
-        if: github.event_name != 'release'
         env:
           CARGO_NET_OFFLINE: 'true'
           MACOS_MINIMUM_VERSION: '15.0'
@@ -161,7 +161,7 @@ jobs:
           set -euo pipefail
           control="$RUNNER_TEMP/control.json"
           python3 dev/release/probe.py control "$control" aarch64-apple-darwin
-          echo 'Testing sandbox-exec with network denied and no local IPC exceptions.' >>"$GITHUB_STEP_SUMMARY"
+          echo 'sandbox-exec denies network access with no local IPC exceptions.' >>"$GITHUB_STEP_SUMMARY"
           df -h . >>"$GITHUB_STEP_SUMMARY"
           env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
             CARGO_HOME="$CARGO_HOME" CARGO_TOOLCHAIN="$CARGO_TOOLCHAIN" \
@@ -173,12 +173,6 @@ jobs:
                 exec scripts/package-wallet-macos
               ' bash "$control"
           df -h . >>"$GITHUB_STEP_SUMMARY"
-
-      - name: Package release
-        if: github.event_name == 'release'
-        env:
-          MACOS_MINIMUM_VERSION: '15.0'
-        run: scripts/package-wallet-macos
 
       - name: Check app metadata, signature and linkage
         run: |
@@ -293,10 +287,6 @@ jobs:
             printf '### macOS build provenance\n\n| Field | Value |\n| --- | --- |\n'
             jq -r 'to_entries[] | "| \(.key) | \(.value // "") |"' target/macos/build-provenance.json
           } >>"$GITHUB_STEP_SUMMARY"
-
-      - name: Record macOS rehearsal outcome
-        if: always() && github.event_name != 'release'
-        run: echo "DMG build and checks — ${{ job.status }}" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

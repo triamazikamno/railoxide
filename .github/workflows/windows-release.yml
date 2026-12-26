@@ -52,7 +52,6 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p test_windows_packaging.py -v
 
       - name: Test offline preparation and extension packaging
-        if: github.event_name != 'release'
         run: |
           python3 -m unittest discover -s scripts/tests -p test_offline_release.py -v
           python3 -m unittest discover -s scripts/tests -p test_extension_packaging.py -v
@@ -88,7 +87,9 @@ jobs:
 
   build:
     needs: [tooling, source]
-    if: ${{ !cancelled() && needs.tooling.result == 'success' && (needs.source.result == 'success' || needs.source.result == 'skipped') }}
+    if: >-
+      ${{ !cancelled() && needs.tooling.result == 'success' &&
+          (needs.source.result == 'success' || (github.event_name != 'release' && needs.source.result == 'skipped')) }}
     runs-on: windows-2022
     permissions:
       contents: read
@@ -118,7 +119,6 @@ jobs:
           "$env:RUNNER_TEMP\browser-extension-tools\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: Fetch locked inputs and check offline metadata
-        if: github.event_name != 'release'
         env:
           CARGO_HOME: ${{ runner.temp }}/cargo-home
         run: |
@@ -144,16 +144,9 @@ jobs:
           }
 
       - name: Package offline
-        if: github.event_name != 'release'
         run: |
           "Windows SDK $env:WindowsSDKVersion, MSVC $env:VCToolsVersion" >> $env:GITHUB_STEP_SUMMARY
           ./dev/release/windows-offline.ps1
-
-      - name: Package release
-        if: github.event_name == 'release'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          python scripts/windows-packaging.py package
 
       - name: Check release assets and packaged imports
         run: |
@@ -241,10 +234,6 @@ jobs:
           $summary = @('### Windows build provenance', '', '| Field | Value |', '| --- | --- |')
           $summary += $provenance.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" }
           $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-
-      - name: Record Windows rehearsal outcome
-        if: always() && github.event_name != 'release'
-        run: '"ZIP build and checks — ${{ job.status }}" >> $env:GITHUB_STEP_SUMMARY'
 
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
