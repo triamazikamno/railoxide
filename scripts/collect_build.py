@@ -120,8 +120,10 @@ def scan_outputs(target):
              for crate in ('browser_frontend', 'dapp_gateway_protocol')]
     files.append(Path(f'target/{target}/release/wallet.exe' if target == WINDOWS else 'target/release/wallet'))
     if target == MAC:
-        shaders = list(Path('target/release/build').rglob('shaders.metallib'))
-        require(len(shaders) == 1, 'unique Metal shader library')
+        # gpui-kit enables runtime_shaders. GPUI embeds the generated header
+        # and Metal source together and compiles them when the app runs.
+        shaders = list(Path('target/release/build').rglob('stitched_shaders.metal'))
+        require(len(shaders) == 1, f'unique GPUI shader source (found {len(shaders)})')
         files.extend(shaders)
     return {path.name: scan_file(path, roots) for path in files}
 
