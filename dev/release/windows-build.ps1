@@ -12,9 +12,12 @@ if ($InjectFailure) { exit 37 }
 # The runner already verified UDP and direct DNS blocks for this account.
 python dev/release/probe.py check-tcp $env:PROBE_CONTROL
 $url = [uri]'https://index.crates.io/config.json'
-if (-not [Net.WebRequest]::GetSystemWebProxy().IsBypassed($url) -or
-    -not (netsh.exe winhttp show proxy | Select-String -SimpleMatch 'Direct access (no proxy server)')) {
-    throw 'Cannot verify absence of configured system proxies'
+# .NET's Windows proxy always returns false from IsBypassed, even for direct connections.
+if ($null -ne [Net.Http.HttpClient]::DefaultProxy.GetProxy($url)) {
+    throw '.NET selected a proxy for the crates.io index'
+}
+if (-not (netsh.exe winhttp show proxy | Select-String -SimpleMatch 'Direct access (no proxy server)')) {
+    throw 'Cannot verify direct WinHTTP access'
 }
 # BITS requires an interactive logon. Reject even an accepted asynchronous job.
 function Assert-BitsDenied {
