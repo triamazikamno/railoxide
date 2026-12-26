@@ -90,12 +90,16 @@ function Remove-Trial($user, $rule, $grants, $scratch) {
         throw 'Build process survived cleanup. Leaving firewall rule in place.'
     }
     if ($rule) { Remove-NetFirewallRule -Name $name }
-    Remove-LocalUser -SID $user.SID
-    if (Test-Path "$scratch\summary.md") {
-        Get-Content -LiteralPath "$scratch\summary.md" >> $env:GITHUB_STEP_SUMMARY
+    try {
+        # icacls needs the SID to resolve even when removing numeric grants.
+        foreach ($path in $grants.Keys) { icacls.exe $path /remove:g "*$sid" | Out-Null }
+    } finally {
+        Remove-LocalUser -SID $user.SID
+        if (Test-Path "$scratch\summary.md") {
+            Get-Content -LiteralPath "$scratch\summary.md" >> $env:GITHUB_STEP_SUMMARY
+        }
+        if (Test-Path $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
     }
-    foreach ($path in $grants.Keys) { icacls.exe $path /remove:g "*$sid" | Out-Null }
-    if (Test-Path $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
 }
 
 function Invoke-IsolatedTrial([switch]$InjectFailure) {
@@ -126,6 +130,7 @@ function Invoke-IsolatedTrial([switch]$InjectFailure) {
         }
         Grant-BuildAccess $grants $sid
         $status = Invoke-BuildChild $user $password $scratch $InjectFailure
+        Write-Host "Build child exited $status (injected failure: $InjectFailure)"
         Assert-BlockRule $name $sddl
         return $status
     } finally {
