@@ -55,23 +55,55 @@ function New-BuildStartInfo($user, $password, $scratch) {
     return $start
 }
 
-function Wait-DatagramBlock($processId, $since, $endpoint) {
-    # Query the Security log by named event data. 17 is UDP and %%14593 is outbound.
-    $filter = @{
-        LogName='Security'; Id=5157; StartTime=$since
-        ProcessID=[string]$processId; Protocol='17'; Direction='%%14593'
-        DestAddress=[string]$endpoint[0]; DestPort=[string]$endpoint[1]
+function Get-BlockEvents($after) {
+    $query = "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=5152 or EventID=5157) and EventRecordID > $after]]"
+    try {
+        Get-WinEvent -LogName Security -FilterXPath $query -ErrorAction Stop
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { throw }
     }
-    $description = "PID $processId to $($filter.DestAddress) port $($filter.DestPort)"
-    # Allow bounded time for audit delivery. Silence never proves a block.
+}
+
+function Get-BlockedDestination($event, $processId) {
+    # Packet drops (5152) use ProcessId and blocked connections (5157) use ProcessID.
+    $fields = @{}
+    foreach ($node in ([xml]$event.ToXml()).Event.EventData.Data) {
+        $fields[$node.GetAttribute('Name')] = $node.InnerText
+    }
+    if ([long]$fields.ProcessID -ne $processId) { return }
+    Write-Host "WFP $($event.Id) for PID $processId, direction $($fields.Direction), protocol $($fields.Protocol), port $($fields.DestPort)"
+    if ($fields.Protocol -eq '17' -and $fields.Direction -eq '%%14593') {
+        return [Net.IPEndPoint]::new([ipaddress]$fields.DestAddress, [int]$fields.DestPort)
+    }
+}
+
+function Wait-DatagramBlocks($probe, $after) {
+    $pending = $probe.Endpoints
+    $seen = 0
     for ($i = 0; $i -lt 10; $i++) {
-        if (Get-WinEvent -FilterHashtable $filter -MaxEvents 1 -ErrorAction SilentlyContinue) {
-            "WFP 5157 confirmed outbound UDP block for $description." >> $env:GITHUB_STEP_SUMMARY
-            return
+        foreach ($event in Get-BlockEvents $after) {
+            $seen++
+            $after = [Math]::Max($after, $event.RecordId)
+            $destination = Get-BlockedDestination $event $probe.ProcessId
+            if ($pending.Remove($destination)) {
+                "WFP $($event.Id) confirmed outbound UDP block for PID $($probe.ProcessId) to $destination." >> $env:GITHUB_STEP_SUMMARY
+            }
         }
+        if ($pending.Count -eq 0) { return }
         Start-Sleep -Milliseconds 500
     }
-    throw "Missing outbound UDP block event for $description"
+    throw "Read $seen WFP block events. Missing outbound UDP block for PID $($probe.ProcessId) to $($pending -join ', ')"
+}
+
+function ConvertFrom-ProbeOutput($json) {
+    $endpoints = [Collections.Generic.HashSet[Net.IPEndPoint]]::new()
+    foreach ($endpoint in (ConvertFrom-Json -InputObject $json -NoEnumerate)) {
+        [void]$endpoints.Add([Net.IPEndPoint]::new([ipaddress]$endpoint[0], [int]$endpoint[1]))
+    }
+    $controls = Get-Content -Raw -LiteralPath $control | ConvertFrom-Json -AsHashtable
+    $reachable = @($controls.Values | Where-Object { $_ })
+    if ($endpoints.Count -ne 2 * $reachable.Count) { throw 'Missing UDP or DNS probes' }
+    return ,$endpoints
 }
 
 function Invoke-DatagramProbe($start) {
@@ -81,23 +113,40 @@ function Invoke-DatagramProbe($start) {
     $output = $probe.StandardOutput.ReadToEndAsync()
     if (-not $probe.WaitForExit(10000)) { throw 'UDP probe timed out' }
     if ($probe.ExitCode -ne 0) { throw "UDP probe exited $($probe.ExitCode)" }
-    $endpoints = ConvertFrom-Json -InputObject $output.Result -NoEnumerate
-    $controls = Get-Content -Raw -LiteralPath $control | ConvertFrom-Json -AsHashtable
-    $reachable = @($controls.Values | Where-Object { $_ })
-    if ($endpoints.Count -ne 2 * $reachable.Count) { throw 'Missing UDP or DNS probes' }
-    return @{ ProcessId=$probe.Id; Endpoints=$endpoints }
+    return @{ ProcessId=$probe.Id; Endpoints=ConvertFrom-ProbeOutput $output.Result }
+}
+
+function Test-FailureAudit($category) {
+    $policy = auditpol.exe /get "/subcategory:$category" /r | ConvertFrom-Csv
+    $setting = $policy.'Inclusion Setting'
+    if ($setting -notin 'No Auditing','Success','Failure','Success and Failure') {
+        throw "Cannot read audit policy for $category"
+    }
+    return $setting -in 'Failure','Success and Failure'
+}
+
+function Set-FailureAudit($category, $state) {
+    auditpol.exe /set "/subcategory:$category" "/failure:$state" | Out-Host
+    if ((Test-FailureAudit $category) -ne ($state -eq 'enable')) {
+        throw "Cannot $state failure auditing for $category"
+    }
 }
 
 function Assert-DatagramBlocks($user, $password, $scratch) {
     $start = New-BuildStartInfo $user $password $scratch
-    $auditUser = "/user:{$($user.SID)}"
-    auditpol.exe /set $auditUser /include '/subcategory:Filtering Platform Connection' /failure:enable | Out-Host
+    # WFP reports system audit events. Change only missing failure flags for the probe.
+    $changed = @()
     try {
-        $since = Get-Date
+        foreach ($category in 'Filtering Platform Connection','Filtering Platform Packet Drop') {
+            if (Test-FailureAudit $category) { continue }
+            $changed += $category
+            Set-FailureAudit $category enable
+        }
+        $after = (Get-WinEvent -LogName Security -MaxEvents 1 -ErrorAction Stop).RecordId
         $probe = Invoke-DatagramProbe $start
-        foreach ($endpoint in $probe.Endpoints) { Wait-DatagramBlock $probe.ProcessId $since $endpoint }
+        Wait-DatagramBlocks $probe $after
     } finally {
-        auditpol.exe /remove $auditUser | Out-Host
+        foreach ($category in $changed) { Set-FailureAudit $category disable }
     }
 }
 
