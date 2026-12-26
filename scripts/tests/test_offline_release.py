@@ -120,3 +120,17 @@ class ProbeTests(unittest.TestCase):
         with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='')):
             with self.assertRaises(ValueError):
                 self.probe.check(self.path)
+
+    def test_windows_datagrams_require_separate_block_evidence_for_both_destinations(self):
+        self.path.write_text(json.dumps({'IPv4': '151.101.22.137', 'IPv6': None}))
+        with patch.object(self.probe.socket, 'socket') as create_socket:
+            sock = create_socket.return_value.__enter__.return_value
+            destinations = self.probe.windows_datagrams(self.path)
+            sends = [call.args for call in sock.sendto.call_args_list]
+            self.assertEqual([address for _, address in sends],
+                             [('151.101.22.137', 443), ('1.1.1.1', 53)])
+            self.assertTrue(all(payload for payload, _ in sends))
+            self.assertEqual(destinations, [list(address) for _, address in sends])
+            sock.sendto.side_effect = TimeoutError()
+            with self.assertRaises(RuntimeError):
+                self.probe.windows_datagrams(self.path)

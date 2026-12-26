@@ -39,10 +39,9 @@ def attempt(family, ip, kind):
         try:
             if tcp:
                 sock.connect((ip, 443))
-            elif kind == 'DNS':
-                sock.sendto(DNS, (RESOLVERS[family], 53))
             else:
-                sock.sendto(b'', (ip, 443))
+                payload = DNS if kind == 'DNS' else b'\x00'
+                sock.sendto(payload, destination(family, ip, kind))
         except OSError as error:
             return [getattr(error, 'winerror', None) or error.errno, time.monotonic() - start]
     return [0, time.monotonic() - start]
@@ -88,8 +87,25 @@ def system_lookup():
         return 'unresolved'
 
 
-def restricted_attempts(family, ip):
-    return {kind: attempt(family, ip, kind) for kind in ('TCP', 'UDP', 'DNS')}
+def destination(family, ip, kind):
+    return (RESOLVERS[family], 53) if kind == 'DNS' else (ip, 443)
+
+
+def windows_datagrams(path):
+    # Winsock can queue a datagram before the firewall drops it. The runner
+    # must independently confirm a WFP block for every returned endpoint.
+    endpoints = []
+    for family, ip in reachable_addresses(Path(path)):
+        for kind in ('UDP', 'DNS'):
+            code, seconds = attempt(family, ip, kind)
+            if code not in (0, DENIAL['win32'][0]) or seconds >= 1:
+                raise RuntimeError(f'inconclusive {family} {kind} send (error {code})')
+            endpoints.append(list(destination(family, ip, kind)))
+    return endpoints
+
+
+def restricted_attempts(family, ip, *kinds):
+    return {kind: attempt(family, ip, kind) for kind in kinds}
 
 
 def run_child(*args):
@@ -111,10 +127,10 @@ def control(path, target):
     path.write_text(json.dumps(addresses), encoding='utf-8')
 
 
-def check_denial(family, ip):
+def check_denial(family, ip, kinds):
     expected, label = DENIAL[sys.platform]
-    results = run_child('check', family, ip)
-    for kind in ('TCP', 'UDP', 'DNS'):
+    results = run_child('check', family, ip, *kinds)
+    for kind in kinds:
         code, seconds = results[kind]
         if code != expected or seconds >= 1:
             raise RuntimeError(f'{family} {kind}: expected immediate {label}, got {code} after {seconds:.3f}s')
@@ -129,29 +145,38 @@ def check_proxies():
     record('No configured proxy detected.')
 
 
-def check(path):
+def reachable_addresses(path):
     addresses = json.loads(path.read_text(encoding='utf-8'))
     if addresses.keys() != FAMILIES.keys() or not any(addresses.values()):
         raise RuntimeError('missing control evidence')
+    return [(family, ip) for family, ip in addresses.items() if ip is not None]
+
+
+def check(path, kinds=('TCP', 'UDP', 'DNS')):
     check_proxies()
-    for family, ip in addresses.items():
-        if ip is not None:
-            check_denial(family, ip)
+    for family, ip in reachable_addresses(path):
+        check_denial(family, ip, kinds)
     if sys.platform == 'win32':
         record('Windows DNS Client: ' + run_child('resolve') + ' (outside the build SID rule)')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['control', 'check', 'child'])
+    parser.add_argument('action', choices=['control', 'check', 'check-tcp', 'child'])
     parser.add_argument('args', nargs='+')
     options = parser.parse_args()
     if options.action == 'child':
-        actions = {'control': control_address, 'resolve': system_lookup, 'check': restricted_attempts}
+        actions = {'control': control_address, 'resolve': system_lookup, 'check': restricted_attempts,
+                   'windows-datagrams': windows_datagrams}
         print(json.dumps(actions[options.args[0]](*options.args[1:])))
     else:
         try:
-            {'control': control, 'check': check}[options.action](Path(options.args[0]), *options.args[1:])
+            if options.action == 'control':
+                control(Path(options.args[0]), *options.args[1:])
+            elif options.action == 'check-tcp':
+                check(Path(options.args[0]), ('TCP',))
+            else:
+                check(Path(options.args[0]))
         except Exception:
             record(f'Network {options.action} failed. See the job log.')
             raise

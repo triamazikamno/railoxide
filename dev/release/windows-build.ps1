@@ -9,7 +9,8 @@ if ($identity.User.Value -ne $ExpectedSid -or $principal.IsInRole([Security.Prin
 }
 if ($InjectFailure) { exit 37 }
 
-python dev/release/probe.py check $env:PROBE_CONTROL
+# The runner already verified UDP and direct DNS blocks for this account.
+python dev/release/probe.py check-tcp $env:PROBE_CONTROL
 $url = [uri]'https://index.crates.io/config.json'
 if (-not [Net.WebRequest]::GetSystemWebProxy().IsBypassed($url) -or
     -not (netsh.exe winhttp show proxy | Select-String -SimpleMatch 'Direct access (no proxy server)')) {

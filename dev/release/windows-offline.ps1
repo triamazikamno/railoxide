@@ -28,15 +28,13 @@ function Assert-BlockRule($name, $sddl) {
     }
 }
 
-function Invoke-BuildChild($user, $password, $scratch, $injectFailure) {
-    $start = [Diagnostics.ProcessStartInfo]::new("$PSHOME\pwsh.exe")
+function New-BuildStartInfo($user, $password, $scratch) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
     $start.WorkingDirectory = $PWD.Path
     $start.UserName = $user.Name
     $start.Domain = $env:COMPUTERNAME
     $start.Password = $password
     $start.UseShellExecute = $false
-    $start.Arguments = "-NoProfile -NonInteractive -File dev\release\windows-build.ps1 -ExpectedSid $($user.SID)"
-    if ($injectFailure) { $start.Arguments += ' -InjectFailure' }
 
     # Pass only system and developer tools, with the pinned binaries ahead of rustup proxies.
     $vars = $start.Environment
@@ -54,6 +52,60 @@ function Invoke-BuildChild($user, $password, $scratch, $injectFailure) {
     $vars['CARGO_NET_OFFLINE'] = 'true'
     $vars['PROBE_CONTROL'] = $control
     $start.RedirectStandardOutput = $true
+    return $start
+}
+
+function Wait-DatagramBlock($processId, $since, $endpoint) {
+    # Query the Security log by named event data. 17 is UDP and %%14593 is outbound.
+    $filter = @{
+        LogName='Security'; Id=5157; StartTime=$since
+        ProcessID=[string]$processId; Protocol='17'; Direction='%%14593'
+        DestAddress=[string]$endpoint[0]; DestPort=[string]$endpoint[1]
+    }
+    $description = "PID $processId to $($filter.DestAddress) port $($filter.DestPort)"
+    # Allow bounded time for audit delivery. Silence never proves a block.
+    for ($i = 0; $i -lt 10; $i++) {
+        if (Get-WinEvent -FilterHashtable $filter -MaxEvents 1 -ErrorAction SilentlyContinue) {
+            "WFP 5157 confirmed outbound UDP block for $description." >> $env:GITHUB_STEP_SUMMARY
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "Missing outbound UDP block event for $description"
+}
+
+function Invoke-DatagramProbe($start) {
+    $start.FileName = "$pythonBin\python.exe"
+    $start.Arguments = "dev\release\probe.py child windows-datagrams `"$control`""
+    $probe = [Diagnostics.Process]::Start($start)
+    $output = $probe.StandardOutput.ReadToEndAsync()
+    if (-not $probe.WaitForExit(10000)) { throw 'UDP probe timed out' }
+    if ($probe.ExitCode -ne 0) { throw "UDP probe exited $($probe.ExitCode)" }
+    $endpoints = ConvertFrom-Json -InputObject $output.Result -NoEnumerate
+    $controls = Get-Content -Raw -LiteralPath $control | ConvertFrom-Json -AsHashtable
+    $reachable = @($controls.Values | Where-Object { $_ })
+    if ($endpoints.Count -ne 2 * $reachable.Count) { throw 'Missing UDP or DNS probes' }
+    return @{ ProcessId=$probe.Id; Endpoints=$endpoints }
+}
+
+function Assert-DatagramBlocks($user, $password, $scratch) {
+    $start = New-BuildStartInfo $user $password $scratch
+    $auditUser = "/user:{$($user.SID)}"
+    auditpol.exe /set $auditUser /include '/subcategory:Filtering Platform Connection' /failure:enable | Out-Host
+    try {
+        $since = Get-Date
+        $probe = Invoke-DatagramProbe $start
+        foreach ($endpoint in $probe.Endpoints) { Wait-DatagramBlock $probe.ProcessId $since $endpoint }
+    } finally {
+        auditpol.exe /remove $auditUser | Out-Host
+    }
+}
+
+function Invoke-BuildChild($user, $password, $scratch, $injectFailure) {
+    $start = New-BuildStartInfo $user $password $scratch
+    $start.FileName = "$PSHOME\pwsh.exe"
+    $start.Arguments = "-NoProfile -NonInteractive -File dev\release\windows-build.ps1 -ExpectedSid $($user.SID)"
+    if ($injectFailure) { $start.Arguments += ' -InjectFailure' }
     $start.RedirectStandardError = $true
     $child = [Diagnostics.Process]::Start($start)
     $stdout = $child.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
@@ -129,6 +181,7 @@ function Invoke-IsolatedTrial([switch]$InjectFailure) {
             $grants[(New-Item -ItemType Directory -Path target -Force).FullName] = 'M'
         }
         Grant-BuildAccess $grants $sid
+        if (-not $InjectFailure) { Assert-DatagramBlocks $user $password $scratch }
         $status = Invoke-BuildChild $user $password $scratch $InjectFailure
         Write-Host "Build child exited $status (injected failure: $InjectFailure)"
         Assert-BlockRule $name $sddl
