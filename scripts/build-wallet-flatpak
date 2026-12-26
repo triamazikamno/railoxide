@@ -22,6 +22,7 @@ cargo_sources=""
 generate_sources_path=""
 generator_metadata_path=""
 install_deps=1
+isolate=0
 
 usage() {
   cat <<'EOF'
@@ -38,6 +39,7 @@ Options:
   --generate-sources PATH         Generate Cargo source manifest and exit
   --generator-metadata PATH       Record generator identity with --generate-sources
   --no-install-deps               Do not install SDK/runtime dependencies
+  --isolate                       Download first, then build in a new network namespace
   -h, --help                      Show this help
 EOF
 }
@@ -111,6 +113,10 @@ while [[ $# -gt 0 ]]; do
       install_deps=0
       shift
       ;;
+    --isolate)
+      isolate=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -173,7 +179,7 @@ generate_cargo_sources() {
     || die "flatpak-cargo-generator no longer defines COMMIT_LEN = 7; review its commit check"
 
   if python3 -c 'import aiohttp, tomlkit' >/dev/null 2>&1; then
-    python3 "$patched_generator" --git-tarballs "$repo_root/Cargo.lock" --output "$output"
+    python3 "$patched_generator" "$repo_root/Cargo.lock" --output "$output"
     return
   fi
 
@@ -193,14 +199,31 @@ generate_cargo_sources() {
     --volume "$tool_dir:/tool:ro" \
     "$generator_image" \
     sh -ceu '
-      XDG_CACHE_HOME=/cache python3 /tool/flatpak-cargo-generator-full-commit.py --git-tarballs /source/Cargo.lock --output "/output/$1"
+      XDG_CACHE_HOME=/cache python3 /tool/flatpak-cargo-generator-full-commit.py /source/Cargo.lock --output "/output/$1"
       chown "$HOST_UID:$HOST_GID" "/output/$1"
     ' sh "$output_name"
+}
+
+verify_git_sources() {
+  python3 - "$repo_root/Cargo.lock" "$1" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+lockfile = Path(sys.argv[1]).read_text(encoding="utf-8")
+locked = set(re.findall(r'^source = "git\+([^?#]+)(?:\?[^#]*)?#([0-9a-f]{40})"$', lockfile, re.M))
+sources = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+generated = {(s["url"], s["commit"]) for s in sources if s["type"] == "git"}
+if not locked or generated != locked:
+    raise SystemExit("Flatpak Git sources do not match the full commits in Cargo.lock")
+PY
 }
 
 if [[ -n "$generate_sources_path" ]]; then
   [[ -z "$cargo_sources" ]] || die "--generate-sources and --cargo-sources cannot be combined"
   generate_cargo_sources "$generate_sources_path"
+  verify_git_sources "$generate_sources_path"
   if [[ -n "$generator_metadata_path" ]]; then
     mkdir -p -- "$(dirname -- "$generator_metadata_path")"
     cat >"$generator_metadata_path" <<EOF
@@ -295,6 +318,7 @@ elif [[ ! -f "$cargo_sources" ]]; then
 else
   cp -- "$cargo_sources" "$generated_cargo_sources"
 fi
+verify_git_sources "$generated_cargo_sources"
 
 if [[ -n "$(git -C "$repo_root" submodule status)" ]]; then
   die "Flatpak tracked-file snapshots do not support Git submodules"
@@ -343,16 +367,40 @@ builder_args=(
 if [[ -f /.dockerenv ]]; then
   builder_args+=(--disable-rofiles-fuse)
 fi
+install_args=()
 if [[ "$install_deps" -eq 1 ]]; then
-  builder_args+=(--install-deps-from=flathub --user)
+  install_args+=(--install-deps-from=flathub --user)
+fi
+builder_args+=("$build_dir" "$generated_manifest")
+export CCACHE_DIR="$state_dir/ccache"
+
+build_and_bundle() {
+  flatpak-builder "$@"
+  if [[ -n "$bundle_path" ]]; then
+    mkdir -p -- "$(dirname -- "$bundle_path")"
+    flatpak build-bundle \
+      --arch="$arch" \
+      --runtime-repo="$runtime_repository" \
+      "$repo_dir" "$bundle_path" "$app_id" "$branch"
+  fi
+}
+
+if [[ "$isolate" -eq 0 ]]; then
+  build_and_bundle "${install_args[@]}" "${builder_args[@]}"
+  exit 0
 fi
 
-CCACHE_DIR="$state_dir/ccache" flatpak-builder "${builder_args[@]}" "$build_dir" "$generated_manifest"
+require_command unshare
+flatpak-builder --download-only "${install_args[@]}" "${builder_args[@]}"
+probe="$repo_root/dev/release/probe.py"
+probe_file="$temporary_dir/control.json"
+(cd -- "$repo_root" && python3 "$probe" control "$probe_file" "flatpak-$arch-$variant")
 
-if [[ -n "$bundle_path" ]]; then
-  mkdir -p -- "$(dirname -- "$bundle_path")"
-  flatpak build-bundle \
-    --arch="$arch" \
-    --runtime-repo="$runtime_repository" \
-    "$repo_dir" "$bundle_path" "$app_id" "$branch"
-fi
+# Keep the check, builder and optional unsigned bundle in one network namespace.
+export -f build_and_bundle
+export bundle_path arch runtime_repository repo_dir app_id branch
+unshare --net -- bash -euo pipefail -c '
+  python3 "$1" check "$2"
+  shift 2
+  build_and_bundle --disable-download "$@"
+' bash "$probe" "$probe_file" "${builder_args[@]}"

@@ -26,6 +26,10 @@ scripts/build-browser-extension
 
 The build script also writes `target/browser-extension.zip`, which the desktop build embeds when it exists and serves from the install page. A desktop build made before the archive existed does not notice it appearing; run `touch bins/wallet/build.rs` (or set `RAILOXIDE_EXTENSION_BUNDLE` to the archive path) before rebuilding. After changing the version in `extensions/railoxide/manifest.json`, run `scripts/build-browser-extension` again before building the desktop, otherwise the desktop reports the new version while serving the previous archive.
 
+ZIP entries use `SOURCE_DATE_EPOCH` when set, otherwise the checkout's Git commit time.
+Times are stored in UTC at ZIP's two-second precision. Source exports without either
+timestamp and dates before 1980 use 1 January 1980, the earliest ZIP date.
+
 1. Use desktop Brave based on Chromium 120 or later. In `brave://extensions`, enable Developer mode and select **Load unpacked**.
 2. Select the absolute `target/browser-extension` directory printed by the build script.
 3. Pin **RailOxide Gateway** extension and open its action popup.

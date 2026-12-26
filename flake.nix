@@ -140,7 +140,8 @@
 
           preBuild = ''
             patchShebangs scripts
-            CARGO_TOOLCHAIN= CARGO_NET_OFFLINE=true scripts/build-browser-extension
+            SOURCE_DATE_EPOCH=${toString (self.lastModified or 0)} \
+              CARGO_TOOLCHAIN= CARGO_NET_OFFLINE=true scripts/build-browser-extension
             export RAILOXIDE_EXTENSION_BUNDLE="$PWD/target/browser-extension.zip"
           '';
 

@@ -8,6 +8,7 @@ on:
       - scripts/package-wallet-macos
       - scripts/macos-packaging.py
       - scripts/*browser-extension*
+      - scripts/zip_timestamp.py
       - scripts/tests/*extension*
       - extensions/**
       - flake.nix
@@ -24,6 +25,7 @@ on:
       - scripts/package-wallet-macos
       - scripts/macos-packaging.py
       - scripts/*browser-extension*
+      - scripts/zip_timestamp.py
       - scripts/tests/*extension*
       - extensions/**
       - flake.nix

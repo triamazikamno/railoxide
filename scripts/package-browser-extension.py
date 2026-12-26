@@ -9,6 +9,8 @@ import sys
 import tempfile
 import zipfile
 
+from zip_timestamp import zip_timestamp
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -64,12 +66,12 @@ def write_archive(output, files):
     archive = output.with_suffix('.zip')
     if archive.is_symlink():
         raise RuntimeError('Refusing to replace a symlink at target/browser-extension.zip')
+    timestamp = zip_timestamp(ROOT, allow_source_export=True)
     with tempfile.TemporaryDirectory(prefix='browser-extension-zip-', dir=archive.parent) as temporary:
         staged = Path(temporary) / 'bundle.zip'
         with zipfile.ZipFile(staged, 'w', zipfile.ZIP_DEFLATED) as bundle:
             for name in sorted(path.relative_to(output).as_posix() for path in files):
-                # A fixed timestamp keeps identical inputs byte-identical across builds.
-                entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                entry = zipfile.ZipInfo(name, date_time=timestamp)
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 bundle.writestr(entry, (output / name).read_bytes())
         staged.replace(archive)

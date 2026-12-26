@@ -3,9 +3,8 @@
 
 `homebrew` commits the cask to triamazikamno/tap, `scoop` commits the manifest to
 triamazikamno/scoop-bucket, and no target promotes both in turn.
-Runs with the maintainer's own gh login and git credentials: `homebrew` on a Mac,
-`scoop` on macOS or Linux.
-See "Promoting the Homebrew cask" and "Promoting the Scoop manifest" in docs/releasing.md.
+Use your own gh login and Git credentials from a checkout of the release tag.
+Run `homebrew` on a Mac and `scoop` on macOS or Linux.
 """
 
 import argparse
@@ -231,8 +230,8 @@ def promote_homebrew(tag, version):
         try:
             run('brew', 'tap', TAP)
         except Error:
-            raise Error(f'could not tap {TAP}; create triamazikamno/homebrew-tap as described '
-                        'in docs/releasing.md') from None
+            raise Error(f'could not tap {TAP}. Check access to triamazikamno/homebrew-tap. '
+                        'If missing, create a public repository with a README.') from None
     if run('git', 'status', '--porcelain', cwd=tap, capture=True):
         raise Error(f'{tap} has uncommitted changes')
     run('git', 'pull', '-q', '--ff-only', cwd=tap)
@@ -257,7 +256,8 @@ def promote_scoop(tag, version):
         try:
             run('gh', 'repo', 'clone', BUCKET, str(clone), '--', '-q')
         except Error:
-            raise Error(f'could not clone {BUCKET}; create it as described in docs/releasing.md') from None
+            raise Error(f'could not clone {BUCKET}. Check repository access. '
+                        'If missing, create a public repository with a README.') from None
         committed = commit(clone, MANIFEST, manifest, version, bucket_version, BUCKET)
     except BaseException:
         shutil.rmtree(clone, ignore_errors=True)
