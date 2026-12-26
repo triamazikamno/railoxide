@@ -24,18 +24,21 @@ class PreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             remote = root / 'remote'
-            for folder in (root, remote):
+            for name, folder in [('wallet', root), ('gpui_platform_apple', remote / 'apple'),
+                                 ('gpui', remote / 'gpui-1.0.0')]:
                 (folder / 'src').mkdir(parents=True)
                 (folder / 'src/lib.rs').touch()
-                name = 'wallet' if folder == root else 'input'
                 (folder / 'Cargo.toml').write_text(
                     f'[package]\nname = "{name}"\nversion = "1.0.0"\nedition = "2021"\n')
+            (remote / 'gpui-1.0.0/src/gpui.rs').touch()
+            with (remote / 'apple/Cargo.toml').open('a') as manifest:
+                manifest.write('[dependencies]\ngpui = { path = "../gpui-1.0.0" }\n')
             commit = ['-c', 'user.name=test', '-c', 'user.email=test@example.org',
                       'commit', '--no-gpg-sign', '-m', 'fixture']
             for args in (['init'], ['add', '.'], commit):
                 subprocess.run(['git', *args], cwd=remote, check=True, capture_output=True)
             with (root / 'Cargo.toml').open('a') as manifest:
-                manifest.write(f'[features]\nhardware = []\n[dependencies]\ninput = {{ git = "{remote.as_uri()}" }}\n')
+                manifest.write(f'[features]\nhardware = []\n[dependencies]\ngpui_platform_apple = {{ git = "{remote.as_uri()}" }}\n')
 
             home = root / 'prepared'
             env = dict(os.environ, CARGO_HOME=str(home), CARGO_TOOLCHAIN='stable')
@@ -44,6 +47,10 @@ class PreparationTests(unittest.TestCase):
                            env={**env, 'CARGO_HOME': str(root / 'initial')}, capture_output=True)
             prepare = [sys.executable, PREPARE, 'aarch64-apple-darwin']
             subprocess.run(prepare, cwd=root, env=env, check=True, capture_output=True)
+            # The Apple shader build looks here before trying a separate Cargo resolution.
+            apple, = home.rglob('apple/Cargo.toml')
+            sibling = apple.parent / '../gpui/src/gpui.rs'
+            self.assertTrue(sibling.samefile(apple.parent / '../gpui-1.0.0/src/gpui.rs'))
             damaged = root / 'damaged'
             shutil.copytree(home, damaged)
             shutil.rmtree(damaged / 'git')
