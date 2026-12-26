@@ -1,0 +1,136 @@
+"""Measure reachable controls online and require immediate denial in a build child."""
+
+import argparse
+import errno
+import ipaddress
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+
+HOST = 'static.crates.io'
+FAMILIES = {'IPv4': socket.AF_INET, 'IPv6': socket.AF_INET6}
+DENIAL = {'darwin': (errno.EPERM, 'EPERM'), 'win32': (10013, 'WSAEACCES'),
+          'linux': (errno.ENETUNREACH, 'ENETUNREACH')}
+NO_ROUTE = {errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065}
+# Standard recursive A query for static.crates.io.
+DNS = bytes.fromhex('524f01000001000000000000') + b'\x06static\x06crates\x02io\0\0\1\0\1'
+
+
+def record(message):
+    print(message, flush=True)
+    if path := os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(path, 'a', encoding='utf-8') as summary:
+            print(message, file=summary, end='\n\n')
+
+
+def attempt(family, ip, kind):
+    tcp = kind == 'TCP'
+    with socket.socket(FAMILIES[family], socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
+        sock.settimeout(4)
+        start = time.monotonic()
+        try:
+            if tcp:
+                sock.connect((ip, 443))
+            elif kind == 'DNS':
+                resolver = '1.1.1.1' if family == 'IPv4' else '2606:4700:4700::1111'
+                sock.sendto(DNS, (resolver, 53))
+            else:
+                sock.sendto(b'', (ip, 443))
+        except OSError as error:
+            return [getattr(error, 'winerror', None) or error.errno, time.monotonic() - start]
+    return [0, time.monotonic() - start]
+
+
+def control_address(family):
+    ip = socket.getaddrinfo(HOST, 443, FAMILIES[family], socket.SOCK_STREAM)[0][4][0]
+    if not ipaddress.ip_address(ip).is_global:
+        raise RuntimeError('control must use an external address')
+    code, _ = attempt(family, ip, 'TCP')
+    if code in NO_ROUTE:
+        return None
+    if code != 0:
+        raise RuntimeError(f'inconclusive {family} control (error {code})')
+    return ip
+
+
+def system_lookup():
+    try:
+        socket.getaddrinfo(HOST, 443)
+        return 'resolved'
+    except socket.gaierror:
+        return 'unresolved'
+
+
+def restricted_attempts(family, ip):
+    return {kind: attempt(family, ip, kind) for kind in ('TCP', 'UDP', 'DNS')}
+
+
+def run_child(*args):
+    result = subprocess.run([sys.executable, __file__, 'child', *args], check=True,
+                            timeout=10, stdout=subprocess.PIPE, text=True)
+    return json.loads(result.stdout)
+
+
+def control(path, target):
+    root = Path(__file__).resolve().parents[2]
+    sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    record(f'### Network control for {target} at {sha}')
+    addresses = {}
+    for family in FAMILIES:
+        addresses[family] = run_child('control', family)
+        record(f'{family} control: {addresses[family] or "unavailable (no route)"}')
+    if not any(addresses.values()):
+        raise RuntimeError('no reachable control')
+    path.write_text(json.dumps(addresses), encoding='utf-8')
+
+
+def check_denial(family, ip):
+    expected, label = DENIAL[sys.platform]
+    results = run_child('check', family, ip)
+    for kind in ('TCP', 'UDP', 'DNS'):
+        code, seconds = results[kind]
+        if code != expected or seconds >= 1:
+            raise RuntimeError(f'{family} {kind}: expected immediate {label}, got {code} after {seconds:.3f}s')
+        record(f'{family} {kind}: {label} after {seconds:.3f}s')
+
+
+def check_proxies():
+    proxies = urllib.request.getproxies()
+    proxies.pop('no', None)  # NO_PROXY lists exclusions.
+    if proxies:
+        raise RuntimeError('configured proxy detected')
+    record('No configured proxy detected.')
+
+
+def check(path):
+    addresses = json.loads(path.read_text(encoding='utf-8'))
+    if addresses.keys() != FAMILIES.keys() or not any(addresses.values()):
+        raise RuntimeError('missing control evidence')
+    check_proxies()
+    for family, ip in addresses.items():
+        if ip is not None:
+            check_denial(family, ip)
+    if sys.platform == 'win32':
+        record('Windows DNS Client: ' + run_child('resolve') + ' (outside the build SID rule)')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['control', 'check', 'child'])
+    parser.add_argument('args', nargs='+')
+    options = parser.parse_args()
+    if options.action == 'child':
+        actions = {'control': control_address, 'resolve': system_lookup, 'check': restricted_attempts}
+        print(json.dumps(actions[options.args[0]](*options.args[1:])))
+    else:
+        try:
+            {'control': control, 'check': check}[options.action](Path(options.args[0]), *options.args[1:])
+        except Exception:
+            record(f'Network {options.action} failed. See the job log.')
+            raise
