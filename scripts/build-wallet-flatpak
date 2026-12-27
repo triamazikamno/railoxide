@@ -36,7 +36,7 @@ Options:
   --build-dir PATH                Flatpak application build directory
   --state-dir PATH                flatpak-builder state/cache directory
   --bundle PATH                   Also produce a single-file Flatpak bundle
-  --build-record                  Write bundle measurements to PATH.build.json
+  --build-record                  Write BUNDLE.build.json or, without --bundle, REPO.build.json
   --cargo-sources PATH            Reuse generated Cargo source manifest
   --generate-sources PATH         Generate Cargo source manifest and exit
   --generator-metadata PATH       Record generator identity with --generate-sources
@@ -227,7 +227,7 @@ PY
 }
 
 if [[ "$build_record" -eq 1 ]]; then
-  [[ -n "$bundle_path" && -z "$generate_sources_path" ]] || die "--build-record requires a bundle build"
+  [[ -z "$generate_sources_path" ]] || die "--build-record requires an application build"
   require_command ostree
 fi
 if [[ -n "$generate_sources_path" ]]; then
@@ -407,10 +407,11 @@ build_and_bundle() {
       --arch="$arch" \
       --runtime-repo="$runtime_repository" \
       "$repo_dir" "$bundle_path" "$app_id" "$branch"
-    if [[ "$build_record" -eq 1 ]]; then
-      (cd -- "$repo_root" && python3 scripts/collect_build.py finish "$build_inputs" \
-        "$bundle_path" "$bundle_path.build.json" --manifest "$generated_manifest")
-    fi
+  fi
+  if [[ "$build_record" -eq 1 ]]; then
+    local product="${bundle_path:-$repo_dir}"
+    (cd -- "$repo_root" && python3 scripts/collect_build.py finish "$build_inputs" \
+      "$product" "$product.build.json" --manifest "$generated_manifest")
   fi
 }
 

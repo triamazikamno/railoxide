@@ -141,6 +141,31 @@ class PackageMeasurementTests(unittest.TestCase):
                 self.assertEqual(layers['inventory']['status'], 'mismatch')
                 self.assertEqual(list(layers['inventory']['entries']), ['RailOxide/' + path])
 
+    def test_release_binding_and_independent_remeasurement(self):
+        release = self.windows()
+        package = (self.root / 'release.zip').rename(self.root / 'RailOxide-v1.0.0-windows-x64.zip')
+        release['outputs']['packageName'] = package.name
+        release['build']['tag'] = 'v1.0.0'
+        path = self.root / 'RailOxide-v1.0.0-windows-build-provenance.json'
+
+        def verify(*options, commit=release['inputs']['commit'], target='windows'):
+            path.write_text(json.dumps(release))
+            return subprocess.run([sys.executable, SCRIPTS / 'verify_build_record.py', '--tag', 'v1.0.0',
+                                   '--commit', commit, '--target', target, *options, path, package],
+                                  capture_output=True, text=True)
+
+        for options in [(), ('--binding-only',)]:
+            result = verify(*options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        with patch.dict(release['build'], tag='v2.0.0'):
+            self.assertNotEqual(verify('--binding-only').returncode, 0)
+        self.assertNotEqual(verify('--binding-only', commit='b' * 40).returncode, 0)
+        self.assertNotEqual(verify('--binding-only', target='macos').returncode, 0)
+        with patch.dict(release['outputs'], extensionSha256='f' * 64):
+            self.assertNotEqual(verify().returncode, 0)
+        package.write_bytes(package.read_bytes() + b'changed')
+        self.assertNotEqual(verify('--binding-only').returncode, 0)
+
     def flatpak(self, run, devices):
         app = self.root / run
         binary = app / 'files/bin' / measure.FLATPAK_ID

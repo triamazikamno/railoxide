@@ -12,6 +12,9 @@ on:
       - scripts/*browser-extension*
       - scripts/zip_timestamp.py
       - scripts/build-wallet-flatpak
+      - scripts/build_record.py
+      - scripts/collect_build.py
+      - scripts/measure_package.py
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
       - .github/workflows/flatpak-ci.yml
@@ -29,6 +32,9 @@ on:
       - scripts/*browser-extension*
       - scripts/zip_timestamp.py
       - scripts/build-wallet-flatpak
+      - scripts/build_record.py
+      - scripts/collect_build.py
+      - scripts/measure_package.py
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
       - .github/workflows/flatpak-ci.yml
@@ -57,6 +63,11 @@ jobs:
 
       - name: Test compiler cache helpers
         run: python3 -m unittest discover -s scripts/tests -p test_flatpak_cache.py -v
+
+      - name: Test signed exports with disposable keys
+        run: |
+          dbus-uuidgen --ensure=/etc/machine-id
+          python3 -m unittest discover -s scripts/tests -p test_flatpak_release.py -v
 
       - name: Generate Cargo sources
         shell: bash

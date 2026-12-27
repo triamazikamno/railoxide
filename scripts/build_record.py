@@ -72,6 +72,19 @@ def package_kind(inputs):
     return {MAC: 'dmg', WINDOWS: 'zip'}.get(triple, 'flatpak')
 
 
+def release_files(inputs, tag):
+    triple, hardware = target_key(inputs)
+    prefix = f'RailOxide-{tag}'
+    if triple == MAC:
+        return 'macos', f'{prefix}-macos-build-provenance.json', f'{prefix}-macos-arm64.dmg'
+    if triple == WINDOWS:
+        return 'windows', f'{prefix}-windows-build-provenance.json', f'{prefix}-windows-x64.zip'
+    variant = '' if hardware else '-no-hardware'
+    arch = triple.split('-')[0]
+    target = f'flatpak{variant}-{arch}'
+    return target, f'{target}.json', f'{prefix}{variant}-{arch}.flatpak'
+
+
 def validate_inputs(inputs):
     require(isinstance(inputs, dict), 'inputs')
     require(digest(inputs.get('commit'), 40), 'inputs.commit')
@@ -116,6 +129,13 @@ def validate_header(record):
     require(type(version) is int and version == 1, 'schemaVersion')
     validate_inputs(record.get('inputs'))
     validate_build(record.get('build'), package_kind(record['inputs']))
+
+
+def validate_release_header(record, tag, commit):
+    validate_header(record)
+    require(record['inputs']['commit'] == commit, 'source commit')
+    require(record['build'].get('tag') == tag, 'release tag')
+    require(not record['build'].get('preFix'), 'release build type')
 
 
 def valid_path(path):

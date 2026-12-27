@@ -10,7 +10,8 @@ import shlex
 import subprocess
 import uuid
 
-from build_record import MAC, WINDOWS, package_kind, read_record, require, validate_header
+from build_record import (MAC, WINDOWS, package_kind, read_record, release_files, require,
+                          validate_header, validate_release_header)
 
 
 def command(*args):
@@ -98,6 +99,8 @@ def start(tag=None):
     commit = command('git', 'rev-parse', 'HEAD')
     if os.getenv('GITHUB_ACTIONS') == 'true':
         require(commit == os.environ['GITHUB_SHA'], 'Actions checkout')
+        if tag is None and os.getenv('GITHUB_EVENT_NAME') == 'release':
+            tag = os.environ['GITHUB_REF_NAME']
         producer = {'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT'],
                     'job': os.environ['GITHUB_JOB']}
     else:
@@ -185,7 +188,7 @@ def flatpak_inputs(inputs, manifest):
 
 
 def finish(snapshot, package, manifest):
-    from measure_package import measure_package
+    from measure_package import measure_flatpak_repo, measure_package
 
     inputs = {**snapshot['inputs'], 'platform': snapshot['inputs']['platform'].copy()}
     build = snapshot['build'].copy()
@@ -200,9 +203,28 @@ def finish(snapshot, package, manifest):
         build.update(codesign=sha256('/usr/bin/codesign'), hdiutil=sha256('/usr/bin/hdiutil'))
     record = {'schemaVersion': 1, 'inputs': inputs, 'build': build}
     validate_header(record)
-    outputs = measure_package(package, inputs)
+    if kind == 'flatpak' and package.is_dir():
+        # Release builders send an unsigned repository to the protected exporter.
+        outputs = measure_flatpak_repo(package, inputs)
+    else:
+        outputs = measure_package(package, inputs)
     require(outputs['extensionSha256'] == snapshot['extensionSha256'], 'delivered extension')
     return {**record, 'outputs': outputs}
+
+
+def flatpak_release(record, package, tag, commit):
+    from measure_package import measure_package
+
+    validate_release_header(record, tag, commit)
+    inputs, build = record['inputs'], record['build']
+    require(package_kind(inputs) == 'flatpak' and build['signing'] == 'unsigned', 'Flatpak producer record')
+    _, record_name, package_name = release_files(inputs, tag)
+    require(package.name == package_name, 'Flatpak release architecture or variant')
+    outputs = measure_package(package, inputs)
+    delivered = {k: outputs[k] for k in ('inventory', 'permissions', 'executableSha256', 'extensionSha256')}
+    require(delivered == record['outputs'], 'Flatpak export differs from the built application')
+    signed_build = dict(build, flatpak=command('flatpak', '--version'), signing='signed')
+    return record_name, {**record, 'build': signed_build, 'outputs': outputs}
 
 
 def main():
@@ -219,6 +241,12 @@ def main():
     finish_parser.add_argument('package', type=Path)
     finish_parser.add_argument('output', type=Path)
     finish_parser.add_argument('--manifest', type=Path)
+    release_parser = commands.add_parser('flatpak-release')
+    release_parser.add_argument('record', type=Path)
+    release_parser.add_argument('package', type=Path)
+    release_parser.add_argument('directory', type=Path)
+    release_parser.add_argument('--tag', required=True)
+    release_parser.add_argument('--commit', required=True)
     args = parser.parse_args()
     if args.operation == 'start':
         record = start(args.tag)
@@ -226,6 +254,9 @@ def main():
     elif args.operation == 'capture':
         record = capture(args.target, args.native)
         output = Path(os.environ['RAILOXIDE_BUILD_INPUTS'])
+    elif args.operation == 'flatpak-release':
+        name, record = flatpak_release(read_record(args.record), args.package, args.tag, args.commit)
+        output = args.directory / name
     else:
         record = finish(read_record(args.snapshot), args.package, args.manifest)
         output = args.output

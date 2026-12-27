@@ -141,6 +141,7 @@ jobs:
         run: >-
           scripts/build-wallet-flatpak
           --variant hardware
+          --build-record
           --isolate
           --arch ${{ matrix.arch }}
           --cargo-sources out/flatpak/generated/cargo-sources.json
@@ -150,18 +151,21 @@ jobs:
         run: >-
           scripts/build-wallet-flatpak
           --variant no-hardware
+          --build-record
           --isolate
           --arch ${{ matrix.arch }}
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
 
-      - name: Upload repositories
+      - name: Upload repositories and build records
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flatpak-repositories-${{ matrix.arch }}
           path: |
             out/flatpak/${{ matrix.arch }}/hardware/repo
+            out/flatpak/${{ matrix.arch }}/hardware/repo.build.json
             out/flatpak/${{ matrix.arch }}/no-hardware/repo
+            out/flatpak/${{ matrix.arch }}/no-hardware/repo.build.json
           if-no-files-found: error
 
   package:

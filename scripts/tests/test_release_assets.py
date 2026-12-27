@@ -1,5 +1,6 @@
 """Protect release source checks and per-platform GitHub Release asset ownership."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -155,8 +156,11 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def macos_files(self):
         dmg = self.file(f'RailOxide-{TAG}-macos-arm64.dmg', b'dmg bytes')
-        sums = self.file(f'RailOxide-{TAG}-macos-SHA256SUMS', b'0123  RailOxide.dmg\n')
-        return [dmg, sums, self.keys.sign(sums, self.dist / f'{sums.name}.asc')]
+        digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
+        sums = self.file(f'RailOxide-{TAG}-macos-SHA256SUMS', f'{digest}  {dmg.name}\n'.encode())
+        record = self.file(f'RailOxide-{TAG}-macos-build-provenance.json', b'{"build":{"producer":{"run":"1"}}}')
+        return [dmg, sums, self.keys.sign(sums, self.dist / f'{sums.name}.asc'),
+                record, self.keys.sign(record, self.dist / f'{record.name}.asc')]
 
     def flatpak_files(self):
         directory = self.root / 'flatpak'
@@ -238,14 +242,14 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def test_retry_accepts_matching_assets(self):
         files = self.macos_files()
-        dmg, sums, signature = files
+        dmg, sums, signature, record, record_signature = files
         # ed25519 signatures are deterministic; a notation keeps same-second re-signatures distinct.
-        resigned = self.keys.sign(sums, self.root / signature.name, 'release',
+        resigned = self.keys.sign(record, self.root / record_signature.name, 'release',
                                   '--sig-notation', 'retry@railoxide.invalid=1')
-        self.assertNotEqual(resigned.read_bytes(), signature.read_bytes())
+        self.assertNotEqual(resigned.read_bytes(), record_signature.read_bytes())
         for label, seeded, uploaded in [
-            ('complete', [dmg, sums, resigned], []),
-            ('partial', [dmg], [sums.name, signature.name]),
+            ('complete', [dmg, sums, signature, record, resigned], []),
+            ('partial', [dmg, sums, signature], [record.name, record_signature.name]),
         ]:
             with self.subTest(label):
                 self.save({'repo': REPO, 'tag': TAG, 'storage': str(self.storage), 'assets': []})
@@ -259,11 +263,13 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def test_conflicting_owned_assets_fail_without_upload(self):
         files = self.macos_files()
-        dmg, sums, signature = files
+        dmg, sums, signature, record, record_signature = files
         foreign = self.keys.sign(sums, self.root / signature.name, 'other')
         for label, seed in [
             ('different dmg bytes', lambda: self.seed(dmg, b'other dmg')),
             ('signature by another key', lambda: self.seed(foreign)),
+            ('different producer', lambda: self.seed(record, b'{"build":{"producer":{"run":"2"}}}')),
+            ('misplaced signature', lambda: self.seed(record_signature, signature.read_bytes())),
             ('incomplete upload', lambda: self.seed(sums, state='starter')),
         ]:
             with self.subTest(label):
@@ -298,7 +304,7 @@ class ReleaseAssetsTests(unittest.TestCase):
 
     def test_owned_asset_missing_after_upload_fails(self):
         files = self.macos_files()
-        self.assert_failed(self.publish(files, env={**self.env, 'FAKE_GH_DROP': files[1].name}))
+        self.assert_failed(self.publish(files, env={**self.env, 'FAKE_GH_DROP': files[-1].name}))
         self.assertEqual(len(self.uploads()), 1)
 
 
