@@ -219,6 +219,9 @@
             echo "RailOxide dev shell"
             echo "Rust: $(rustc --version)"
             echo "Cargo: $(cargo --version)"
+          '' + pkgs.lib.optionalString isLinux ''
+            # The wallet loads Wayland and Vulkan at runtime.
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath linuxBuildInputs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           '';
         };
       }
