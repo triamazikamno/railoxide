@@ -25,8 +25,9 @@ if [[ $# -gt 0 ]]; then
 fi
 
 # wasm_thread requires the unstable stdarch_wasm_atomic_wait feature on WASM.
-RUSTC_BOOTSTRAP=1 "${cargo_command[@]}" build -p browser-frontend -p dapp-gateway-protocol --target wasm32-unknown-unknown --release --locked
+wasm_args=(build -p browser-frontend -p dapp-gateway-protocol --target wasm32-unknown-unknown --release --locked)
+RUSTC_BOOTSTRAP=1 "${cargo_command[@]}" "${wasm_args[@]}"
 browser_metadata="$(mktemp)"
 trap 'rm -f -- "$browser_metadata"' EXIT
 "${cargo_command[@]}" metadata --format-version 1 --locked --filter-platform wasm32-unknown-unknown > "$browser_metadata"
-python3 scripts/package-browser-extension.py "$browser_metadata"
+python3 scripts/package-browser-extension.py "$browser_metadata" "${wasm_args[@]}"

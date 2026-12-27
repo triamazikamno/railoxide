@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import shlex
 import shutil
 import subprocess
 import sys
@@ -147,21 +148,57 @@ class ExtensionPackagingTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('LICENSE', result.stderr)
 
-    def test_embedding_rejects_missing_and_stale_archives(self):
+    def test_embedded_archive_recovery_preserves_bytes_and_checks_build_input(self):
         verifier = load_script('verify-browser-extension')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             archive = root / 'extension.zip'
             binary = root / 'wallet'
+            for content in (b'first', b'updated'):
+                write_zip(archive, content)
+                with zipfile.ZipFile(archive, 'a') as bundle:
+                    bundle.comment = b'build comment'
+                original = archive.read_bytes()
+                binary.write_bytes(b'executable' + original + b'trailing data')
+                self.assertEqual(verifier.recover(binary), original)
+                verifier.verify(binary, archive)
+                digest = hashlib.sha256(original).hexdigest()
+                output = subprocess.check_output(
+                    [sys.executable, ROOT / 'scripts/verify-browser-extension.py', binary], text=True)
+                self.assertIn(digest, output)
+            write_zip(archive, b'stale')
+            with self.assertRaises(RuntimeError):
+                verifier.verify(binary, archive)
+
+    def test_recovery_requires_one_intact_extension(self):
+        verifier = load_script('verify-browser-extension')
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / 'wallet'
+            archive = Path(temporary) / 'extension.zip'
             write_zip(archive)
-            binary.write_bytes(b'executable')
-            with self.assertRaises(RuntimeError):
-                verifier.verify(binary, archive)
-            binary.write_bytes(b'executable' + archive.read_bytes())
-            verifier.verify(binary, archive)
+            with zipfile.ZipFile(archive, 'a') as bundle:
+                bundle.writestr('asset', b'resource')
+            original = archive.read_bytes()
+            corrupt = original.replace(b'resource', b'modified', 1)
             write_zip(archive, b'updated')
+            for payload in (b'', corrupt, original + archive.read_bytes()):
+                with self.subTest(size=len(payload)):
+                    binary.write_bytes(b'executable' + payload)
+                    for pre_fix in (False, True):
+                        with self.assertRaises(RuntimeError):
+                            verifier.recover(binary, pre_fix=pre_fix)
+            binary.write_bytes(original + original)
+            archive.write_bytes(original)
             with self.assertRaises(RuntimeError):
                 verifier.verify(binary, archive)
+            with self.assertRaises(RuntimeError):
+                verifier.recover(binary)
+            self.assertEqual(verifier.recover(binary, pre_fix=True), original)
+            # A different ZIP or a spurious end marker is not a second extension.
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.writestr('manifest.json', '{"version":"1"}')
+            binary.write_bytes(archive.read_bytes() + original + b'PK\x05\x06')
+            self.assertEqual(verifier.recover(binary), original)
 
     def test_tool_install_checks_download_and_repairs_cache_without_extracting_links(self):
         installer = load_script('install-browser-extension-tools')
@@ -222,7 +259,8 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ['TRACE'], 'a') as trace:
     trace.write(json.dumps([args, os.environ.get('RUSTC_BOOTSTRAP'), os.environ.get('RAILOXIDE_EXTENSION_BUNDLE'),
-                            os.environ.get('MACOSX_DEPLOYMENT_TARGET')]) + '\\n')
+                            os.environ.get('MACOSX_DEPLOYMENT_TARGET'), os.environ.get('CARGO_ENCODED_RUSTFLAGS'),
+                            os.environ.get('CFLAGS'), os.environ.get('CXXFLAGS')]) + '\\n')
 if 'browser-frontend' in args and os.environ.get('FAIL_EXTENSION'):
     sys.exit(23)
 if 'metadata' in args:
@@ -286,7 +324,7 @@ with zipfile.ZipFile('target/browser-extension.zip', 'w') as archive:
         self.assertFalse((self.root / 'target/browser-extension.zip').exists())
 
     def run_macos_packager(self, **extra_env):
-        for name in ('package-wallet-macos', 'macos-packaging.py'):
+        for name in ('package-wallet-macos', 'macos-packaging.py', 'build_paths.py'):
             shutil.copy2(ROOT / 'scripts' / name, self.root / 'scripts')
         for name in ('macos/Info.plist', 'icons/macos/RailOxide.icns', 'macos/libusb-LICENSE-LGPL-2.1.txt'):
             path = self.root / 'bins/wallet/packaging' / name
@@ -318,13 +356,23 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         return [json.loads(line) for line in (self.root / 'plutil-log').read_text().splitlines()]
 
+    def assert_macos_release_paths(self, home):
+        wasm, wallet = [entry for entry in self.trace() if 'build' in entry[0]]
+        for root, logical in [(self.root.resolve(), '/railoxide'), (home.resolve(), '/cargo')]:
+            for entry in (wasm, wallet):
+                self.assertIn(f'--remap-path-prefix={root}={logical}', entry[4].split('\x1f'))
+            for flags in wallet[5:]:
+                self.assertIn(f'-ffile-prefix-map={root}={logical}', shlex.split(flags))
+
     def test_macos_packager_applies_the_release_floor_only_when_set(self):
         release_dir = self.root / 'target/macos/release'
         for floor in (None, '15.0'):
             with self.subTest(floor=floor):
                 (self.root / 'trace').unlink(missing_ok=True)
                 (self.root / 'plutil-log').unlink(missing_ok=True)
-                plutil = self.run_macos_packager(**({'MACOS_MINIMUM_VERSION': floor} if floor else {}))
+                home = self.root / 'cargo home'
+                plutil = self.run_macos_packager(CARGO_HOME=str(home),
+                                                 **({'MACOS_MINIMUM_VERSION': floor} if floor else {}))
                 self.assertEqual(self.trace()[-1][3], floor)
                 replaced = {call[1]: call[3] for call in plutil if call[0] == '-replace'}
                 self.assertEqual(replaced.pop('CFBundleShortVersionString'), '0.2.0')
@@ -334,6 +382,7 @@ else:
                 if floor is None:
                     self.assertFalse(release_dir.exists())
                 else:
+                    self.assert_macos_release_paths(home)
                     dmg = 'RailOxide-v0.2.0-beta.10-macos-arm64.dmg'
                     sums = 'RailOxide-v0.2.0-beta.10-macos-SHA256SUMS'
                     self.assertEqual(sorted(path.name for path in release_dir.iterdir()), sorted([dmg, sums]))

@@ -42,13 +42,13 @@ Uninstalling removes the app and its shortcut and keeps your wallet profiles. Th
 
 ## Download the ZIP manually
 
-Each GitHub Release has three Windows files:
+For manual installation, download these three Windows files from the [Releases page](https://github.com/triamazikamno/railoxide/releases) into one directory.
 
 - `RailOxide-v<VERSION>-windows-x64.zip`
 - `RailOxide-v<VERSION>-windows-SHA256SUMS`
 - `RailOxide-v<VERSION>-windows-SHA256SUMS.asc`
 
-Download all three from the [Releases page](https://github.com/triamazikamno/railoxide/releases) into one directory. With [GnuPG](https://gnupg.org/download/) installed, for example through Gpg4win, open PowerShell in that directory and verify the signature and checksum:
+With [GnuPG](https://gnupg.org/download/) installed, for example through Gpg4win, open PowerShell in that directory and verify the signature and checksum:
 
 ```powershell
 curl.exe -fsSLO https://triamazikamno.github.io/railoxide/flatpak/flatpak-release-public.gpg
@@ -60,6 +60,8 @@ if ($actual -eq $expected) { 'checksum OK' } else { 'checksum MISMATCH: do not u
 ```
 
 `RailOxide-v<VERSION>-windows-SHA256SUMS.asc` signs `RailOxide-v<VERSION>-windows-SHA256SUMS`, which lists the ZIP. The macOS and Flatpak files on the same release have their own checksum files and signatures. All of them use the same release key.
+
+To compare the app with your own build, [verify the signed build record](releasing.md#verify-the-download).
 
 > RailOxide's Windows binaries are not code-signed. Installing from the ZIP means trusting our published binaries and release process. A valid checksum and signature show that the file is the one we published; they do not certify the app's safety.
 

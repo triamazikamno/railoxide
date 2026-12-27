@@ -26,7 +26,7 @@ Usage: scripts/package-wallet-flatpak-release [options]
 
 Options:
   --tag TAG                 Release tag used in bundle filenames
-  --input-dir PATH          Directory containing ARCH/{hardware,no-hardware}/repo
+  --input-dir PATH          Directory containing ARCH/{hardware,no-hardware}/repo and repo.build.json
   --output-dir PATH         Destination for release assets and Pages content
   --cargo-sources PATH      Generated Cargo source manifest to preserve
   --generator-metadata PATH Generator identity produced with Cargo sources
@@ -128,7 +128,7 @@ sccache_source="$(dirname -- "$cargo_sources")/sccache.yml"
 [[ -n "$gpg_key_id" ]] || die "--gpg-key-id is required"
 [[ ${#arches[@]} -gt 0 ]] || die "at least one architecture is required"
 
-for command in base64 flatpak gpg gzip ostree sha256sum tar; do
+for command in base64 flatpak gpg gzip ostree python3 sha256sum tar; do
   command -v "$command" >/dev/null 2>&1 || die "required command not found: $command"
 done
 
@@ -209,6 +209,11 @@ for arch in "${arches[@]}"; do
     --runtime-repo="$runtime_repository" \
     "$publish_repo" "$no_hardware_bundle" "$app_id" stable-no-hardware
   release_payloads+=("$hardware_bundle" "$no_hardware_bundle")
+
+  python3 "$script_dir/collect_build.py" flatpak-release "$input_dir/$arch/hardware/repo.build.json" \
+    "$hardware_bundle" "$provenance_dir" --tag "$tag" --commit "$source_commit"
+  python3 "$script_dir/collect_build.py" flatpak-release "$input_dir/$arch/no-hardware/repo.build.json" \
+    "$no_hardware_bundle" "$provenance_dir" --tag "$tag" --commit "$source_commit"
 
   ostree --repo="$publish_repo" cat "app/$app_id/$arch/stable" /files/manifest.json \
     >"$provenance_dir/manifest-hardware-$arch.json"

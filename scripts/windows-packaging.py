@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
 
+from build_paths import build_roots, rust_remap_flags
 from zip_timestamp import zip_timestamp
 
 
@@ -96,24 +98,22 @@ def run(command, **kwargs):
         raise PackagingError(f'{command[0]} exited with status {result.returncode}')
 
 
-def build_extension(cargo):
+def build_extension(cargo, env):
     bindgen = shutil.which('wasm-bindgen')
     if bindgen is None or subprocess.run(
         [bindgen, '--version'], capture_output=True, text=True,
     ).stdout.strip() != 'wasm-bindgen 0.2.127':
         raise PackagingError('expected exactly wasm-bindgen 0.2.127 on PATH; see docs/browser-extension.md')
     # wasm_thread requires the unstable stdarch_wasm_atomic_wait feature on WASM.
-    run(
-        cargo + ['build', '-p', 'browser-frontend', '-p', 'dapp-gateway-protocol',
-                 '--target', 'wasm32-unknown-unknown', '--release', '--locked'],
-        env={**os.environ, 'RUSTC_BOOTSTRAP': '1'},
-    )
+    wasm_args = ['build', '-p', 'browser-frontend', '-p', 'dapp-gateway-protocol',
+                 '--target', 'wasm32-unknown-unknown', '--release', '--locked']
+    run(cargo + wasm_args, env={**env, 'RUSTC_BOOTSTRAP': '1'})
     with tempfile.TemporaryDirectory() as temporary:
         metadata = Path(temporary) / 'metadata.json'
         with open(metadata, 'wb') as output:
             run(cargo + ['metadata', '--format-version', '1', '--locked',
-                         '--filter-platform', 'wasm32-unknown-unknown'], stdout=output)
-        run([sys.executable, ROOT / 'scripts/package-browser-extension.py', metadata])
+                         '--filter-platform', 'wasm32-unknown-unknown'], stdout=output, env=env)
+        run([sys.executable, ROOT / 'scripts/package-browser-extension.py', metadata, *wasm_args], env=env)
     if not EXTENSION_BUNDLE.is_file() or EXTENSION_BUNDLE.stat().st_size == 0:
         raise PackagingError('extension build did not produce a ZIP')
 
@@ -146,28 +146,53 @@ def write_package(version, files, release_dir):
     return release_dir / archive_name
 
 
+def msvc_flags(env, variable, roots):
+    # Preserve backslashes in existing cc-rs options when switching to shell
+    # quoting for checkout and Cargo paths containing spaces.
+    flags = env.get(variable, '')
+    if env.get('CC_SHELL_ESCAPED_FLAGS', '') in ('', '0', 'false', 'no'):
+        flags = shlex.join(flags.split())
+    trim = shlex.join(f'/d1trimfile:{path}' for path in roots)
+    return f'{flags} {trim}'.strip()
+
+
+def build_wallet(cargo, env, roots):
+    native_env = {
+        **env,
+        'RAILOXIDE_EXTENSION_BUNDLE': str(EXTENSION_BUNDLE),
+        'CC_SHELL_ESCAPED_FLAGS': '1',
+        'CFLAGS': msvc_flags(env, 'CFLAGS', roots),
+        'CXXFLAGS': msvc_flags(env, 'CXXFLAGS', roots),
+        'CARGO_ENCODED_RUSTFLAGS': '\x1f'.join([env['CARGO_ENCODED_RUSTFLAGS'], '-C', 'target-feature=+crt-static']),
+    }
+    # With an explicit target, Rust flags apply to target crates only. Pass
+    # /Brepro separately so it reaches just the final wallet link.
+    native_args = ['rustc', '--release', '--locked', '-p', 'wallet', '--bin', 'wallet',
+                   '--features', 'hardware', '--target', TARGET, '--', '-C', 'link-arg=/Brepro']
+    run(cargo + native_args, env=native_env)
+    if env.get('RAILOXIDE_BUILD_INPUTS'):
+        run([sys.executable, ROOT / 'scripts/collect_build.py', 'capture', TARGET, *native_args], env=native_env)
+
+
 def command_package(args):
     version = wallet_version()
     for tool in ('cl', 'link'):
         if shutil.which(tool) is None:
             raise PackagingError(f'{tool} is not on PATH; run inside a Visual Studio developer environment')
-    # Either variable replaces the target-specific flags below, dropping the static CRT.
     for variable in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
         if os.environ.get(variable):
-            raise PackagingError(f'{variable} is set and would override the static CRT flag')
+            raise PackagingError(f'unset {variable} before packaging with the static CRT')
     toolchain = os.environ.get('CARGO_TOOLCHAIN')
     cargo = ['cargo'] + ([f'+{toolchain}'] if toolchain else [])
 
-    build_extension(cargo)
-    run(
-        cargo + ['build', '--release', '--locked', '-p', 'wallet', '--features', 'hardware', '--target', TARGET],
-        env={
-            **os.environ,
-            'RAILOXIDE_EXTENSION_BUNDLE': str(EXTENSION_BUNDLE),
-            # Target-specific, so the WASM extension build and host build scripts keep the default.
-            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS': '-C target-feature=+crt-static',
-        },
-    )
+    checkout, home = [path for path, _ in build_roots(ROOT)]
+    env = {
+        **os.environ,
+        'CARGO_HOME': str(home),
+        'CARGO_ENCODED_RUSTFLAGS': '\x1f'.join(rust_remap_flags(ROOT)),
+    }
+    build_extension(cargo, env)
+    build_wallet(cargo, env, (checkout, home))
     run([sys.executable, ROOT / 'scripts/verify-browser-extension.py',
          PACKAGE_FILES['wallet.exe'], EXTENSION_BUNDLE])
     archive = write_package(version, PACKAGE_FILES, RELEASE_DIR)

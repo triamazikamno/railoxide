@@ -32,7 +32,7 @@ open = "5.4.1"
 qrcodegen = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
-rust-embed = "8.11"
+rust-embed = { version = "8.11", features = ["deterministic-timestamps"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 tracing = { workspace = true }

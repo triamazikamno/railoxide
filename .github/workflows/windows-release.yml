@@ -5,8 +5,14 @@ on:
   pull_request:
     paths:
       - scripts/windows-packaging.py
+      - scripts/build_paths.py
+      - scripts/build_record.py
+      - scripts/collect_build.py
+      - scripts/measure_package.py
+      - scripts/tests/test_measure_package.py
       - scripts/macos-packaging.py
       - scripts/release-assets
+      - scripts/verify_build_record.py
       - scripts/promote-release
       - scripts/tests/test_windows_packaging.py
       - scripts/tests/test_release_assets.py
@@ -57,6 +63,9 @@ jobs:
           python3 -m unittest discover -s scripts/tests -p test_offline_release.py -v
           python3 -m unittest discover -s scripts/tests -p test_extension_packaging.py -v
 
+      - name: Test build measurement
+        run: python3 -m unittest discover -s scripts/tests -p test_measure_package.py -v
+
       - name: Test release asset publication
         run: python3 -m unittest discover -s scripts/tests -p test_release_assets.py -v
 
@@ -94,14 +103,18 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
+    env:
+      CHECKOUT_PATH: ${{ github.event_name == 'workflow_dispatch' && format('w{0}-{1}', github.run_id, github.run_attempt) || '.' }}
     defaults:
       run:
         shell: pwsh
+        working-directory: ${{ env.CHECKOUT_PATH }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
+          path: ${{ env.CHECKOUT_PATH }}
           persist-credentials: false
 
       - name: Install pinned Rust toolchain
@@ -121,7 +134,7 @@ jobs:
 
       - name: Fetch locked inputs and check offline metadata
         env:
-          CARGO_HOME: ${{ runner.temp }}/cargo-home
+          CARGO_HOME: ${{ runner.temp }}/${{ github.event_name == 'workflow_dispatch' && format('c{0}-{1}', github.run_id, github.run_attempt) || 'cargo-home' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python dev/release/prepare.py x86_64-pc-windows-msvc
@@ -146,7 +159,13 @@ jobs:
 
       - name: Package offline
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           "Windows SDK $env:WindowsSDKVersion, MSVC $env:VCToolsVersion" >> $env:GITHUB_STEP_SUMMARY
+          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
+            New-Item -ItemType Directory -Path target -Force | Out-Null
+            $env:RAILOXIDE_BUILD_INPUTS = Join-Path $PWD 'target/build-inputs.json'
+            python scripts/collect_build.py start $env:RAILOXIDE_BUILD_INPUTS
+          }
           ./dev/release/windows-offline.ps1
 
       - name: Check release assets and packaged imports
@@ -239,14 +258,35 @@ jobs:
           $summary += $provenance.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" }
           $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
+      - name: Measure the Windows package
+        if: github.event_name != 'pull_request'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python scripts/windows-packaging.py version
+          $record = 'target/windows/windows.json'
+          if ($env:GITHUB_EVENT_NAME -eq 'release') {
+            $record = "target/windows/release/RailOxide-$env:GITHUB_REF_NAME-windows-build-provenance.json"
+          }
+          python scripts/collect_build.py finish target/build-inputs.json `
+            "target/windows/release/RailOxide-v$version-windows-x64.zip" $record
+
+      - name: Upload Windows build record
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-record
+          path: ${{ env.CHECKOUT_PATH }}/target/windows/windows.json
+          if-no-files-found: error
+
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release
           path: |
-            target/windows/release/RailOxide-v*-windows-x64.zip
-            target/windows/release/RailOxide-v*-windows-SHA256SUMS
-            target/windows/build-provenance.json
+            ${{ env.CHECKOUT_PATH }}/target/windows/release/RailOxide-v*-windows-x64.zip
+            ${{ env.CHECKOUT_PATH }}/target/windows/release/RailOxide-v*-windows-SHA256SUMS
+            ${{ env.CHECKOUT_PATH }}/target/windows/release/RailOxide-v*-windows-build-provenance.json
+            ${{ env.CHECKOUT_PATH }}/target/windows/build-provenance.json
           if-no-files-found: error
 
       - name: Upload unverified manifest
@@ -280,19 +320,24 @@ jobs:
 
       - name: Check downloaded release files
         env:
+          RELEASE_SHA: ${{ needs.source.outputs.release_sha }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           zip="RailOxide-$RELEASE_TAG-windows-x64.zip"
           sums="RailOxide-$RELEASE_TAG-windows-SHA256SUMS"
+          record="RailOxide-$RELEASE_TAG-windows-build-provenance.json"
           listing="$(cd out/windows/release && ls -A | LC_ALL=C sort)"
-          expected="$(printf '%s\n%s\n' "$zip" "$sums" | LC_ALL=C sort)"
+          expected="$(printf '%s\n' "$zip" "$sums" "$record" | LC_ALL=C sort)"
           if [[ "$listing" != "$expected" ]]; then
             printf 'unexpected release files:\n%s\n' "$listing" >&2
             exit 1
           fi
           [[ -f out/windows/build-provenance.json ]]
-          (cd out/windows/release && sha256sum -c "$sums")
+          (cd out/windows/release && sha256sum "$zip" | cmp - "$sums")
+          python3 scripts/verify_build_record.py --binding-only \
+            --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --target windows \
+            "out/windows/release/$record" "out/windows/release/$zip"
 
       - name: Import protected signing key
         env:
@@ -305,7 +350,7 @@ jobs:
           chmod 700 "$GNUPGHOME"
           printf '%s' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --import
 
-      - name: Sign checksum file
+      - name: Sign checksum file and build record
         env:
           FLATPAK_GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
           GNUPGHOME: ${{ runner.temp }}/windows-gnupg
@@ -313,8 +358,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$FLATPAK_GPG_KEY_ID" ]]
-          sums="out/windows/release/RailOxide-$RELEASE_TAG-windows-SHA256SUMS"
-          gpg --batch --armor --detach-sign --local-user "$FLATPAK_GPG_KEY_ID" --output "$sums.asc" "$sums"
+          prefix="out/windows/release/RailOxide-$RELEASE_TAG-windows"
+          for file in "$prefix-SHA256SUMS" "$prefix-build-provenance.json"; do
+            gpg --batch --armor --detach-sign --local-user "$FLATPAK_GPG_KEY_ID" --output "$file.asc" "$file"
+          done
           gpg --batch --armor --export "$FLATPAK_GPG_KEY_ID" >"$RUNNER_TEMP/release-public.gpg"
           [[ -s "$RUNNER_TEMP/release-public.gpg" ]]
 
@@ -342,7 +389,9 @@ jobs:
             --source-commit "$RELEASE_SHA" \
             "$release_dir/RailOxide-$RELEASE_TAG-windows-x64.zip" \
             "$release_dir/RailOxide-$RELEASE_TAG-windows-SHA256SUMS" \
-            "$release_dir/RailOxide-$RELEASE_TAG-windows-SHA256SUMS.asc"
+            "$release_dir/RailOxide-$RELEASE_TAG-windows-SHA256SUMS.asc" \
+            "$release_dir/RailOxide-$RELEASE_TAG-windows-build-provenance.json" \
+            "$release_dir/RailOxide-$RELEASE_TAG-windows-build-provenance.json.asc"
 
       # Runs only after publication verified the downloaded assets.
       - name: Render verified manifest
@@ -362,7 +411,9 @@ jobs:
             printf -- '- `%s`\n' \
               "RailOxide-$RELEASE_TAG-windows-x64.zip" \
               "RailOxide-$RELEASE_TAG-windows-SHA256SUMS" \
-              "RailOxide-$RELEASE_TAG-windows-SHA256SUMS.asc"
+              "RailOxide-$RELEASE_TAG-windows-SHA256SUMS.asc" \
+              "RailOxide-$RELEASE_TAG-windows-build-provenance.json" \
+              "RailOxide-$RELEASE_TAG-windows-build-provenance.json.asc"
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Upload verified manifest

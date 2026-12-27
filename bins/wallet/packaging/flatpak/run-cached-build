@@ -14,4 +14,11 @@ finish() {
 
 sccache --start-server
 trap finish EXIT
+if [[ -f /run/ccache/railoxide-build-inputs.json ]]; then
+  export RAILOXIDE_BUILD_INPUTS=/run/ccache/railoxide-build-inputs.json
+fi
 "$@"
+if [[ -n "${RAILOXIDE_BUILD_INPUTS:-}" && "$1" == cargo ]]; then
+  shift
+  python3 scripts/collect_build.py capture "$(uname -m)-unknown-linux-gnu" "$@"
+fi

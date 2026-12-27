@@ -7,11 +7,19 @@ on:
       - scripts/package-wallet-macos
       - scripts/macos-packaging.py
       - scripts/release-assets
+      - scripts/verify_build_record.py
       - scripts/promote-release
       - scripts/tests/test_macos_packaging.py
       - scripts/tests/test_release_assets.py
       - scripts/tests/test_promote_release.py
       - scripts/*browser-extension*
+      - scripts/build_record.py
+      - scripts/build_paths.py
+      - scripts/collect_build.py
+      - scripts/compare-builds
+      - scripts/measure_package.py
+      - scripts/tests/test_build_records.py
+      - scripts/tests/test_measure_package.py
       - scripts/zip_timestamp.py
       - bins/wallet/packaging/macos/**
       - bins/wallet/Cargo.toml
@@ -56,6 +64,11 @@ jobs:
           python3 -m unittest discover -s scripts/tests -p test_offline_release.py -v
           python3 -m unittest discover -s scripts/tests -p test_extension_packaging.py -v
 
+      - name: Test build measurement and comparison
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_build_records.py -v
+          python3 -m unittest discover -s scripts/tests -p test_measure_package.py -v
+
       - name: Test release asset publication
         run: python3 -m unittest discover -s scripts/tests -p test_release_assets.py -v
 
@@ -93,11 +106,17 @@ jobs:
     runs-on: macos-15
     permissions:
       contents: read
+    env:
+      CHECKOUT_PATH: ${{ github.event_name == 'workflow_dispatch' && format('m{0}-{1}', github.run_id, github.run_attempt) || '.' }}
+    defaults:
+      run:
+        working-directory: ${{ env.CHECKOUT_PATH }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
+          path: ${{ env.CHECKOUT_PATH }}
           persist-credentials: false
 
       - name: Check runner architecture
@@ -125,7 +144,7 @@ jobs:
 
       - name: Fetch locked inputs and check offline metadata
         env:
-          CARGO_HOME: ${{ runner.temp }}/cargo-home
+          CARGO_HOME: ${{ runner.temp }}/${{ github.event_name == 'workflow_dispatch' && format('c{0}-{1}', github.run_id, github.run_attempt) || 'cargo-home' }}
         run: |
           set -euo pipefail
           python3 dev/release/prepare.py aarch64-apple-darwin
@@ -161,10 +180,16 @@ jobs:
         run: |
           set -euo pipefail
           control="$RUNNER_TEMP/control.json"
+          inputs=''
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            inputs="$RUNNER_TEMP/build-inputs.json"
+            python3 scripts/collect_build.py start "$inputs"
+          fi
           python3 dev/release/probe.py control "$control" aarch64-apple-darwin
           echo 'sandbox-exec denies network access with no local IPC exceptions.' >>"$GITHUB_STEP_SUMMARY"
           df -h . >>"$GITHUB_STEP_SUMMARY"
           env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
+            RAILOXIDE_BUILD_INPUTS="$inputs" \
             CARGO_HOME="$CARGO_HOME" CARGO_TOOLCHAIN="$CARGO_TOOLCHAIN" \
             CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE" MACOS_MINIMUM_VERSION="$MACOS_MINIMUM_VERSION" \
             GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
@@ -292,14 +317,33 @@ jobs:
             jq -r 'to_entries[] | "| \(.key) | \(.value // "") |"' target/macos/build-provenance.json
           } >>"$GITHUB_STEP_SUMMARY"
 
+      - name: Measure the macOS package
+        if: github.event_name != 'pull_request'
+        run: |
+          record=target/macos/macos.json
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            record="target/macos/release/RailOxide-$GITHUB_REF_NAME-macos-build-provenance.json"
+          fi
+          python3 scripts/collect_build.py finish "$RUNNER_TEMP/build-inputs.json" \
+            target/macos/release/*.dmg "$record"
+
+      - name: Upload macOS build record
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-build-record
+          path: ${{ env.CHECKOUT_PATH }}/target/macos/macos.json
+          if-no-files-found: error
+
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-release
           path: |
-            target/macos/release/RailOxide-v*-macos-arm64.dmg
-            target/macos/release/RailOxide-v*-macos-SHA256SUMS
-            target/macos/build-provenance.json
+            ${{ env.CHECKOUT_PATH }}/target/macos/release/RailOxide-v*-macos-arm64.dmg
+            ${{ env.CHECKOUT_PATH }}/target/macos/release/RailOxide-v*-macos-SHA256SUMS
+            ${{ env.CHECKOUT_PATH }}/target/macos/release/RailOxide-v*-macos-build-provenance.json
+            ${{ env.CHECKOUT_PATH }}/target/macos/build-provenance.json
           if-no-files-found: error
 
       - name: Upload unverified cask
@@ -333,19 +377,24 @@ jobs:
 
       - name: Check downloaded release files
         env:
+          RELEASE_SHA: ${{ needs.source.outputs.release_sha }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           dmg="RailOxide-$RELEASE_TAG-macos-arm64.dmg"
           sums="RailOxide-$RELEASE_TAG-macos-SHA256SUMS"
+          record="RailOxide-$RELEASE_TAG-macos-build-provenance.json"
           listing="$(cd out/macos/release && ls -A | LC_ALL=C sort)"
-          expected="$(printf '%s\n%s\n' "$dmg" "$sums" | LC_ALL=C sort)"
+          expected="$(printf '%s\n' "$dmg" "$sums" "$record" | LC_ALL=C sort)"
           if [[ "$listing" != "$expected" ]]; then
             printf 'unexpected release files:\n%s\n' "$listing" >&2
             exit 1
           fi
           [[ -f out/macos/build-provenance.json ]]
-          (cd out/macos/release && sha256sum -c "$sums")
+          (cd out/macos/release && sha256sum "$dmg" | cmp - "$sums")
+          python3 scripts/verify_build_record.py --binding-only \
+            --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --target macos \
+            "out/macos/release/$record" "out/macos/release/$dmg"
 
       - name: Import protected signing key
         env:
@@ -358,7 +407,7 @@ jobs:
           chmod 700 "$GNUPGHOME"
           printf '%s' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --import
 
-      - name: Sign checksum file
+      - name: Sign checksum file and build record
         env:
           FLATPAK_GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
           GNUPGHOME: ${{ runner.temp }}/macos-gnupg
@@ -366,8 +415,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -n "$FLATPAK_GPG_KEY_ID" ]]
-          sums="out/macos/release/RailOxide-$RELEASE_TAG-macos-SHA256SUMS"
-          gpg --batch --armor --detach-sign --local-user "$FLATPAK_GPG_KEY_ID" --output "$sums.asc" "$sums"
+          prefix="out/macos/release/RailOxide-$RELEASE_TAG-macos"
+          for file in "$prefix-SHA256SUMS" "$prefix-build-provenance.json"; do
+            gpg --batch --armor --detach-sign --local-user "$FLATPAK_GPG_KEY_ID" --output "$file.asc" "$file"
+          done
           gpg --batch --armor --export "$FLATPAK_GPG_KEY_ID" >"$RUNNER_TEMP/release-public.gpg"
           [[ -s "$RUNNER_TEMP/release-public.gpg" ]]
 
@@ -395,7 +446,9 @@ jobs:
             --source-commit "$RELEASE_SHA" \
             "$release_dir/RailOxide-$RELEASE_TAG-macos-arm64.dmg" \
             "$release_dir/RailOxide-$RELEASE_TAG-macos-SHA256SUMS" \
-            "$release_dir/RailOxide-$RELEASE_TAG-macos-SHA256SUMS.asc"
+            "$release_dir/RailOxide-$RELEASE_TAG-macos-SHA256SUMS.asc" \
+            "$release_dir/RailOxide-$RELEASE_TAG-macos-build-provenance.json" \
+            "$release_dir/RailOxide-$RELEASE_TAG-macos-build-provenance.json.asc"
 
       # Runs only after publication verified the downloaded assets.
       - name: Render verified cask
@@ -415,7 +468,9 @@ jobs:
             printf -- '- `%s`\n' \
               "RailOxide-$RELEASE_TAG-macos-arm64.dmg" \
               "RailOxide-$RELEASE_TAG-macos-SHA256SUMS" \
-              "RailOxide-$RELEASE_TAG-macos-SHA256SUMS.asc"
+              "RailOxide-$RELEASE_TAG-macos-SHA256SUMS.asc" \
+              "RailOxide-$RELEASE_TAG-macos-build-provenance.json" \
+              "RailOxide-$RELEASE_TAG-macos-build-provenance.json.asc"
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Upload verified cask

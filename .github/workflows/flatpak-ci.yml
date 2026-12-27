@@ -12,6 +12,9 @@ on:
       - scripts/*browser-extension*
       - scripts/zip_timestamp.py
       - scripts/build-wallet-flatpak
+      - scripts/build_record.py
+      - scripts/collect_build.py
+      - scripts/measure_package.py
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
       - .github/workflows/flatpak-ci.yml
@@ -29,6 +32,9 @@ on:
       - scripts/*browser-extension*
       - scripts/zip_timestamp.py
       - scripts/build-wallet-flatpak
+      - scripts/build_record.py
+      - scripts/collect_build.py
+      - scripts/measure_package.py
       - scripts/package-wallet-flatpak-release
       - scripts/tests/test_flatpak*.py
       - .github/workflows/flatpak-ci.yml
@@ -57,6 +63,11 @@ jobs:
 
       - name: Test compiler cache helpers
         run: python3 -m unittest discover -s scripts/tests -p test_flatpak_cache.py -v
+
+      - name: Test signed exports with disposable keys
+        run: |
+          dbus-uuidgen --ensure=/etc/machine-id
+          python3 -m unittest discover -s scripts/tests -p test_flatpak_release.py -v
 
       - name: Generate Cargo sources
         shell: bash
@@ -162,6 +173,7 @@ jobs:
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-${{ matrix.arch }}.flatpak
+          ${{ github.event_name == 'workflow_dispatch' && '--build-record' || '' }}
 
       - name: Build no-hardware variant
         run: >-
@@ -172,6 +184,7 @@ jobs:
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-no-hardware-${{ matrix.arch }}.flatpak
+          ${{ github.event_name == 'workflow_dispatch' && '--build-record' || '' }}
 
       - name: Record build time and disk usage
         if: always() && steps.sdk.outcome == 'success'
@@ -217,5 +230,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flatpak-bundles-${{ matrix.arch }}
-          path: out/flatpak/*.flatpak
+          path: |
+            out/flatpak/*.flatpak
+            out/flatpak/*.flatpak.build.json
           if-no-files-found: error
