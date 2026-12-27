@@ -13,6 +13,7 @@ on:
       - scripts/tests/test_promote_release.py
       - scripts/*browser-extension*
       - scripts/build_record.py
+      - scripts/build_paths.py
       - scripts/collect_build.py
       - scripts/compare-builds
       - scripts/measure_package.py
@@ -315,11 +316,11 @@ jobs:
             jq -r 'to_entries[] | "| \(.key) | \(.value // "") |"' target/macos/build-provenance.json
           } >>"$GITHUB_STEP_SUMMARY"
 
-      - name: Measure the diagnostic macOS package
+      - name: Measure the macOS package
         if: github.event_name == 'workflow_dispatch'
         run: |
           python3 scripts/collect_build.py finish "$RUNNER_TEMP/build-inputs.json" \
-            target/macos/release/*.dmg target/macos/macos.json --pre-fix
+            target/macos/release/*.dmg target/macos/macos.json
 
       - name: Upload macOS build record
         if: github.event_name == 'workflow_dispatch'

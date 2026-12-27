@@ -63,8 +63,10 @@ use pairing::GatewayPairingDialog;
 
 /// Extension packaged into this build by `bins/wallet/build.rs`, empty when it was not built.
 const fn install_bundle() -> GatewayInstallBundle {
+    // Both the gateway and the install UI must reference one physical archive.
+    static ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/browser-extension.zip"));
     GatewayInstallBundle {
-        zip: include_bytes!(concat!(env!("OUT_DIR"), "/browser-extension.zip")),
+        zip: ZIP,
         version: env!("RAILOXIDE_EXTENSION_VERSION"),
     }
 }

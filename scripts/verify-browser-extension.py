@@ -81,17 +81,9 @@ def recover(binary, *, pre_fix=False):
 
 
 def verify(binary, archive=None, *, pre_fix=False):
-    if archive is None:
-        raw = recover(binary, pre_fix=pre_fix)
-    else:
-        raw = Path(archive).read_bytes()
-        with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
-            check_extension(bundle)
-            if bundle.testzip() is not None:
-                raise RuntimeError('Extension ZIP integrity check failed')
-        with Path(binary).open('rb') as wallet, mmap.mmap(wallet.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            if data.find(raw) == -1:
-                raise RuntimeError(f'{binary} does not contain {archive}; rebuild the wallet with RAILOXIDE_EXTENSION_BUNDLE set')
+    raw = recover(binary, pre_fix=pre_fix)
+    if archive is not None and raw != Path(archive).read_bytes():
+        raise RuntimeError(f'{binary} does not contain {archive}; rebuild the wallet with RAILOXIDE_EXTENSION_BUNDLE set')
     print(f'Verified embedded extension SHA-256 {hashlib.sha256(raw).hexdigest()}: {binary}')
 
 

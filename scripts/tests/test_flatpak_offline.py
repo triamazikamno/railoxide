@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = 'io.github.triamazikamno.RailOxide'
+EPOCH = 1609459200
 
 
 @unittest.skipUnless(shutil.which('flatpak-builder'), 'needs flatpak-builder')
@@ -25,7 +26,10 @@ class FlatpakOfflineTests(unittest.TestCase):
         # The local origin stays reachable even in a network namespace. A build
         # that forgot --disable-download could therefore recover the missing Git source.
         def git(*args):
-            return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+            return subprocess.check_output(
+                ['git', *args], cwd=root, text=True,
+                env=dict(os.environ, GIT_COMMITTER_DATE=f'@{EPOCH} +0000'),
+            ).strip()
 
         git('init', '-q')
         (root / 'input').write_text('fixture')
@@ -45,6 +49,7 @@ class FlatpakOfflineTests(unittest.TestCase):
 runtime: org.freedesktop.Platform
 runtime-version: "25.08"
 sdk: org.freedesktop.Sdk
+source-date-epoch: @SOURCE_DATE_EPOCH@
 modules:
   - name: fixture
     buildsystem: simple
@@ -84,11 +89,33 @@ exec "$UNSHARE" "$@"
         args = [] if mode == 'local' else ['--isolate']
         return subprocess.run(
             ['scripts/build-wallet-flatpak', '--no-install-deps', '--cargo-sources', 'sources.json',
-             '--state-dir', mode, '--bundle', f'{mode}.flatpak', *args],
+             '--state-dir', mode, '--repo', f'{mode}-repo', '--bundle', f'{mode}.flatpak', *args],
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, PATH=f'{self.root}:{os.environ["PATH"]}',
                      BUILDER=shutil.which('flatpak-builder'), UNSHARE=shutil.which('unshare'), MODE=mode),
         )
+
+    @unittest.skipUnless(shutil.which('ostree'), 'needs ostree')
+    def test_clean_exports_use_the_git_epoch_and_produce_the_same_app_commit(self):
+        ref = f'app/{APP}/{os.uname().machine}/stable'
+        # Builder versions before 1.3.1 omit source-date-epoch.
+        builder_help = subprocess.check_output(['flatpak-builder', '--help'], text=True)
+
+        def export(mode):
+            result = self.build(mode, self.commit)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            repo = self.root / f'{mode}-repo'
+
+            def ostree(*args):
+                return subprocess.check_output(['ostree', f'--repo={repo}', *args], text=True)
+
+            self.assertIn(f'uint64 {EPOCH}', ostree('show', '--raw', ref))
+            if '--override-source-date-epoch' in builder_help:
+                manifest = json.loads(ostree('cat', ref, '/files/manifest.json'))
+                self.assertEqual(manifest['source-date-epoch'], EPOCH)
+            return ostree('rev-parse', ref).strip()
+
+        self.assertEqual(export('first'), export('second'))
 
     def test_isolation_is_optional_and_never_retries_with_downloads(self):
         for mode, status in [('local', 0), ('unavailable', 31), ('damaged', 1), ('isolated', 0)]:

@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - scripts/windows-packaging.py
+      - scripts/build_paths.py
       - scripts/macos-packaging.py
       - scripts/release-assets
       - scripts/promote-release
@@ -193,6 +194,11 @@ jobs:
 
           python scripts/windows-packaging.py check-imports "$extracted\$name"
 
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # Keep PE timestamps and any CodeView/PDB identifiers in the rehearsal log.
+            dumpbin /headers "$extracted\$name\wallet.exe"
+          }
+
           # wallet.exe is a GUI-subsystem binary, so redirect its output instead of relying on a console.
           $output = "$env:RUNNER_TEMP\wallet-version.txt"
           $process = Start-Process -FilePath "$extracted\$name\wallet.exe" -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $output
@@ -249,13 +255,13 @@ jobs:
           $summary += $provenance.GetEnumerator() | ForEach-Object { "| $($_.Key) | $($_.Value) |" }
           $summary | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      - name: Measure the diagnostic Windows package
+      - name: Measure the Windows package
         if: github.event_name == 'workflow_dispatch'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $version = python scripts/windows-packaging.py version
           python scripts/collect_build.py finish target/build-inputs.json `
-            "target/windows/release/RailOxide-v$version-windows-x64.zip" target/windows/windows.json --pre-fix
+            "target/windows/release/RailOxide-v$version-windows-x64.zip" target/windows/windows.json
 
       - name: Upload Windows build record
         if: github.event_name == 'workflow_dispatch'

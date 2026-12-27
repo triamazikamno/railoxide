@@ -162,7 +162,7 @@ jobs:
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-${{ matrix.arch }}.flatpak
-          ${{ github.event_name == 'workflow_dispatch' && '--pre-fix-record' || '' }}
+          ${{ github.event_name == 'workflow_dispatch' && '--build-record' || '' }}
 
       - name: Build no-hardware variant
         run: >-
@@ -173,7 +173,7 @@ jobs:
           --cargo-sources out/flatpak/generated/cargo-sources.json
           --no-install-deps
           --bundle out/flatpak/RailOxide-no-hardware-${{ matrix.arch }}.flatpak
-          ${{ github.event_name == 'workflow_dispatch' && '--pre-fix-record' || '' }}
+          ${{ github.event_name == 'workflow_dispatch' && '--build-record' || '' }}
 
       - name: Record build time and disk usage
         if: always() && steps.sdk.outcome == 'success'

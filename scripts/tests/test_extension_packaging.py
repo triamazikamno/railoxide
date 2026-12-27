@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path, PureWindowsPath
+import shlex
 import shutil
 import subprocess
 import sys
@@ -187,6 +188,9 @@ class ExtensionPackagingTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             verifier.recover(binary, pre_fix=pre_fix)
             binary.write_bytes(original + original)
+            archive.write_bytes(original)
+            with self.assertRaises(RuntimeError):
+                verifier.verify(binary, archive)
             with self.assertRaises(RuntimeError):
                 verifier.recover(binary)
             self.assertEqual(verifier.recover(binary, pre_fix=True), original)
@@ -255,7 +259,8 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ['TRACE'], 'a') as trace:
     trace.write(json.dumps([args, os.environ.get('RUSTC_BOOTSTRAP'), os.environ.get('RAILOXIDE_EXTENSION_BUNDLE'),
-                            os.environ.get('MACOSX_DEPLOYMENT_TARGET')]) + '\\n')
+                            os.environ.get('MACOSX_DEPLOYMENT_TARGET'), os.environ.get('CARGO_ENCODED_RUSTFLAGS'),
+                            os.environ.get('CFLAGS'), os.environ.get('CXXFLAGS')]) + '\\n')
 if 'browser-frontend' in args and os.environ.get('FAIL_EXTENSION'):
     sys.exit(23)
 if 'metadata' in args:
@@ -319,7 +324,7 @@ with zipfile.ZipFile('target/browser-extension.zip', 'w') as archive:
         self.assertFalse((self.root / 'target/browser-extension.zip').exists())
 
     def run_macos_packager(self, **extra_env):
-        for name in ('package-wallet-macos', 'macos-packaging.py'):
+        for name in ('package-wallet-macos', 'macos-packaging.py', 'build_paths.py'):
             shutil.copy2(ROOT / 'scripts' / name, self.root / 'scripts')
         for name in ('macos/Info.plist', 'icons/macos/RailOxide.icns', 'macos/libusb-LICENSE-LGPL-2.1.txt'):
             path = self.root / 'bins/wallet/packaging' / name
@@ -351,13 +356,23 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr)
         return [json.loads(line) for line in (self.root / 'plutil-log').read_text().splitlines()]
 
+    def assert_macos_release_paths(self, home):
+        wasm, wallet = [entry for entry in self.trace() if 'build' in entry[0]]
+        for root, logical in [(self.root.resolve(), '/railoxide'), (home.resolve(), '/cargo')]:
+            for entry in (wasm, wallet):
+                self.assertIn(f'--remap-path-prefix={root}={logical}', entry[4].split('\x1f'))
+            for flags in wallet[5:]:
+                self.assertIn(f'-ffile-prefix-map={root}={logical}', shlex.split(flags))
+
     def test_macos_packager_applies_the_release_floor_only_when_set(self):
         release_dir = self.root / 'target/macos/release'
         for floor in (None, '15.0'):
             with self.subTest(floor=floor):
                 (self.root / 'trace').unlink(missing_ok=True)
                 (self.root / 'plutil-log').unlink(missing_ok=True)
-                plutil = self.run_macos_packager(**({'MACOS_MINIMUM_VERSION': floor} if floor else {}))
+                home = self.root / 'cargo home'
+                plutil = self.run_macos_packager(CARGO_HOME=str(home),
+                                                 **({'MACOS_MINIMUM_VERSION': floor} if floor else {}))
                 self.assertEqual(self.trace()[-1][3], floor)
                 replaced = {call[1]: call[3] for call in plutil if call[0] == '-replace'}
                 self.assertEqual(replaced.pop('CFBundleShortVersionString'), '0.2.0')
@@ -367,6 +382,7 @@ else:
                 if floor is None:
                     self.assertFalse(release_dir.exists())
                 else:
+                    self.assert_macos_release_paths(home)
                     dmg = 'RailOxide-v0.2.0-beta.10-macos-arm64.dmg'
                     sums = 'RailOxide-v0.2.0-beta.10-macos-SHA256SUMS'
                     self.assertEqual(sorted(path.name for path in release_dir.iterdir()), sorted([dmg, sums]))

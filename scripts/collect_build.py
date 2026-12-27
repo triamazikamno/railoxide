@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import uuid
 
@@ -85,6 +86,13 @@ def normalize(flags, roots):
     return flags
 
 
+def compiler_flags(key):
+    flags = os.getenv(key, '')
+    if os.getenv('CC_SHELL_ESCAPED_FLAGS') == '1':
+        return shlex.split(flags)
+    return flags.split()
+
+
 def start(tag=None):
     """Bind the producer before entering the sandbox. Never mint an ID during measurement."""
     commit = command('git', 'rev-parse', 'HEAD')
@@ -142,8 +150,7 @@ def capture(target, native):
     flags = {
         'native': native, 'wasm': compression.pop('wasm'),
         'rust': rust_flags(target), 'wasmRust': compression.pop('wasmRust'),
-        'c': [os.environ['CFLAGS']] if os.getenv('CFLAGS') else [],
-        'cxx': [os.environ['CXXFLAGS']] if os.getenv('CXXFLAGS') else [],
+        'c': compiler_flags('CFLAGS'), 'cxx': compiler_flags('CXXFLAGS'),
     }
     require('--release' in native and '--release' in flags['wasm'], 'release profile')
     require('--target' in flags['wasm'] and flags['wasm'][flags['wasm'].index('--target') + 1] == wasm_target,
@@ -177,7 +184,7 @@ def flatpak_inputs(inputs, manifest):
                               manifestSha256=sha256(manifest))
 
 
-def finish(snapshot, package, manifest, *, pre_fix=False):
+def finish(snapshot, package, manifest):
     from measure_package import measure_package
 
     inputs = {**snapshot['inputs'], 'platform': snapshot['inputs']['platform'].copy()}
@@ -191,12 +198,9 @@ def finish(snapshot, package, manifest, *, pre_fix=False):
         build.update(flatpak=command('flatpak', '--version'), signing='unsigned')
     elif kind == 'dmg':
         build.update(codesign=sha256('/usr/bin/codesign'), hdiutil=sha256('/usr/bin/hdiutil'))
-    if pre_fix:
-        require(not build['tag'], 'pre-fix diagnostics only on untagged builds')
-        build['preFix'] = True
     record = {'schemaVersion': 1, 'inputs': inputs, 'build': build}
     validate_header(record)
-    outputs = measure_package(package, inputs, pre_fix=pre_fix)
+    outputs = measure_package(package, inputs)
     require(outputs['extensionSha256'] == snapshot['extensionSha256'], 'delivered extension')
     return {**record, 'outputs': outputs}
 
@@ -215,8 +219,6 @@ def main():
     finish_parser.add_argument('package', type=Path)
     finish_parser.add_argument('output', type=Path)
     finish_parser.add_argument('--manifest', type=Path)
-    finish_parser.add_argument('--pre-fix', action='store_true',
-                               help='diagnose historical builds with duplicate extension data')
     args = parser.parse_args()
     if args.operation == 'start':
         record = start(args.tag)
@@ -225,7 +227,7 @@ def main():
         record = capture(args.target, args.native)
         output = Path(os.environ['RAILOXIDE_BUILD_INPUTS'])
     else:
-        record = finish(read_record(args.snapshot), args.package, args.manifest, pre_fix=args.pre_fix)
+        record = finish(read_record(args.snapshot), args.package, args.manifest)
         output = args.output
     output.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
 

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,42 @@ class WindowsPackagingTests(unittest.TestCase):
             capture_output=True, text=True,
         )
         return result, output
+
+    def test_release_remaps_both_targets_and_limits_msvc_flags_to_the_wallet(self):
+        helper = load_helper()
+        home = self.root / 'cargo home'
+        home.mkdir()
+        bundle = self.root / 'extension.zip'
+        bundle.write_bytes(b'zip')
+        env = {'CARGO_HOME': str(home), 'RAILOXIDE_BUILD_INPUTS': 'snapshot', 'CFLAGS': r'/ID:\include'}
+        with patch.dict(os.environ, env, clear=True), patch.object(helper, 'EXTENSION_BUNDLE', bundle), \
+                patch.object(helper.shutil, 'which', return_value='tool'), patch.object(helper, 'write_package'), \
+                patch.object(helper.subprocess, 'run') as bindgen, patch.object(helper, 'run') as run:
+            bindgen.return_value.stdout = 'wasm-bindgen 0.2.127'
+            helper.command_package(None)
+
+        calls = run.call_args_list
+        wasm, native = [call for call in calls if '--release' in call.args[0] and call.args[0][0] == 'cargo']
+        wasm_flags = wasm.kwargs['env']['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+        wallet_env = native.kwargs['env']
+        wallet_flags = wallet_env['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+        split = shlex.split if wallet_env.get('CC_SHELL_ESCAPED_FLAGS') == '1' else str.split
+        self.assertIn(env['CFLAGS'], split(wallet_env['CFLAGS']))
+        writer, = [call for call in calls if ROOT / 'scripts/package-browser-extension.py' in call.args[0]]
+        self.assertEqual(writer.kwargs['env']['CARGO_ENCODED_RUSTFLAGS'].split('\x1f'), wasm_flags)
+        for path, logical in [(ROOT, '/railoxide'), (home.resolve(), '/cargo')]:
+            mapping = f'--remap-path-prefix={path}={logical}'
+            self.assertIn(mapping, wasm_flags)
+            self.assertIn(mapping, wallet_flags)
+            for variable in ['CFLAGS', 'CXXFLAGS']:
+                self.assertIn(f'/d1trimfile:{path}', split(wallet_env[variable]))
+        self.assertIn('target-feature=+crt-static', wallet_flags)
+        self.assertNotIn('target-feature=+crt-static', wasm_flags)
+        self.assertIn('link-arg=/Brepro', native.args[0])
+        self.assertNotIn('link-arg=/Brepro', wasm.args[0] + wasm_flags)
+        capture, = [call for call in calls if 'capture' in call.args[0]]
+        self.assertEqual(capture.kwargs['env'], wallet_env)
+        self.assertEqual(capture.args[0][4:], native.args[0][1:])
 
     @patch.dict(os.environ, SOURCE_DATE_EPOCH='1735689601')
     def test_zip_uses_source_time_and_ignores_file_metadata_and_order(self):
