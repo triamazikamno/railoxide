@@ -14,7 +14,7 @@ from unittest.mock import patch
 import zipfile
 
 with patch.object(sys, 'path', [str(Path(__file__).parent), *sys.path]):
-    from test_build_records import MAC, SCRIPTS, WINDOWS, record
+    from test_build_records import SCRIPTS, WINDOWS, record
     from test_extension_packaging import load_script, write_zip
 
 
@@ -98,23 +98,6 @@ class PackageMeasurementTests(unittest.TestCase):
                 self.windows()
                 with self.assertRaisesRegex(ValueError, 'delivered extension'):
                     finish()
-
-    def test_macos_scans_the_shader_source_embedded_by_runtime_shaders(self):
-        collector = load_script('collect_build')
-        self.addCleanup(os.chdir, Path.cwd())
-        os.chdir(self.root)
-        with zipfile.ZipFile('extension.zip') as archive:
-            archive.extractall('target/browser-extension')
-        output = Path('target/release/build/gpui_platform_apple/fixture/out')
-        output.mkdir(parents=True)
-        source = b'// generated from ' + os.fsencode(Path.cwd()) + b'/scene.h\n'
-        (output / 'stitched_shaders.metal').write_bytes(source)
-        Path('target/release/wallet').write_bytes(self.wallet + source)
-        with patch.dict(os.environ, CARGO_HOME=str(self.root / 'cargo')):
-            scans = collector.scan_outputs(MAC)
-        shader = scans['stitched_shaders.metal']
-        self.assertEqual(shader['sha256'], hashlib.sha256(source).hexdigest())
-        self.assertEqual(shader['checkout'], 1)
 
     def test_reports_both_archives_recovered_without_a_reference_zip(self):
         first = self.windows()

@@ -46,13 +46,13 @@ Uninstalling removes the app and keeps your wallet profiles. The cask has no `za
 
 ## Download the DMG manually
 
-Each GitHub Release has three macOS files:
+For manual installation, download these three macOS files from the [Releases page](https://github.com/triamazikamno/railoxide/releases) into one directory.
 
 - `RailOxide-v<VERSION>-macos-arm64.dmg`
 - `RailOxide-v<VERSION>-macos-SHA256SUMS`
 - `RailOxide-v<VERSION>-macos-SHA256SUMS.asc`
 
-Download all three from the [Releases page](https://github.com/triamazikamno/railoxide/releases) into one directory. Then import the release public key and verify the signature and checksum:
+Import the release public key and verify the signature and checksum:
 
 ```bash
 curl -fsSLO https://triamazikamno.github.io/railoxide/flatpak/flatpak-release-public.gpg
@@ -62,6 +62,8 @@ shasum -a 256 -c RailOxide-v<VERSION>-macos-SHA256SUMS
 ```
 
 `RailOxide-v<VERSION>-macos-SHA256SUMS.asc` signs `RailOxide-v<VERSION>-macos-SHA256SUMS`, which lists the DMG. The Flatpak files on the same release have their own `SHA256SUMS`, signed by `SHA256SUMS.asc`. Both signatures use the same release key.
+
+To compare the app with your own build, [verify the signed build record](releasing.md#verify-the-download).
 
 Open the DMG and drag `RailOxide.app` onto the `Applications` folder.
 

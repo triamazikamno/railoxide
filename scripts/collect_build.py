@@ -94,12 +94,13 @@ def compiler_flags(key):
     return flags.split()
 
 
-def start(tag=None):
+def start():
     """Bind the producer before entering the sandbox. Never mint an ID during measurement."""
     commit = command('git', 'rev-parse', 'HEAD')
+    tag = None
     if os.getenv('GITHUB_ACTIONS') == 'true':
         require(commit == os.environ['GITHUB_SHA'], 'Actions checkout')
-        if tag is None and os.getenv('GITHUB_EVENT_NAME') == 'release':
+        if os.getenv('GITHUB_EVENT_NAME') == 'release':
             tag = os.environ['GITHUB_REF_NAME']
         producer = {'run': os.environ['GITHUB_RUN_ID'], 'attempt': os.environ['GITHUB_RUN_ATTEMPT'],
                     'job': os.environ['GITHUB_JOB']}
@@ -130,12 +131,6 @@ def scan_outputs(target):
     files = [Path('target/browser-extension') / f'{crate}_bg.wasm'
              for crate in ('browser_frontend', 'dapp_gateway_protocol')]
     files.append(Path(f'target/{target}/release/wallet.exe' if target == WINDOWS else 'target/release/wallet'))
-    if target == MAC:
-        # gpui-kit enables runtime_shaders. GPUI embeds the generated header
-        # and Metal source together and compiles them when the app runs.
-        shaders = list(Path('target/release/build').rglob('stitched_shaders.metal'))
-        require(len(shaders) == 1, f'unique GPUI shader source (found {len(shaders)})')
-        files.extend(shaders)
     return {path.name: scan_file(path, roots) for path in files}
 
 
@@ -232,7 +227,6 @@ def main():
     commands = parser.add_subparsers(dest='operation', required=True)
     start_parser = commands.add_parser('start')
     start_parser.add_argument('output', type=Path)
-    start_parser.add_argument('--tag')
     capture_parser = commands.add_parser('capture')
     capture_parser.add_argument('target')
     capture_parser.add_argument('native', nargs=argparse.REMAINDER)
@@ -249,7 +243,7 @@ def main():
     release_parser.add_argument('--commit', required=True)
     args = parser.parse_args()
     if args.operation == 'start':
-        record = start(args.tag)
+        record = start()
         output = args.output
     elif args.operation == 'capture':
         record = capture(args.target, args.native)

@@ -202,11 +202,6 @@ jobs:
 
           python scripts/windows-packaging.py check-imports "$extracted\$name"
 
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            # Keep PE timestamps and any CodeView/PDB identifiers in the rehearsal log.
-            dumpbin /headers "$extracted\$name\wallet.exe"
-          }
-
           # wallet.exe is a GUI-subsystem binary, so redirect its output instead of relying on a console.
           $output = "$env:RUNNER_TEMP\wallet-version.txt"
           $process = Start-Process -FilePath "$extracted\$name\wallet.exe" -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $output

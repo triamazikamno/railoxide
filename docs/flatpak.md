@@ -37,6 +37,9 @@ flatpak install --user ./RailOxide-VERSION-ARCH.flatpak
 ```
 
 The bundle configures the same signed update repository as the `.flatpakref` installation.
+To [verify a rebuild](releasing.md#rebuild-the-tag), match the architecture and
+hardware variant. Bundle timestamps and publisher signatures can differ
+even when the installed files match.
 
 ## Run And Update
 

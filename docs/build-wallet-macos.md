@@ -190,6 +190,11 @@ and run the package command in the same shell.
 CARGO_NET_OFFLINE=true MACOS_MINIMUM_VERSION=15.0 scripts/package-wallet-macos
 ```
 
+For a [release comparison](releasing.md#rebuild-the-tag), use a clean shell
+without custom compiler flags. Compare the ad-hoc signed executable inside
+the mounted DMG separately from the image. APFS volume IDs and creation
+times can change even when every application file matches.
+
 The offline setting applies to Cargo. [Release CI](releasing.md#offline-builds)
 also runs the package script and its children inside a network sandbox.
 
