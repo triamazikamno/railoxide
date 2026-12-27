@@ -55,6 +55,7 @@ mod submission_nodes {
 
     struct FakeNode {
         index: usize,
+        chain_id: u64,
         route: Arc<FakeRoute>,
         /// Every publication after the first never completes.
         hang_republish: bool,
@@ -109,7 +110,10 @@ mod submission_nodes {
             &self,
             content_topics: Vec<String>,
         ) -> eyre::Result<mpsc::Receiver<WakuMessage>> {
-            assert_eq!(content_topics, [RESPONSE_TOPIC]);
+            assert_eq!(
+                content_topics,
+                [crate::transact_response_topic(self.chain_id)]
+            );
             let (responses_tx, responses) = mpsc::channel(4);
             let _ = self
                 .events
@@ -118,7 +122,7 @@ mod submission_nodes {
         }
 
         async fn publish(&self, content_topic: &str, payload: &[u8]) -> eyre::Result<()> {
-            assert_eq!(content_topic, transact_topic(1));
+            assert_eq!(content_topic, transact_topic(self.chain_id));
             let _ = self
                 .events
                 .send(NodeEvent::Published(self.index, payload.to_vec()));
@@ -155,6 +159,17 @@ mod submission_nodes {
         ready: bool,
         hang_republish: bool,
     ) -> Harness {
+        build_harness_for_chain(1, root, config, http, ready, hang_republish)
+    }
+
+    fn build_harness_for_chain(
+        chain_id: u64,
+        root: Arc<WakuClient>,
+        config: ClientConfig,
+        http: HttpContext,
+        ready: bool,
+        hang_republish: bool,
+    ) -> Harness {
         let scope = SubmissionNodeScope::new();
         let specs = Arc::new(Mutex::new(Vec::new()));
         let (events_tx, events) = mpsc::unbounded_channel();
@@ -171,6 +186,7 @@ mod submission_nodes {
                 built.push(spec);
                 let node: Box<dyn SubmissionNode> = Box::new(FakeNode {
                     index: built.len() - 1,
+                    chain_id,
                     route: Arc::clone(&node_route),
                     hang_republish,
                     publications: AtomicUsize::new(0),
@@ -279,17 +295,23 @@ mod submission_nodes {
         events.recv().await.expect("node event")
     }
 
-    /// The broadcaster's encrypted `txHash` answer to the transact request `payload`.
-    fn tx_hash_response(viewing: &ViewingKeyData, payload: &[u8]) -> WakuMessage {
+    fn decrypt_request(
+        viewing: &ViewingKeyData,
+        payload: &[u8],
+    ) -> broadcaster_core::transact::DecryptedTransact {
         let envelope: serde_json::Value = serde_json::from_slice(payload).unwrap();
         let pubkey: FixedBytes<32> =
             serde_json::from_value(envelope["params"]["pubkey"].clone()).unwrap();
         let encrypted_data =
             serde_json::from_value(envelope["params"]["encryptedData"].clone()).unwrap();
-        let request =
-            try_decrypt_transact_request(&viewing.viewing_private_key, pubkey.0, &encrypted_data)
-                .unwrap()
-                .unwrap();
+        try_decrypt_transact_request(&viewing.viewing_private_key, pubkey.0, &encrypted_data)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The broadcaster's encrypted `txHash` answer to the transact request `payload`.
+    fn tx_hash_response(viewing: &ViewingKeyData, payload: &[u8]) -> WakuMessage {
+        let request = decrypt_request(viewing, payload);
         WakuMessage {
             content_topic: RESPONSE_TOPIC.to_owned(),
             payload: DecryptedTransactResponse::encrypted_tx_hash_message(
@@ -300,6 +322,42 @@ mod submission_nodes {
             .unwrap(),
             ..WakuMessage::default()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn arbitrum_submission_publishes_the_quoted_gas_price() {
+        let (mut broadcaster, viewing) = sample_public_broadcaster_candidate(11);
+        broadcaster.chain_id = 42161;
+        let mut harness = build_harness_for_chain(
+            broadcaster.chain_id,
+            disabled_root(),
+            ClientConfig::default(),
+            tor_http(Arc::default()),
+            true,
+            false,
+        );
+        let quoted = 21_000_000;
+        crate::desktop::submit_test_arbitrum_plan(
+            &harness.waku,
+            broadcaster,
+            quoted,
+            PublicBroadcasterDelivery {
+                progress_tx: None,
+                route_tx: None,
+                timeout: Duration::from_secs(1),
+                republish_interval: REPUBLISH_INTERVAL,
+            },
+        )
+        .await
+        .unwrap();
+        let payload = std::iter::from_fn(|| harness.events.try_recv().ok())
+            .find_map(|event| match event {
+                NodeEvent::Published(_, payload) => Some(payload),
+                _ => None,
+            })
+            .expect("published request");
+        let request = decrypt_request(&viewing, &payload);
+        assert_eq!(request.params.min_gas_price, Some(U256::from(quoted)));
     }
 
     /// The root's Waku is off here, so a submission that subscribed or published on it would

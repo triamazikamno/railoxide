@@ -667,7 +667,7 @@ impl ExecutorOwner {
                     transaction,
                     pois.request_pois,
                     candidate,
-                    bound_min_gas_price,
+                    min_gas_price,
                     PublicBroadcasterDelivery {
                         progress_tx: progress_tx.cloned(),
                         route_tx: route_tx.cloned(),

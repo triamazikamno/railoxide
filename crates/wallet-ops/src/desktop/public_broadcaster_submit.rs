@@ -376,6 +376,45 @@ pub(super) async fn publish_public_broadcaster_payload(
 }
 
 #[cfg(test)]
+pub(crate) async fn submit_test_arbitrum_plan(
+    waku: &PublicBroadcasterWaku,
+    broadcaster: PublicBroadcasterCandidate,
+    min_gas_price: u128,
+    delivery: PublicBroadcasterDelivery,
+) -> Result<PublicBroadcasterSubmissionResult> {
+    let transaction = TransactionRequest::default()
+        .to(broadcaster.relay_adapt.unwrap())
+        .input(Bytes::from_static(&[1, 2, 3]).into());
+    let prepared = PreparedPublicBroadcasterPlan {
+        transaction: None,
+        plan: (),
+        pre_transaction_pois_per_txid_leaf_per_list: PreTransactionPoiMap::new(),
+        action_token: broadcaster.token,
+        fee_token: broadcaster.token,
+        entered_amount: U256::ZERO,
+        receiver_amount: U256::ZERO,
+        recipient_amount: U256::ZERO,
+        total_private_spend: U256::ZERO,
+        fee_amount: U256::ZERO,
+        protocol_fee_amount: U256::ZERO,
+        protocol_fee_bps: U256::ZERO,
+        fee_mode: FeeHandlingMode::default(),
+        gas_limit: 210_000,
+        min_gas_price,
+        bound_min_gas_price: 0,
+        transaction_count: 1,
+        input_count: 1,
+        private_output_count: 2,
+        public_output_count: 0,
+        relay_call_count: 0,
+        uses_relay_adapt: false,
+        native_top_up: None,
+        broadcaster,
+    };
+    submit_public_broadcaster_plan(waku, transaction, prepared, None, delivery).await
+}
+
+#[cfg(test)]
 mod gas_estimate_tests {
     use super::*;
     use alloy::eips::eip7702::Authorization;

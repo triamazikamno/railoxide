@@ -32,7 +32,7 @@ pub(in crate::desktop) async fn submit_public_broadcaster_plan<P>(
         transaction,
         std::mem::take(&mut prepared.pre_transaction_pois_per_txid_leaf_per_list),
         &prepared.broadcaster,
-        prepared.bound_min_gas_price,
+        prepared.min_gas_price,
         delivery,
     )
     .await?;
@@ -44,12 +44,14 @@ pub(in crate::desktop) async fn submit_public_broadcaster_plan<P>(
 /// encrypted request/response transport, on a Waku node of the submission's own.
 /// Dropping the future stops local retries and retires the node through its teardown delay,
 /// which a closed scope ends at once. Every exit leaves the route `Closed`.
+///
+/// `min_gas_price` is the quoted price even when Arbitrum requires a zero proof bound.
 pub(crate) async fn submit_public_broadcaster_transaction(
     waku: &PublicBroadcasterWaku,
     transaction: TransactionRequest,
     pre_transaction_pois_per_txid_leaf_per_list: PreTransactionPoiMap,
     broadcaster: &PublicBroadcasterCandidate,
-    bound_min_gas_price: u128,
+    min_gas_price: u128,
     delivery: PublicBroadcasterDelivery,
 ) -> Result<PublicBroadcasterResultKind> {
     let PublicBroadcasterDelivery {
@@ -68,7 +70,7 @@ pub(crate) async fn submit_public_broadcaster_transaction(
     let params = public_broadcaster_transact_params(
         broadcaster,
         transaction,
-        bound_min_gas_price,
+        min_gas_price,
         pre_transaction_pois_per_txid_leaf_per_list,
     )?;
     let encrypt_started = Instant::now();

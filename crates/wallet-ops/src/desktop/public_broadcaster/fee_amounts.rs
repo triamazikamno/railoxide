@@ -20,6 +20,8 @@ pub const fn public_broadcaster_service_gas_price(min_gas_price: u128) -> u128 {
     min_gas_price * 125 / 100
 }
 
+/// The proof's `boundParams.minGasPrice`. Broadcasters can reject a zero request price,
+/// so the submission must still carry the quoted price on Arbitrum.
 #[must_use]
 pub const fn public_broadcaster_bound_min_gas_price(chain_id: u64, min_gas_price: u128) -> u128 {
     match chain_id {
