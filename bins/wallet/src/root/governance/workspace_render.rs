@@ -216,10 +216,10 @@ impl WalletRoot {
         let table_available_width = (workspace_width.min(GOVERNANCE_CONTENT_WIDTH)
             - STAKING_CARD_HORIZONTAL_CHROME)
             .max(px(0.0));
-        let table_layout = staking_table_layout(table_available_width);
+        let table_compact = table_available_width < STAKING_TABLE_COMPACT_BREAKPOINT;
         self.governance.clear_stale_position_details();
         let account_header_compact =
-            staking_account_header_compact(table_available_width, table_layout.compact);
+            staking_account_header_compact(table_available_width, table_compact);
         let state = &self.governance.staking;
         let table_horizontal_scrollbar = table_available_width < STAKING_TABLE_MIN_WIDTH;
         if self
@@ -492,18 +492,8 @@ impl WalletRoot {
                             format!("governance-stakes-{}-{}", self.last_evm_chain, uuid);
                         if let Some(table) = self.governance.staking_tables.get(&table_key) {
                             let table = table.clone();
-                            table.update(cx, |table_state, cx| {
-                                let (rows_changed, widths_changed) = {
-                                    let delegate = table_state.delegate_mut();
-                                    let rows_changed = delegate.set_rows(rows);
-                                    let widths_changed = delegate.set_layout(&table_layout);
-                                    (rows_changed, widths_changed)
-                                };
-                                if widths_changed {
-                                    table_state.refresh(cx);
-                                } else if rows_changed {
-                                    cx.notify();
-                                }
+                            table.update(cx, |state, cx| {
+                                update_staking_table(state, rows, table_compact, cx);
                             });
                             table
                         } else {
@@ -516,7 +506,7 @@ impl WalletRoot {
                                         delegate_uuid,
                                         account.address,
                                         rows,
-                                        table_layout.clone(),
+                                        table_compact,
                                     ),
                                     window,
                                     cx,

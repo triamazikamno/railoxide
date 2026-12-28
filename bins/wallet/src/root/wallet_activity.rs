@@ -26,7 +26,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, IndexPath, Sizable as _, WindowExt as _,
-    button::ButtonVariant,
     checkbox::Checkbox,
     description_list::{DescriptionItem, DescriptionList},
     input::InputState,
@@ -60,8 +59,8 @@ use wallet_ops::{
 
 use super::public_balances::public_asset_icon_path;
 use super::ui_helpers::{
-    app_status_tag, centered_message, day_label, dialog_max_height, network_name, now_unix,
-    styled_dialog_footer, token_icon_slot,
+    app_status_tag, centered_message, day_label, destructive_dialog_footer, dialog_max_height,
+    network_name, now_unix, token_icon_slot,
 };
 use super::{ChainUtxoState, SelectedNetwork, WalletRoot, secondary_dialog_content_width};
 use crate::assets::WalletIconSource;
@@ -1848,12 +1847,7 @@ impl WalletRoot {
                                 }
                             });
                         })
-                        .child(styled_dialog_footer(
-                            "Clear",
-                            true,
-                            ButtonVariant::Danger,
-                            !ready,
-                        )),
+                        .child(destructive_dialog_footer("Clear", !ready)),
                 )
                 .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .on_close(move |_, _, cx| {

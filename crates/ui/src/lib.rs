@@ -19,7 +19,6 @@ pub use menu_overlay::dismiss_focused_menu_overlay;
 pub mod network_status;
 pub mod recipient_picker;
 pub mod style;
-pub mod table;
 pub mod theme;
 
 pub mod private_action;

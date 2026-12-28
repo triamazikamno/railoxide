@@ -37,6 +37,7 @@ mod tests {
     use crate::root::vault::VaultState;
     use crate::root::vault::hardware::{HardwareAccountUnlock, HardwareUnlockWarning};
     use gpui::{AppContext as _, IntoElement, Render, TestAppContext, div};
+    use gpui_kit::test::TestWindowExt as _;
     use wallet_ops::hardware::HardwareAppVersion;
     use wallet_ops::vault::DeviceAuthStatus;
 
@@ -294,15 +295,8 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
-        // Controls click on key up.
         let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
-            let keystroke = gpui::Keystroke::parse(key).unwrap();
-            cx.simulate_event(gpui::KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.update(|window, cx| window.press(key, cx));
             settle(cx);
         };
         // Opens the Trezor unlock dialog at a PIN prompt with one position entered, and focuses

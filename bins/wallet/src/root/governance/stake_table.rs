@@ -250,85 +250,42 @@ pub(super) fn stake_table_row(
     }
 }
 
-pub(super) fn staking_table_layout(available_width: gpui::Pixels) -> StakingTableLayout {
-    let target_width = available_width.max(STAKING_TABLE_MIN_WIDTH);
-    let compact = available_width < STAKING_TABLE_COMPACT_BREAKPOINT;
-    let (kinds, widths) = if compact {
-        let fixed_width = STAKING_TABLE_STAKE_WIDTH
-            + STAKING_TABLE_AMOUNT_WIDTH
-            + STAKING_TABLE_STATE_WIDTH
-            + STAKING_TABLE_COMPACT_ACTIONS_WIDTH;
-        let delegate_width =
-            (target_width - fixed_width).max(STAKING_TABLE_COMPACT_DELEGATE_MIN_WIDTH);
-        let widths = vec![
-            STAKING_TABLE_STAKE_WIDTH,
-            STAKING_TABLE_AMOUNT_WIDTH,
-            delegate_width,
-            STAKING_TABLE_STATE_WIDTH,
-            STAKING_TABLE_COMPACT_ACTIONS_WIDTH,
-        ];
-        (
-            vec![
-                StakeTableColumnKind::Stake,
-                StakeTableColumnKind::Amount,
-                StakeTableColumnKind::Delegate,
-                StakeTableColumnKind::State,
-                StakeTableColumnKind::Actions,
-            ],
-            widths,
-        )
-    } else {
-        let fixed_width = STAKING_TABLE_STAKE_WIDTH
-            + STAKING_TABLE_AMOUNT_WIDTH
-            + STAKING_TABLE_STATE_WIDTH
-            + STAKING_TABLE_ACTIONS_WIDTH;
-        let delegate_width = (target_width - fixed_width).max(px(0.0));
-        let widths = vec![
-            STAKING_TABLE_STAKE_WIDTH,
-            STAKING_TABLE_AMOUNT_WIDTH,
-            delegate_width,
-            STAKING_TABLE_STATE_WIDTH,
-            STAKING_TABLE_ACTIONS_WIDTH,
-        ];
-        (
-            vec![
-                StakeTableColumnKind::Stake,
-                StakeTableColumnKind::Amount,
-                StakeTableColumnKind::Delegate,
-                StakeTableColumnKind::State,
-                StakeTableColumnKind::Actions,
-            ],
-            widths,
-        )
-    };
-    let columns = kinds
-        .into_iter()
-        .zip(widths)
-        .map(|(kind, width)| {
-            let (key, name) = match kind {
-                StakeTableColumnKind::Stake => ("stake", "Stake"),
-                StakeTableColumnKind::Amount => ("amount", "Amount"),
-                StakeTableColumnKind::Delegate => ("delegate", "Delegate"),
-                StakeTableColumnKind::State => ("state", "State"),
-                StakeTableColumnKind::Actions => ("actions", "Actions"),
-            };
-            let column = Column::new(key, name).width(width).movable(false);
-            let column = if compact && kind != StakeTableColumnKind::Actions {
-                column.paddings(gpui::Edges::all(px(2.0)))
-            } else if kind == StakeTableColumnKind::Actions {
-                column.paddings(gpui::Edges {
+impl StakeTableColumnKind {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Stake,
+        Self::Amount,
+        Self::Delegate,
+        Self::State,
+        Self::Actions,
+    ];
+
+    pub(super) fn column(self, compact: bool) -> Column {
+        let column = match self {
+            Self::Stake => Column::new("stake", "Stake").width(STAKING_TABLE_STAKE_WIDTH),
+            Self::Amount => Column::new("amount", "Amount").width(STAKING_TABLE_AMOUNT_WIDTH),
+            Self::Delegate => {
+                Column::new("delegate", "Delegate").min_width(STAKING_TABLE_DELEGATE_MIN_WIDTH)
+            }
+            Self::State => Column::new("state", "State").width(STAKING_TABLE_STATE_WIDTH),
+            Self::Actions => Column::new("actions", "Actions")
+                .width(if compact {
+                    STAKING_TABLE_COMPACT_ACTIONS_WIDTH
+                } else {
+                    STAKING_TABLE_ACTIONS_WIDTH
+                })
+                .paddings(gpui::Edges {
                     top: px(4.0),
                     right: px(12.0),
                     bottom: px(4.0),
                     left: px(4.0),
-                })
-            } else {
-                column
-            };
-            (kind, column)
-        })
-        .collect();
-    StakingTableLayout { compact, columns }
+                }),
+        };
+        column
+            .movable(false)
+            .when(compact && self != Self::Actions, |column| {
+                column.paddings(gpui::Edges::all(px(2.0)))
+            })
+    }
 }
 
 impl StakeTableDelegate {
@@ -337,52 +294,42 @@ impl StakeTableDelegate {
         actor_uuid: String,
         actor: Address,
         rows: Vec<StakeTableRow>,
-        layout: StakingTableLayout,
+        compact: bool,
     ) -> Self {
         Self {
             root,
             actor_uuid,
             actor,
             rows: Arc::from(rows),
-            compact: layout.compact,
-            columns: layout.columns,
+            compact,
             pending_keyboard_focus: None,
         }
     }
+}
 
-    pub(super) fn set_rows(&mut self, rows: Vec<StakeTableRow>) -> bool {
-        let rows: Arc<[StakeTableRow]> = Arc::from(rows);
-        if self
-            .pending_keyboard_focus
-            .is_some_and(|id| !rows.iter().any(|row| row.id == id))
-        {
-            self.pending_keyboard_focus = None;
-        }
-        if self.rows.as_ref() == rows.as_ref() {
-            return false;
-        }
-        self.rows = rows;
-        true
+pub(super) fn update_staking_table(
+    table: &mut TableState<StakeTableDelegate>,
+    rows: Vec<StakeTableRow>,
+    compact: bool,
+    cx: &mut Context<'_, TableState<StakeTableDelegate>>,
+) {
+    let delegate = table.delegate_mut();
+    let rows_changed = delegate.rows.as_ref() != rows.as_slice();
+    if rows_changed {
+        delegate.rows = Arc::from(rows);
     }
-
-    pub(super) fn set_layout(&mut self, layout: &StakingTableLayout) -> bool {
-        if self.compact != layout.compact
-            || self.columns.len() != layout.columns.len()
-            || self.columns.iter().zip(&layout.columns).any(
-                |((kind, column), (next_kind, next_column))| {
-                    kind != next_kind || column.width != next_column.width
-                },
-            )
-        {
-            if self.compact && !layout.compact {
-                self.pending_keyboard_focus = None;
-            }
-            self.compact = layout.compact;
-            self.columns.clone_from(&layout.columns);
-            true
-        } else {
-            false
-        }
+    if (delegate.compact && !compact)
+        || delegate
+            .pending_keyboard_focus
+            .is_some_and(|id| !delegate.rows.iter().any(|row| row.id == id))
+    {
+        delegate.pending_keyboard_focus = None;
+    }
+    if delegate.compact != compact {
+        delegate.compact = compact;
+        table.refresh(cx);
+    } else if rows_changed {
+        cx.notify();
     }
 }
 
@@ -401,7 +348,7 @@ pub(super) fn render_staking_table_row(row_ix: usize) -> gpui::Stateful<gpui::Di
 
 impl TableDelegate for StakeTableDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
+        StakeTableColumnKind::ALL.len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -409,7 +356,11 @@ impl TableDelegate for StakeTableDelegate {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        self.columns[col_ix].1.clone()
+        StakeTableColumnKind::ALL[col_ix].column(self.compact)
+    }
+
+    fn fill_column(&self, col_ix: usize, _: &App) -> bool {
+        StakeTableColumnKind::ALL[col_ix] == StakeTableColumnKind::Delegate
     }
 
     fn render_header(
@@ -453,7 +404,7 @@ impl TableDelegate for StakeTableDelegate {
     ) -> impl IntoElement {
         let row = &self.rows[row_ix];
         let table = cx.entity();
-        match self.columns[col_ix].0 {
+        match StakeTableColumnKind::ALL[col_ix] {
             StakeTableColumnKind::Stake => {
                 let key = (self.actor_uuid.clone(), row.id);
                 let details_root = self.root.clone();

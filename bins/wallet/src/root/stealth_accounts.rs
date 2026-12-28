@@ -567,7 +567,7 @@ impl StealthAccountsView {
             expanded: None,
             add_token_focus: cx.focus_handle(),
             pages: view::AccountPages::default(),
-            breadcrumb_focus: cx.focus_handle(),
+            breadcrumb_focus: cx.focus_handle().tab_stop(true),
             recover_focus: cx.focus_handle(),
             selected: None,
             recovery: RecoveryForm::new(window, cx),

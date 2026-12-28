@@ -89,6 +89,7 @@ fn saved_pricing_updates_preserve_keyboard_selected_source_and_unsaved_inputs(
 #[gpui::test]
 fn back_asks_before_dropping_edits_and_only_then(cx: &mut TestAppContext) {
     use gpui_component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
     cx.update(gpui_component::init);
     let mut editor = None;
     // No revision, so Back's List request leaves nothing pending without a host.
@@ -129,7 +130,7 @@ fn back_asks_before_dropping_edits_and_only_then(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         assert!(window.has_active_dialog(cx));
         assert!(editor.read(cx).is_editing());
-        window.close_dialog(cx);
+        window.press("enter", cx); // Keep editing is the safe default.
     });
     cx.run_until_parked();
     cx.update(|window, cx| {

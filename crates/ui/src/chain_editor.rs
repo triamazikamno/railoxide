@@ -3,7 +3,7 @@ use crate::controls::{
     AppNoticeTone, app_button, app_input, app_input_group, app_muted_text, app_notice,
     app_strong_text, app_text,
 };
-use crate::dialog::{WalletDialogExt as _, action_first_footer, confirm_footer};
+use crate::dialog::WalletDialogExt as _;
 use crate::endpoint_locality::{EndpointLocality, endpoint_locality};
 use crate::theme::{self, APP_MONO_FONT_FAMILY, APP_TEXT_LINE_HEIGHT};
 use gpui::{
@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     alert::Alert,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
     collapsible::Collapsible,
     input::{InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, InputState},
@@ -579,10 +579,11 @@ impl ChainEditor {
                         .debug_selector(|| "chain-back-confirm".into())
                         .whitespace_normal(),
                 )
-                .footer(confirm_footer(
-                    Button::new("cancel").label("Keep editing").secondary(),
-                    Button::new("ok").label("Discard").danger(),
-                ))
+                .confirm()
+                .cancel_text("Keep editing")
+                .cancel_variant(ButtonVariant::Secondary)
+                .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     editor.update(cx, |this, cx| this.discard(window, cx));
                     true
@@ -1943,10 +1944,9 @@ impl ChainEditor {
                             )
                             .whitespace_normal(),
                         )
-                        .footer(action_first_footer(
-                            Button::new("cancel").label("Cancel").secondary(),
-                            Button::new("ok").label("Reset").primary(),
-                        ))
+                        .confirm()
+                        .cancel_variant(ButtonVariant::Secondary)
+                        .ok_text("Reset")
                         .on_ok(move |_, _, cx| {
                             let chain_id = chain_id.clone();
                             editor.update(cx, |this, cx| {
@@ -1982,10 +1982,10 @@ impl ChainEditor {
                         .width(CONFIRM_DIALOG_WIDTH)
                         .title(app_strong_text(format!("Remove \"{name}\"?")))
                         .child(app_muted_text(body).whitespace_normal())
-                        .footer(confirm_footer(
-                            Button::new("cancel").label("Cancel").secondary(),
-                            Button::new("ok").label("Remove").danger(),
-                        ))
+                        .confirm()
+                        .cancel_variant(ButtonVariant::Secondary)
+                        .ok_text("Remove")
+                        .ok_variant(ButtonVariant::Danger)
                         .on_ok(move |_, _, cx| {
                             let chain_id = chain_id.clone();
                             editor.update(cx, |this, cx| {
@@ -2165,10 +2165,9 @@ pub fn confirm_direct_endpoints(
                     .debug_selector(|| "chain-submit-direct-confirm".into())
                     .whitespace_normal()
             }))
-            .footer(action_first_footer(
-                Button::new("cancel").label("Cancel").secondary(),
-                Button::new("ok").label(ok_text).primary(),
-            ))
+            .confirm()
+            .cancel_variant(ButtonVariant::Secondary)
+            .ok_text(ok_text)
             .on_ok(move |_, _, cx| {
                 on_ok(cx);
                 true

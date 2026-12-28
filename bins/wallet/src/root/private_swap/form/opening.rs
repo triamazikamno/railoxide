@@ -485,7 +485,6 @@ impl PrivateSwapsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        ensure_gas_bar_bindings(cx);
         ensure_buy_picker_bindings(cx);
         if let Some(root) = self.root.upgrade() {
             root.update(cx, |root, _| {
@@ -603,7 +602,6 @@ impl PrivateSwapsView {
                 .default_value(f32::from(100 - gas_share_bps / 100))
         });
         let gas_minimum_input = cx.new(|cx| InputState::new(window, cx).placeholder("0.0"));
-        let gas_bar_focus = cx.focus_handle().tab_stop(true);
         let receiver_input = new_text_input(window, cx, receiver_placeholder(non_evm));
         if !receiver.is_empty() {
             receiver_input.update(cx, |input, cx| {
@@ -789,7 +787,7 @@ impl PrivateSwapsView {
             gas_slider,
             gas_minimum_input,
             gas_minimum_editing: false,
-            gas_bar_focus,
+            gas_bar_focus: cx.focus_handle(),
             valid_for: terms
                 .valid_for
                 .unwrap_or_else(|| self.default_valid_for(cx)),

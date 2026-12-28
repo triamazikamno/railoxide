@@ -163,14 +163,8 @@ fn spend_device_auth_is_inside_the_password_field_and_activates_from_the_keyboar
                 window.press("tab", cx);
             }
             assert_eq!(window.find(button_id).focused(), Some(true));
+            window.press(key, cx);
         });
-        let keystroke = gpui::Keystroke::parse(key).unwrap();
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.run_until_parked();
         let deadline = Instant::now() + Duration::from_secs(5);
         while dialog.read_with(cx, |dialog, _| dialog.device_auth_pending) {

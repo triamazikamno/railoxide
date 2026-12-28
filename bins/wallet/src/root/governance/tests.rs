@@ -42,7 +42,6 @@ impl Render for ParticipantPickerProbe {
 }
 
 struct TableProbeDelegate {
-    columns: Vec<(StakeTableColumnKind, Column)>,
     compact: bool,
     row_count: usize,
     action_clicked: Option<Arc<AtomicBool>>,
@@ -54,10 +53,8 @@ impl TableProbeDelegate {
     }
 
     fn with_rows(row_count: usize) -> Self {
-        let layout = staking_table_layout(STAKING_TABLE_MIN_WIDTH);
         Self {
-            compact: layout.compact,
-            columns: layout.columns,
+            compact: true,
             row_count,
             action_clicked: None,
         }
@@ -72,7 +69,7 @@ impl TableProbeDelegate {
 
 impl TableDelegate for TableProbeDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
+        StakeTableColumnKind::ALL.len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -80,7 +77,11 @@ impl TableDelegate for TableProbeDelegate {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        self.columns[col_ix].1.clone()
+        StakeTableColumnKind::ALL[col_ix].column(self.compact)
+    }
+
+    fn fill_column(&self, col_ix: usize, _: &App) -> bool {
+        StakeTableColumnKind::ALL[col_ix] == StakeTableColumnKind::Delegate
     }
 
     fn render_header(
@@ -129,7 +130,8 @@ impl TableDelegate for TableProbeDelegate {
         _window: &mut Window,
         _cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
-        if self.columns[col_ix].0 == StakeTableColumnKind::Stake {
+        let kind = StakeTableColumnKind::ALL[col_ix];
+        if kind == StakeTableColumnKind::Stake {
             div()
                 .debug_selector(|| "staking-stake-content".to_owned())
                 .h_full()
@@ -150,7 +152,7 @@ impl TableDelegate for TableProbeDelegate {
                     )
                     .content(|_state, _window, _cx| div().child("stake details")),
                 )
-        } else if self.columns[col_ix].0 == StakeTableColumnKind::Actions {
+        } else if kind == StakeTableColumnKind::Actions {
             div()
                 .debug_selector(|| "staking-actions-content".to_owned())
                 .h_full()
@@ -186,7 +188,7 @@ impl TableDelegate for TableProbeDelegate {
                             "Unlock · 2 steps"
                         }),
                 )
-        } else if self.columns[col_ix].0 == StakeTableColumnKind::State {
+        } else if kind == StakeTableColumnKind::State {
             div()
                 .debug_selector(|| "staking-state-content".to_owned())
                 .h_full()
@@ -210,7 +212,14 @@ struct TableRenderProbe {
 }
 
 impl Render for TableRenderProbe {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < STAKING_TABLE_COMPACT_BREAKPOINT;
+        if self.table.read(cx).delegate().compact != compact {
+            self.table.update(cx, |state, cx| {
+                state.delegate_mut().compact = compact;
+                state.refresh(cx);
+            });
+        }
         let vertical_scroll_handle = self.table.read(cx).vertical_scroll_handle.clone();
         let viewport = div()
             .debug_selector(|| "staking-visible-probe-viewport".to_owned())

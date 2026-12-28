@@ -208,7 +208,7 @@ impl PublicAccountFormState {
             shielding: false,
             list_scroll: public_list_scroll,
             selected_row_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
-            list_focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
             focused_asset_index: None,
             asset_menu: None,
             asset_menu_subscription: None,

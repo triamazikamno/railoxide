@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::test::TestWindowExt as _;
 
 struct DialogWindow(Entity<PassphraseOpenUi>);
 
@@ -38,13 +39,7 @@ fn assert_enter_retries_an_unknown_passphrase(
     }
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();
-    let keystroke = gpui::Keystroke::parse("enter").unwrap();
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.update(|window, cx| window.press("enter", cx));
     cx.run_until_parked();
     assert_eq!(
         stage(cx),

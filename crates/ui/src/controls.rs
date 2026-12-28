@@ -79,7 +79,7 @@ impl<T: SelectItem + 'static> SelectDelegate for FullWidthSelectItems<T> {
     }
 }
 
-/// Kit 1.1 draws Linux's fallback text menu at the window root, behind dialogs.
+/// Kit draws Linux's fallback text menu at the window root, behind dialogs.
 /// Use the field's own layer when it sits above a dialog, otherwise the dialog's.
 fn text_menu<M: InputModeKind>(
     state: &Entity<InputBaseState<M>>,
@@ -92,9 +92,10 @@ fn text_menu<M: InputModeKind>(
         let Some(state) = state.upgrade() else {
             return native;
         };
+        let owner = crate::dialog::active_dialog_menu(window, cx);
         let field = state.read(cx);
         let caps = field.context_menu_capabilities();
-        let Some(owner) = crate::dialog::active_dialog_menu(window, cx) else {
+        let Some(owner) = owner else {
             let word = field.context_menu_misspelling(cx);
             return input::default_context_menu(
                 input::spelling_context_menu(native, word.as_ref()),

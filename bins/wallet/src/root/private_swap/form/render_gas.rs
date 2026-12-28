@@ -371,11 +371,8 @@ impl PrivateSwapsView {
             .filter(|bps| *bps != share_bps && *bps <= bar.max_share_bps())
             .map(|bps| f32::from(bar.position_bps(bps)) / 10_000.)
             .collect::<Vec<_>>();
-        let (solid, muted, ring) = (
-            cx.theme().primary,
-            cx.theme().muted_foreground,
-            cx.theme().ring,
-        );
+        let solid = cx.theme().primary;
+        let muted = cx.theme().muted_foreground;
         let track = div()
             .absolute()
             .top_0()
@@ -425,20 +422,7 @@ impl PrivateSwapsView {
                             .w_0p5()
                             .h_3()
                             .bg(muted)
-                    }))
-                    // A disabled slider draws no thumb, so the knob is drawn here.
-                    .when(!editable, |track| {
-                        track.child(
-                            div()
-                                .absolute()
-                                .left(relative(position))
-                                .ml(-rems(0.5))
-                                .top(-rems(0.3125))
-                                .size_4()
-                                .rounded_full()
-                                .bg(solid),
-                        )
-                    }),
+                    })),
             );
         let end_label = |amount: String, label: &'static str| {
             div()
@@ -455,27 +439,7 @@ impl PrivateSwapsView {
             .flex_col()
             .gap_1()
             .px_1()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(editable, |element| {
-                element
-                    .track_focus(&form.gas_bar_focus)
-                    .key_context(GAS_BAR_KEY_CONTEXT)
-                    .focus_visible(move |style| style.border_color(ring))
-                    .on_action(cx.listener(|this, _: &GasBarLeft, window, cx| {
-                        this.step_gas_bar(|step| step.saturating_sub(GAS_BAR_STEP), window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &GasBarRight, window, cx| {
-                        this.step_gas_bar(|step| step + GAS_BAR_STEP, window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &GasBarStart, window, cx| {
-                        this.step_gas_bar(|_| 0, window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &GasBarEnd, window, cx| {
-                        this.step_gas_bar(|_| 100, window, cx);
-                    }))
-            })
+            .track_focus(&form.gas_bar_focus)
             .child(
                 div().relative().w_full().h_6().child(track).child(
                     Slider::new(&form.gas_slider)

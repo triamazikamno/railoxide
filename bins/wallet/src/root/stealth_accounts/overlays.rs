@@ -131,7 +131,6 @@ impl StealthAccountsView {
     fn finish_add_token_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.error = None;
         self.add_token_focus.focus(window, cx);
-        window.focus_next(cx);
         cx.notify();
     }
 

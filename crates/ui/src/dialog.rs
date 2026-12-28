@@ -1,8 +1,10 @@
 //! Wallet dialog openers.
 
+use std::collections::HashMap;
+
 use gpui::{
     Action, App, AppContext as _, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, Stateful, Styled, WeakEntity, Window, WindowId, div,
+    IntoElement, ParentElement, RenderOnce, Stateful, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_component::{
@@ -214,38 +216,43 @@ pub fn above_dialog_popovers(child: impl IntoElement) -> impl IntoElement {
     gpui::deferred(gpui::deferred(child).with_priority(gpui_kit::base::TOP_PRIORITY))
 }
 
-/// The wallet dialogs open in each window, oldest first. Closing a dialog drops its builder, and
-/// its menu with it.
+/// Each builder owns its menu. Kit owns the dialog stack and scopes IDs to the window.
 #[derive(Default)]
-struct OpenDialogs(Vec<(WindowId, WeakEntity<Option<MenuOverlay>>)>);
+struct DialogMenus(HashMap<DialogId, WeakEntity<Option<MenuOverlay>>>);
 
-impl gpui::Global for OpenDialogs {}
+impl gpui::Global for DialogMenus {}
 
-pub(crate) fn active_dialog_menu(window: &Window, cx: &App) -> Option<Entity<Option<MenuOverlay>>> {
-    let id = window.window_handle().window_id();
-    cx.try_global::<OpenDialogs>()?
-        .0
-        .iter()
-        .rev()
-        .filter(|(window, _)| *window == id)
-        .find_map(|(_, menu)| menu.upgrade())
+pub(crate) fn active_dialog_menu(
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<Option<MenuOverlay>>> {
+    let id = window.active_dialog(cx)?;
+    cx.try_global::<DialogMenus>()?.0.get(&id)?.upgrade()
 }
 
-/// The builder owns its menu slot. Its lifetime also tells us which dialog is on top.
-fn track_dialog<D: Styled + ParentElement>(
-    window: &Window,
+fn open_with_menu(
     cx: &mut App,
-) -> impl Fn(D, &Window, &App) -> D + use<D> {
+    open: impl FnOnce(&mut App, Entity<Option<MenuOverlay>>) -> DialogId,
+) -> DialogId {
     let menu = cx.new(|_| None);
-    let open = &mut cx.default_global::<OpenDialogs>().0;
-    open.retain(|(_, marker)| marker.upgrade().is_some());
-    open.push((window.window_handle().window_id(), menu.downgrade()));
-    move |dialog, window, cx| {
-        if active_dialog_menu(window, cx).as_ref() == Some(&menu) {
-            dialog.children(menu.read(cx).clone())
-        } else {
-            dialog.invisible()
-        }
+    let slot = menu.downgrade();
+    let id = open(cx, menu);
+    let menus = &mut cx.default_global::<DialogMenus>().0;
+    menus.retain(|_, menu| menu.upgrade().is_some());
+    menus.insert(id, slot);
+    id
+}
+
+fn dialog_layer<D: Styled + ParentElement>(
+    dialog: D,
+    menu: &Entity<Option<MenuOverlay>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> D {
+    if active_dialog_menu(window, cx).as_ref() == Some(menu) {
+        dialog.children(menu.read(cx).clone())
+    } else {
+        dialog.invisible()
     }
 }
 
@@ -271,10 +278,11 @@ impl WalletDialogExt for Window {
     where
         F: Fn(Dialog, &mut Self, &mut App) -> Dialog + 'static,
     {
-        let layer = track_dialog(self, cx);
-        self.open_dialog(cx, move |dialog, window, cx| {
-            let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
-            layer(dialog, window, cx)
+        open_with_menu(cx, |cx, menu| {
+            self.open_dialog(cx, move |dialog, window, cx| {
+                let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
+                dialog_layer(dialog, &menu, window, cx)
+            })
         })
     }
 
@@ -283,10 +291,11 @@ impl WalletDialogExt for Window {
     where
         F: Fn(AlertDialog, &mut Self, &mut App) -> AlertDialog + 'static,
     {
-        let layer = track_dialog(self, cx);
-        self.open_alert_dialog(cx, move |dialog, window, cx| {
-            let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
-            layer(dialog, window, cx)
+        open_with_menu(cx, |cx, menu| {
+            self.open_alert_dialog(cx, move |dialog, window, cx| {
+                let dialog = build(dialog.entrance(DialogEntrance::None), window, cx);
+                dialog_layer(dialog, &menu, window, cx)
+            })
         });
     }
 }

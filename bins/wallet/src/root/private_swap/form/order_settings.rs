@@ -45,7 +45,7 @@ impl PrivateSwapsView {
             return;
         };
         form.gas_minimum_editing = false;
-        if form.gas_bar_focus.is_focused(window)
+        if form.gas_bar_focus.contains_focused(window, cx)
             || form
                 .gas_minimum_input
                 .read(cx)
@@ -161,32 +161,6 @@ impl PrivateSwapsView {
         self.set_gas_share(share_bps, true, window, cx);
     }
 
-    /// Move the gas bar's knob from its current step, in percent of the bar, by the keyboard.
-    pub(super) fn step_gas_bar(
-        &mut self,
-        step: impl FnOnce(u16) -> u16,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(form) = self.form.as_ref() else {
-            return;
-        };
-        if let Some(strip) = public_strip(form) {
-            let current = nearest_step(strip.bar.position_bps(strip.share_bps));
-            let share_bps = strip.bar.share_at(step(current).min(100) * 100);
-            self.set_gas_share(share_bps, true, window, cx);
-            return;
-        }
-        let QuoteState::Ready(review) = &form.quote else {
-            return;
-        };
-        let shown = strip_review(form, review);
-        let bar = GasBar::of(&shown);
-        let current = nearest_step(bar.position_bps(shown.gas_share_bps()));
-        let share_bps = bar.share_at(step(current).min(100) * 100);
-        self.set_gas_share(share_bps, true, window, cx);
-    }
-
     /// The Minimum field changed: the share whose minimum it is, clamped to the bar. A later
     /// quote keeps the share, not the typed amount.
     pub(super) fn gas_minimum_edited(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -222,16 +196,15 @@ impl PrivateSwapsView {
         self.set_gas_share(share_bps, true, window, cx);
     }
 
-    /// Put the knob at the shown share's nearest step, and the Minimum field at the shown
+    /// Put the knob at the shown share, and the Minimum field at the shown
     /// minimum unless the user is typing in it.
     pub(super) fn sync_gas_controls(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = self.form.as_ref() else {
             return;
         };
-        // The knob's step, the shown minimum, and the decimals of its token.
-        let (step, minimum, decimals) = if let Some(strip) = public_strip(form) {
+        let (position_bps, minimum, decimals) = if let Some(strip) = public_strip(form) {
             (
-                nearest_step(strip.bar.position_bps(strip.share_bps)),
+                strip.bar.position_bps(strip.share_bps),
                 strip.scale.show(strip.limit.min_received),
                 self.public_strip_decimals(form, cx),
             )
@@ -241,12 +214,14 @@ impl PrivateSwapsView {
             };
             let shown = strip_review(form, review);
             (
-                nearest_step(GasBar::of(&shown).position_bps(shown.gas_share_bps())),
+                GasBar::of(&shown).position_bps(shown.gas_share_bps()),
                 StripScale::of(review).show(shown.suggested_private_minimum()),
                 self.strip_decimals(form, review, cx),
             )
         };
-        let value = f32::from(step);
+        // Let the slider snap on movement. Rounding here can make Home or End
+        // a no-op when a typed minimum is close to an endpoint.
+        let value = f32::from(position_bps) / 100.;
         let input = form.gas_minimum_input.clone();
         // At the display precision of the card's amounts; the share, not this text, sets the order.
         let text = (!input.read(cx).focus_handle(cx).is_focused(window)).then(|| match decimals {

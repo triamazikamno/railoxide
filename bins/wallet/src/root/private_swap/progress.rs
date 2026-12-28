@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::{ButtonVariant, ButtonVariants},
     collapsible::Collapsible,
     tooltip::Tooltip,
 };
@@ -21,7 +21,7 @@ use ui::clipboard::clipboard_with_toast;
 use ui::controls::{
     app_button, app_button_base, app_muted_shimmer_text, app_muted_text, app_strong_text, app_text,
 };
-use ui::dialog::{WalletDialogExt as _, confirm_footer};
+use ui::dialog::WalletDialogExt as _;
 use ui::theme;
 use wallet_ops::{
     DesktopPrivateSpendAuthorization, ExecutorAsset, ExecutorPaidRecoveryRequest,

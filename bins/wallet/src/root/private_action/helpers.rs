@@ -1036,6 +1036,7 @@ pub(in crate::root) fn render_unshield_generating_status(
 #[cfg(test)]
 mod amount_enter_tests {
     use super::*;
+    use gpui_kit::test::TestWindowExt as _;
 
     struct AmountEnterProbe {
         input: Entity<InputState>,
@@ -1107,13 +1108,7 @@ mod amount_enter_tests {
                 });
                 let input = cx.debug_bounds("amount-enter-input").expect("amount input");
                 assert!((input.size.width - px(width)).abs() < px(1.0));
-                let keystroke = gpui::Keystroke::parse("enter").expect("Enter key");
-                cx.simulate_event(gpui::KeyDownEvent {
-                    keystroke: keystroke.clone(),
-                    is_held: false,
-                    prefer_character_input: false,
-                });
-                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                cx.update(|window, cx| window.press("enter", cx));
                 cx.run_until_parked();
                 expected_submissions += usize::from(enabled);
                 cx.update(|_, cx| {

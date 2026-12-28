@@ -182,8 +182,8 @@ impl SwapStubs {
         self.url.join("rpc").unwrap()
     }
 
-    /// Public previews read an existing allowance, whether the `CoW` proxy is deployed, and
-    /// the math contract's code.
+    /// Public previews read the latest block, an existing allowance, the `CoW` proxy's
+    /// deployment status and the math contract's code.
     pub(super) fn enable_public_reviews(&self) {
         self.public_review_rpc
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -353,46 +353,8 @@ pub(super) async fn stub_response(
             "executedFee": STUB_EXECUTED_FEE.to_string(),
             "executedFeeToken": Address::repeat_byte(2),
         })
-    } else if bridge
-        .public_review_rpc
-        .load(std::sync::atomic::Ordering::Relaxed)
-        && body["method"] == "eth_call"
-    {
-        let allowance = body["params"][0]["input"]
-            .as_str()
-            .or_else(|| body["params"][0]["data"].as_str())
-            .is_some_and(|input| input.starts_with("0xdd62ed3e"));
-        let amount = if allowance
-            && bridge
-                .public_allowance_complete
-                .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            U256::MAX
-        } else {
-            U256::ZERO
-        };
-        serde_json::json!({"jsonrpc": "2.0", "id": body["id"],
-            "result": format!("0x{}", alloy::hex::encode(amount.to_be_bytes::<32>()))})
-    } else if bridge
-        .public_review_rpc
-        .load(std::sync::atomic::Ordering::Relaxed)
-        && body["method"] == "eth_getCode"
-    {
-        // Only the math contract has code: the account's `CoW` proxy isn't deployed.
-        let math = body["params"][0]
-            .as_str()
-            .and_then(|address| address.parse::<Address>().ok())
-            == Some(SWAP_MATH_ADDRESS)
-            && bridge
-                .math_deployed
-                .load(std::sync::atomic::Ordering::Relaxed);
-        let code = if math {
-            &SWAP_MATH_CREATION_CODE[30..]
-        } else {
-            &[]
-        };
-        serde_json::json!({"jsonrpc": "2.0", "id": body["id"],
-            "result": alloy::hex::encode_prefixed(code)})
+    } else if let Some(result) = public_review_rpc_result(&bridge, &body) {
+        serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": result})
     } else if body["method"] == "eth_gasPrice" {
         let price = gas_price_wei.load(std::sync::atomic::Ordering::Relaxed);
         serde_json::json!({"jsonrpc": "2.0", "id": body["id"], "result": format!("{price:#x}")})
@@ -413,6 +375,50 @@ pub(super) async fn stub_response(
             .as_bytes(),
         )
         .await;
+}
+
+fn public_review_rpc_result(
+    bridge: &StubBridge,
+    body: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    use std::sync::atomic::Ordering;
+    if !bridge.public_review_rpc.load(Ordering::Relaxed) {
+        return None;
+    }
+    match body["method"].as_str()? {
+        "eth_call" => {
+            let allowance = body["params"][0]["input"]
+                .as_str()
+                .or_else(|| body["params"][0]["data"].as_str())
+                .is_some_and(|input| input.starts_with("0xdd62ed3e"));
+            let amount = if allowance && bridge.public_allowance_complete.load(Ordering::Relaxed) {
+                U256::MAX
+            } else {
+                U256::ZERO
+            };
+            Some(alloy::hex::encode_prefixed(amount.to_be_bytes::<32>()).into())
+        }
+        "eth_getCode" => {
+            // Only the math contract has code: the account's `CoW` proxy isn't deployed.
+            let math = body["params"][0]
+                .as_str()
+                .and_then(|address| address.parse::<Address>().ok())
+                == Some(SWAP_MATH_ADDRESS)
+                && bridge.math_deployed.load(Ordering::Relaxed);
+            let code = if math {
+                &SWAP_MATH_CREATION_CODE[30..]
+            } else {
+                &[]
+            };
+            Some(alloy::hex::encode_prefixed(code).into())
+        }
+        "eth_getBlockByNumber" => {
+            // A block without a base fee makes the draft quote use the legacy gas price.
+            let block = alloy::rpc::types::Block::<alloy::rpc::types::Transaction>::default();
+            Some(serde_json::json!(block))
+        }
+        _ => None,
+    }
 }
 
 /// Mainnet USDT and Polygon's USDC and USDT, all in the default token list.

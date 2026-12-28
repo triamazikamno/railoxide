@@ -102,7 +102,7 @@ const STAKING_COLLAPSED_SIDEBAR_WIDTH: gpui::Pixels = px(48.0);
 const STAKING_CARD_HORIZONTAL_CHROME: gpui::Pixels = px(34.0);
 const STAKING_TABLE_STAKE_WIDTH: gpui::Pixels = px(76.0);
 const STAKING_TABLE_AMOUNT_WIDTH: gpui::Pixels = px(120.0);
-const STAKING_TABLE_COMPACT_DELEGATE_MIN_WIDTH: gpui::Pixels = px(88.0);
+const STAKING_TABLE_DELEGATE_MIN_WIDTH: gpui::Pixels = px(88.0);
 const STAKING_TABLE_STATE_WIDTH: gpui::Pixels = px(118.0);
 const STAKING_TABLE_ACTIONS_WIDTH: gpui::Pixels = px(288.0);
 const STAKING_TABLE_MIN_WIDTH: gpui::Pixels = px(76.0 + 120.0 + 88.0 + 118.0 + 224.0);
@@ -427,18 +427,11 @@ enum StakeTableColumnKind {
     Actions,
 }
 
-#[derive(Clone, Debug)]
-struct StakingTableLayout {
-    compact: bool,
-    columns: Vec<(StakeTableColumnKind, Column)>,
-}
-
 struct StakeTableDelegate {
     root: WeakEntity<WalletRoot>,
     actor_uuid: String,
     actor: Address,
     rows: Arc<[StakeTableRow]>,
-    columns: Vec<(StakeTableColumnKind, Column)>,
     compact: bool,
     pending_keyboard_focus: Option<U256>,
 }

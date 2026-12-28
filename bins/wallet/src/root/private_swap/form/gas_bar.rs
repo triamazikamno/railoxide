@@ -54,9 +54,7 @@ impl GasBar {
         if self.span.is_zero() {
             return 10_000;
         }
-        let allowance =
-            self.estimate.saturating_mul(U256::from(share_bps)) / U256::from(10_000_u32);
-        let from_end = (allowance.saturating_mul(U256::from(10_000_u32)) / self.span)
+        let from_end = (self.estimate.saturating_mul(U256::from(share_bps)) / self.span)
             .min(U256::from(10_000_u32))
             .saturating_to::<u16>();
         10_000 - from_end
@@ -227,12 +225,6 @@ pub(super) fn slider_percent(value: f32) -> u16 {
                 .total_cmp(&(f32::from(*right) - value).abs())
         })
         .unwrap_or(0)
-}
-
-/// A position in basis points of the gas bar at the bar's nearest step, in percent.
-pub(super) const fn nearest_step(position_bps: u16) -> u16 {
-    let step = GAS_BAR_STEP * 100;
-    (position_bps + step / 2) / step * GAS_BAR_STEP
 }
 
 /// An RPC gas price in gwei, "1.18": two decimals from 1 gwei and three below it, without

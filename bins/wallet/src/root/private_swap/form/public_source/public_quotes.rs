@@ -161,7 +161,7 @@ impl PrivateSwapsView {
             });
             let _abort = AbortOnDrop(task.abort_handle());
             let result = task.await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 let Some(form) = view
                     .form
                     .as_mut()
@@ -195,6 +195,7 @@ impl PrivateSwapsView {
                     }
                 }
                 form.quote_task = None;
+                view.sync_gas_controls(window, cx);
                 cx.notify();
             });
         }));

@@ -741,18 +741,10 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
     cx.update(|window, cx| {
         panel.read(cx).recover_focus.clone().focus(window, cx);
         window.focus_next(cx);
-        window.focus_next(cx);
         window.draw(cx).clear(cx);
     });
     for (key, expanded) in [("space", None), ("enter", Some(operations[0]))] {
-        let keystroke = gpui::Keystroke::parse(key).unwrap();
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.press(key, cx));
         assert_eq!(panel.read_with(cx, |panel, _| panel.expanded), expanded);
     }
     for (id, expected) in [
@@ -796,18 +788,11 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert!(panel.read(cx).add_token_focus.contains_focused(window, cx));
+            assert!(panel.read(cx).add_token_focus.is_focused(window));
             assert!(panel.read(cx).observations.is_empty());
         });
 
-        let keystroke = gpui::Keystroke::parse("enter").unwrap();
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.press("enter", cx));
         assert!(cx.update(WindowExt::has_active_dialog));
         choose_custom(cx);
         cx.simulate_keystrokes("enter");
@@ -864,7 +849,7 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
             window.draw(cx).clear(cx);
             window.simulate_next_frame(cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(panel.read(cx).add_token_focus.contains_focused(window, cx));
+            assert!(panel.read(cx).add_token_focus.is_focused(window));
         });
         panel.update(cx, |panel, _| {
             let assets = &mut panel.observations.get_mut(&operations[0]).unwrap().assets;
@@ -1096,13 +1081,7 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
         );
         // Enter submits the ready form only from an input. A focused control takes it instead.
         let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
-            let keystroke = gpui::Keystroke::parse(key).unwrap();
-            cx.simulate_event(gpui::KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.update(|window, cx| window.press(key, cx));
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
@@ -1372,6 +1351,9 @@ fn account_copy_controls_and_add_to_public_authorization(cx: &mut TestAppContext
     cx.update(|window, cx| {
         panel.read(cx).breadcrumb_focus.clone().focus(window, cx);
         window.draw(cx).clear(cx);
+        window.press("tab", cx);
+        window.press("shift-tab", cx);
+        assert!(panel.read(cx).breadcrumb_focus.is_focused(window));
     });
     cx.simulate_keystrokes("enter");
     assert!(!root.read_with(cx, |root, _| root.stealth_accounts.as_ref().unwrap().open));

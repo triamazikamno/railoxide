@@ -8,6 +8,7 @@ use crate::root::wallet_activity::{
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_component::IndexPath;
+use gpui_kit::test::TestWindowExt as _;
 use wallet_ops::vault::{
     ActivityClear, ActivityClearAge, ActivityEntry, ActivityEntryId, ActivityKind, ActivityMarkers,
     ActivityMatch, ActivityNetwork, ActivityOwner, ActivitySource, SwapUseId,
@@ -651,15 +652,8 @@ fn enter_clears_history_only_on_the_clear_button(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
     };
-    // Controls click on key up.
     let press = |cx: &mut VisualTestContext, key: &'static str| {
-        let keystroke = gpui::Keystroke::parse(key).unwrap();
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.update(|window, cx| window.press(key, cx));
         settle(cx);
     };
     for (tabs, control, cleared) in [(2, "Close", 0), (1, "Clear", 1)] {

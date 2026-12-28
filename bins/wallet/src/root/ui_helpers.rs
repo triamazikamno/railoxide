@@ -200,29 +200,20 @@ pub(super) fn confirm_focused_control(_: &gpui::ClickEvent, _: &mut Window, cx: 
 }
 
 pub(super) fn dialog_footer(ok_text: impl Into<SharedString>, show_cancel: bool) -> DialogFooter {
-    styled_dialog_footer(ok_text, show_cancel, ButtonVariant::Primary, false)
+    let ok = Button::new("ok").label(ok_text).primary();
+    if show_cancel {
+        action_first_footer(Button::new("cancel").secondary().label("Cancel"), ok)
+    } else {
+        DialogFooter::new().child(confirm_button(ok))
+    }
 }
 
-/// [`dialog_footer`] with the confirm button's variant and disabled state.
-pub(super) fn styled_dialog_footer(
-    ok_text: impl Into<SharedString>,
-    show_cancel: bool,
-    ok_variant: ButtonVariant,
-    ok_disabled: bool,
-) -> DialogFooter {
-    let ok = Button::new("ok")
-        .label(ok_text)
-        .with_variant(ok_variant)
-        .disabled(ok_disabled);
-    if !show_cancel {
-        return DialogFooter::new().child(confirm_button(ok));
-    }
-    let cancel = Button::new("cancel").secondary().label("Cancel");
-    if matches!(ok_variant, ButtonVariant::Danger) {
-        confirm_footer(cancel, ok)
-    } else {
-        action_first_footer(cancel, ok)
-    }
+/// Keep Cancel focused ahead of interactive controls in the dialog body.
+pub(super) fn destructive_dialog_footer(ok_text: &'static str, disabled: bool) -> DialogFooter {
+    confirm_footer(
+        Button::new("cancel").secondary().label("Cancel"),
+        Button::new("ok").danger().label(ok_text).disabled(disabled),
+    )
 }
 
 pub(super) fn confirmation_dialog(
@@ -232,21 +223,14 @@ pub(super) fn confirmation_dialog(
     dialog_max_height: Pixels,
 ) -> AlertDialog {
     let content_width = secondary_dialog_content_width(dialog_width);
-    let footer = if matches!(props.confirm_variant, ButtonVariant::Primary) {
-        action_first_footer
-    } else {
-        confirm_footer
-    };
     dialog
         .width(dialog_width)
         .max_h(dialog_max_height)
         .title(app_strong_text(props.title))
-        .footer(footer(
-            Button::new("cancel").label("Cancel").secondary(),
-            Button::new("ok")
-                .label(props.confirm_text)
-                .with_variant(props.confirm_variant),
-        ))
+        .confirm()
+        .cancel_variant(ButtonVariant::Secondary)
+        .ok_text(props.confirm_text)
+        .ok_variant(props.confirm_variant)
         .child(confirmation_dialog_content(props, content_width))
 }
 
@@ -515,6 +499,7 @@ mod input_enter_tests {
     use gpui_component::input::InputState;
 
     use super::*;
+    use gpui_kit::test::TestWindowExt as _;
 
     struct InputEnterProbe {
         inputs: [Entity<InputState>; 2],
@@ -584,13 +569,7 @@ mod input_enter_tests {
                         .focus_handle(cx)
                         .focus(window, cx);
                 });
-                let keystroke = gpui::Keystroke::parse("enter").expect("Enter key");
-                cx.simulate_event(gpui::KeyDownEvent {
-                    keystroke: keystroke.clone(),
-                    is_held: false,
-                    prefer_character_input: false,
-                });
-                cx.simulate_event(gpui::KeyUpEvent { keystroke });
+                cx.update(|window, cx| window.press("enter", cx));
                 cx.run_until_parked();
                 expected[index] += usize::from(enabled);
                 cx.update(|_, cx| {

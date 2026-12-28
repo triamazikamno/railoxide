@@ -177,10 +177,10 @@ impl PrivateSwapsView {
             let view = view.clone();
             dialog
                 .title(app_strong_text("Cancel this swap's preparation?"))
-                .footer(confirm_footer(
-                    Button::new("cancel").label("Keep preparation"),
-                    Button::new("ok").label("Cancel preparation").danger(),
-                ))
+                .confirm()
+                .cancel_text("Keep preparation")
+                .ok_text("Cancel preparation")
+                .ok_variant(ButtonVariant::Danger)
                 .child(app_text("No order will be placed. An existing stealth account is released for other swaps unless it already signed for this one. A setup already sent to a broadcaster may still confirm and charge its fee, and its new account stays in Stealth accounts for recovery.").whitespace_normal())
                 .on_ok(move |_, _, cx| {
                     view.update(cx, |view, cx| view.cancel_prepared_use(swap_use, setup_job, cx))
@@ -435,10 +435,11 @@ impl PrivateSwapsView {
                 .width(width)
                 .max_h(dialog_max_height(window))
                 .title(app_strong_text("Cancel the swap order now?"))
-                .footer(confirm_footer(
-                    Button::new("cancel").label("Keep waiting").secondary(),
-                    Button::new("ok").label("Cancel order").danger(),
-                ))
+                .confirm()
+                .cancel_text("Keep waiting")
+                .cancel_variant(ButtonVariant::Secondary)
+                .ok_text("Cancel order")
+                .ok_variant(ButtonVariant::Danger)
                 .child(app_text(body.clone()).whitespace_normal())
                 .on_cancel(move |_, _, cx| {
                     let _ = cancel_view.update(cx, |view, cx| {

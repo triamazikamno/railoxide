@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use alloy::primitives::{Address, U256};
 use gpui::{
     Anchor, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px, relative, rems, rgb,
 };
 use gpui_component::{
@@ -187,10 +187,8 @@ const DEFAULT_SLIPPAGE_BPS: u32 = 50;
 const VALIDITY_MINUTES: [u64; 3] = [10, 30, 60];
 /// Authorized costs from this share of the swap need Swap anyway.
 const AUTHORIZED_COST_WARNING_BPS: u64 = 2_000;
-/// The gas bar's keyboard step, in percent of its length.
+/// The gas bar's step, in percent of its length.
 const GAS_BAR_STEP: u16 = 5;
-/// The gas bar's key context, for its arrow, Home and End bindings.
-const GAS_BAR_KEY_CONTEXT: &str = "SwapGasBar";
 const QUOTE_DEBOUNCE: Duration = Duration::from_millis(600);
 /// The stealth account row's label column, in rems; the line under the select starts past it.
 const ACCOUNT_LABEL_WIDTH: f32 = 7.5;
@@ -392,26 +390,6 @@ impl SelectDelegate for SwapSourceSelect {
     }
 }
 
-/// Pay more of the gas: move the gas bar's knob one step toward "you pay all gas".
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-struct GasBarLeft;
-
-/// Pay less of the gas: move the knob one step toward "solvers pay all gas".
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-struct GasBarRight;
-
-/// Move the knob to the bar's start, the most gas the swap can pay.
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-struct GasBarStart;
-
-/// Move the knob to the bar's end, where solvers pay all gas.
-#[derive(Clone, Debug, Default, Eq, PartialEq, gpui::Action)]
-#[action(no_json)]
-struct GasBarEnd;
-
 /// Aborts a spawned Tokio task when dropped, as the handle alone detaches it.
 struct AbortOnDrop(tokio::task::AbortHandle);
 
@@ -419,26 +397,6 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
     }
-}
-
-/// Marks that the gas bar's key bindings are installed in this app.
-struct GasBarBindings;
-
-impl gpui::Global for GasBarBindings {}
-
-/// Bind the gas bar's keys once per app. `gpui-component`'s Slider has no keyboard handling of
-/// its own, so the strip's focus handle takes the arrows, Home and End.
-fn ensure_gas_bar_bindings(cx: &mut App) {
-    if cx.has_global::<GasBarBindings>() {
-        return;
-    }
-    cx.bind_keys([
-        KeyBinding::new("left", GasBarLeft, Some(GAS_BAR_KEY_CONTEXT)),
-        KeyBinding::new("right", GasBarRight, Some(GAS_BAR_KEY_CONTEXT)),
-        KeyBinding::new("home", GasBarStart, Some(GAS_BAR_KEY_CONTEXT)),
-        KeyBinding::new("end", GasBarEnd, Some(GAS_BAR_KEY_CONTEXT)),
-    ]);
-    cx.set_global(GasBarBindings);
 }
 
 /// A gas share preset. Any other share is Custom.
@@ -1352,7 +1310,7 @@ pub(super) struct SwapForm {
     /// The edit button opened the bar and the Minimum field, and neither it nor a preset has
     /// closed them since.
     gas_minimum_editing: bool,
-    /// The bar's focus, which takes the arrow, Home and End keys.
+    /// Tracks whether the slider has focus when the bar closes.
     gas_bar_focus: FocusHandle,
     /// How long the order is valid after signing. Bridge delivery uses the profile's window.
     valid_for: Duration,

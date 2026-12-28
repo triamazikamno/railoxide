@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::root::key_export::ImportedAccountTarget;
+use crate::root::ui_helpers::destructive_dialog_footer;
 use gpui_kit::base::TestTextExt as _;
 use ui::controls::app_text;
 
@@ -140,6 +141,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        const DELETE_ACCOUNT: &str = "Delete account";
         let Some(target) = self.imported_account_target(public_account_uuid) else {
             return;
         };
@@ -167,11 +169,12 @@ impl WalletRoot {
                     if global { "Delete global account?" } else { "Delete imported account?" },
                     "Restoring a Private wallet will not restore this account.",
                     None,
-                    "Delete account",
+                    DELETE_ACCOUNT,
                 ),
                 dialog_width,
                 dialog_max_height,
             )
+            .footer(destructive_dialog_footer(DELETE_ACCOUNT, false))
             .when(global, |dialog| {
                 let warning = "Deleting this global account removes it from every Private wallet.";
                 dialog.child(app_text(warning).mt_2().whitespace_normal().test_text(warning))

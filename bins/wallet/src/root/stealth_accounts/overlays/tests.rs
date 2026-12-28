@@ -1,6 +1,7 @@
 use super::*;
 use gpui::Render;
 use gpui_component::Root;
+use gpui_kit::test::TestWindowExt as _;
 use std::{cell::Cell, rc::Rc};
 
 struct DialogHost;
@@ -202,13 +203,7 @@ fn settle(cx: &mut gpui::VisualTestContext) {
 }
 
 fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
-    let keystroke = gpui::Keystroke::parse(key).unwrap();
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.update(|window, cx| window.press(key, cx));
     cx.run_until_parked();
 }
 

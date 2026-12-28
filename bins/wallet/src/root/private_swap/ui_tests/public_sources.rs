@@ -514,3 +514,120 @@ fn public_route_error_retry_discards_the_client_and_preserves_the_setup(cx: &mut
         },
     );
 }
+
+#[gpui::test]
+fn public_gas_slider_steps_from_the_requoted_minimum(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let stubs = SwapStubs::start();
+    stubs.enable_public_reviews();
+    // The stub buys a fixed amount. Vary gas across the Sell edit to move the
+    // bar's start from zero to a positive minimum while keeping Balanced.
+    stubs.set_gas_price_wei(1_100_000_000);
+    with_swap_view_and_store(
+        cx,
+        Some(stubs.rpc()),
+        |root, swaps, _, _, runtime, store, cx| {
+            let polygon = open_public_order(root, swaps, &stubs, runtime, store, cx);
+            swaps.update_in(cx, |swaps, window, cx| {
+                assert!(
+                    public_strip(swaps.form.as_ref().unwrap())
+                        .unwrap()
+                        .bar
+                        .gas_exceeds()
+                );
+                swaps.edit_gas_minimum(window, cx);
+            });
+            cx.update(gpui_kit::test::TestWindowExt::render_frame);
+            stubs.set_gas_price_wei(250_000_000);
+            swaps.update_in(cx, |swaps, window, cx| {
+                swaps.focus_form_amount(window, cx);
+                window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+            });
+            cx.simulate_input("4");
+            drive_until(cx, runtime, |cx| {
+                swaps.read_with(cx, |swaps, _| {
+                    swaps.form.as_ref().unwrap().quote_task.is_none()
+                })
+            });
+            let before = swaps.read_with(cx, |swaps, _| {
+                let form = swaps.form.as_ref().unwrap();
+                if let QuoteState::Failed(error) = &form.quote {
+                    panic!("{error:#}");
+                }
+                public_strip(form).unwrap()
+            });
+            assert!(!before.bar.gas_exceeds());
+            cx.update(|window, cx| {
+                let bar = swaps.read(cx).form.as_ref().unwrap().gas_bar_focus.clone();
+                for _ in 0..32 {
+                    window.press("tab", cx);
+                    if bar.contains_focused(window, cx) {
+                        break;
+                    }
+                }
+                assert!(bar.contains_focused(window, cx));
+                window.press("right", cx);
+            });
+            cx.run_until_parked();
+            let after = swaps.read_with(cx, |swaps, _| {
+                public_strip(swaps.form.as_ref().unwrap()).unwrap()
+            });
+            assert!(
+                after.limit.min_received > before.limit.min_received,
+                "Right moved the minimum from {} to {}",
+                before.limit.min_received,
+                after.limit.min_received
+            );
+            assert_eq!(after.share_bps, 2_000);
+            runtime.block_on(polygon.stop()).unwrap();
+        },
+    );
+}
+
+/// Open a Public order selling 1 USDT on Ethereum for USDC on Polygon.
+fn open_public_order(
+    root: &Entity<WalletRoot>,
+    swaps: &Entity<PrivateSwapsView>,
+    stubs: &SwapStubs,
+    runtime: &tokio::runtime::Runtime,
+    store: &wallet_ops::WalletSessionStore,
+    cx: &mut gpui::VisualTestContext,
+) -> Arc<WalletSession> {
+    let source = root.update(cx, |root, _| {
+        enable_stub_chain(root, stubs, 1);
+        enable_stub_chain(root, stubs, 137);
+        root.effective_token_registry = wallet_ops::settings::build_effective_token_registry(
+            &wallet_ops::settings::WalletSettings::default(),
+        )
+        .unwrap();
+        configure_public_review_assets(root);
+        root.public_accounts[1].clone()
+    });
+    let polygon = start_polygon_session(root, stubs, runtime, store, cx);
+    let (review, across, orderbook, route) = public_review_fixture(
+        root,
+        &polygon,
+        stubs,
+        runtime,
+        STUB_USDT,
+        U256::from(1_000_000),
+        true,
+        cx,
+    );
+    swaps.update_in(cx, |swaps, window, cx| {
+        swaps.open_public_form(source, STUB_USDT, window, cx);
+        let form = swaps.form.as_mut().unwrap();
+        form.network = Some(137);
+        form.buy = Some(STUB_POLYGON_USDC);
+        form.amount_input
+            .update(cx, |input, cx| input.set_value("1", window, cx));
+        form.public
+            .as_mut()
+            .unwrap()
+            .routes
+            .insert((STUB_USDT, 137), vec![route]);
+        swaps.install_public_review_for_tests(review, across, Some(orderbook), cx);
+    });
+    polygon
+}

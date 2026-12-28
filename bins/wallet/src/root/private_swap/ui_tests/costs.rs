@@ -574,25 +574,55 @@ fn gas_bar_keys_step_the_share_by_five_percent(cx: &mut TestAppContext) {
     let stubs = SwapStubs::start();
     with_swap_view_and_rpc(cx, Some(stubs.rpc()), |root, swaps, _, _, runtime, cx| {
         open_private_form(root, swaps, &stubs, runtime, cx);
-        ready_review(swaps, runtime, cx);
+        let review = ready_review(swaps, runtime, cx);
         focus_gas_bar(swaps, cx);
-        for (keys, share) in [
-            ("left", 3_000),
-            ("right right", 2_000),
-            ("end", 0),
-            ("home", GAS_SHARE_LOOSE_BPS),
-        ] {
-            cx.simulate_keystrokes(keys);
-            cx.run_until_parked();
+        let share = |cx: &gpui::VisualTestContext| {
             swaps.read_with(cx, |swaps, _| {
                 let form = swaps.form.as_ref().unwrap();
-                assert_eq!(
-                    (form.gas_share_bps, form.gas_custom),
-                    (share, true),
-                    "{keys}"
+                (form.gas_share_bps, form.gas_custom)
+            })
+        };
+        for (keys, expected) in [("left", 3_000), ("right right", 2_000)] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(share(cx), (expected, true), "{keys}");
+        }
+        // A typed share can be closer than half a step to an end without being there.
+        for (typed, key, endpoint) in [(100, "end", 0), (9_900, "home", GAS_SHARE_LOOSE_BPS)] {
+            let minimum = review
+                .with_gas_share(typed)
+                .unwrap()
+                .suggested_private_minimum();
+            cx.update(|window, cx| {
+                use gpui_kit::test::TestWindowExt as _;
+                window.press("tab", cx);
+                window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+            });
+            cx.simulate_input(&format_unshield_amount_input(minimum, Some(6)));
+            focus_gas_bar(swaps, cx);
+            assert_eq!(share(cx), (typed, true));
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(share(cx), (endpoint, true), "{key}");
+        }
+        // Closing the bar with focus on its slider returns focus to the amount.
+        cx.update(|window, cx| {
+            swaps.update(cx, |swaps, cx| {
+                swaps.set_gas_preset(GasPreset::Loose, window, cx);
+                let form = swaps.form.as_ref().unwrap();
+                assert!(
+                    form.amount_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
                 );
             });
-        }
+        });
+        // Home at the start leaves the preset selected until the knob actually moves.
+        focus_gas_bar(swaps, cx);
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        assert_eq!(share(cx), (GAS_SHARE_LOOSE_BPS, false));
     });
 }
 
@@ -877,9 +907,6 @@ fn gas_help_opens_from_its_button_and_escape_returns_focus(cx: &mut TestAppConte
             window.draw(cx).clear(cx);
         });
         let trigger = cx.update(|window, cx| window.focused(cx)).unwrap();
-        swaps.read_with(cx, |swaps, _| {
-            assert_ne!(trigger, swaps.form.as_ref().unwrap().gas_bar_focus);
-        });
         cx.simulate_keystrokes("enter");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("swap-gas-help-content").is_some());
@@ -1014,19 +1041,16 @@ fn requote_at_gas(
     ready_review(swaps, runtime, cx)
 }
 
-/// Open the gas bar with the edit button unless it is open, focus it, as a click or Tab does,
-/// and draw the form.
+/// The edit button focuses the Minimum field. Shift-Tab reaches the slider before it.
 fn focus_gas_bar(swaps: &Entity<PrivateSwapsView>, cx: &mut gpui::VisualTestContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
     cx.update(|window, cx| window.draw(cx).clear(cx));
     if !swaps.read_with(cx, |swaps, _| swaps.form.as_ref().unwrap().gas_bar_open()) {
         let edit = cx.debug_bounds("swap-gas-edit-minimum").unwrap();
         cx.simulate_click(edit.center(), gpui::Modifiers::none());
         cx.run_until_parked();
     }
-    cx.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        let focus = swaps.read(cx).form.as_ref().unwrap().gas_bar_focus.clone();
-        focus.focus(window, cx);
-        window.draw(cx).clear(cx);
-    });
+    cx.update(|window, cx| window.press("shift-tab", cx));
+    cx.run_until_parked();
 }

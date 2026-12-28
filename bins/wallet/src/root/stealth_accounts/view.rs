@@ -515,29 +515,6 @@ impl StealthAccountsView {
             .items_center()
             .gap_1()
             .justify_end()
-            .when(expanded, |control| {
-                control
-                    .track_focus(&self.recover_focus)
-                    .tab_group()
-                    .tab_index(0)
-                    .tab_stop(false)
-            })
-            .on_key_down(
-                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                    if this.recover_focus.is_focused(window)
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        // The shared Button owns its focus handle. Enter its tab stop
-                        // before dispatching the menu's normal keyboard activation.
-                        window.focus_next(cx);
-                        window.dispatch_action(
-                            Box::new(gpui_kit::base::actions::Confirm { secondary: false }),
-                            cx,
-                        );
-                        cx.stop_propagation();
-                    }
-                }),
-            )
             .child(
                 app_button(
                     SharedString::from(format!("account-menu-{}", operation.opaque_id())),
@@ -546,6 +523,7 @@ impl StealthAccountsView {
                 .ghost()
                 .small()
                 .accessibility_label(format!("Actions for account #{}", record.index()))
+                .when(expanded, |button| button.track_focus(&self.recover_focus))
                 .tooltip("Account actions")
                 .debug_selector(move || format!("stealth-row-menu-{}", operation.opaque_id()))
                 .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, cx| {
@@ -1008,8 +986,6 @@ impl Render for StealthAccountsView {
             .debug_selector(|| "stealth-breadcrumb".to_owned())
             .self_start()
             .track_focus(&self.breadcrumb_focus)
-            .tab_index(0)
-            .tab_stop(true)
             .role(gpui::Role::Link)
             .aria_label("Back to Public")
             .focus_visible(|style| style.bg(cx.theme().accent))

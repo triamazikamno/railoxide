@@ -837,8 +837,6 @@ impl WalletRoot {
             .id("public-account-list")
             .key_context(PUBLIC_ACCOUNT_LIST_KEY_CONTEXT)
             .track_focus(&self.public_form.list_focus)
-            .tab_index(0)
-            .tab_stop(true)
             .on_action({
                 let root = root.clone();
                 move |_: &FocusPublicAccountSearch, window, cx| {

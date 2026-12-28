@@ -1,8 +1,5 @@
 use super::*;
-use gpui::{
-    AppContext as _, Context, KeyDownEvent, KeyUpEvent, Keystroke, Render, TestAppContext,
-    VisualTestContext,
-};
+use gpui::{AppContext as _, Context, Render, TestAppContext};
 use gpui_component::Root;
 use gpui_kit::test::TestWindowExt as _;
 use wallet_ops::vault::DeviceAuthStatus;
@@ -16,17 +13,6 @@ impl Render for UnlockWindow {
             .p_4()
             .child(self.0.read(cx).render_unlock_vault(self.0.clone()))
     }
-}
-
-fn press_key(cx: &mut VisualTestContext, key: &'static str) {
-    let keystroke = Keystroke::parse(key).unwrap();
-    cx.simulate_event(KeyDownEvent {
-        keystroke: keystroke.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    // Native button activation completes on key release.
-    cx.simulate_event(KeyUpEvent { keystroke });
 }
 
 #[gpui::test]
@@ -107,7 +93,7 @@ fn unlock_device_auth_is_inside_the_password_field_and_activates_from_the_keyboa
                 "Tab from the password must reach Touch ID before password submission"
             );
         });
-        press_key(cx, key);
+        cx.update(|window, cx| window.press(key, cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
@@ -152,8 +138,8 @@ fn unlock_device_auth_is_inside_the_password_field_and_activates_from_the_keyboa
             );
             window.click("unlock-wallet-vault-touch-id", cx);
         });
-        press_key(cx, "space");
-        press_key(cx, "enter");
+        cx.update(|window, cx| window.press("space", cx));
+        cx.update(|window, cx| window.press("enter", cx));
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("unlock-wallet-vault-touch-id").is_some());
@@ -216,7 +202,7 @@ fn hardware_account_rows_open_from_the_keyboard(cx: &mut TestAppContext) {
             window.render_frame(cx);
         });
         for key in keys {
-            press_key(cx, key);
+            cx.update(|window, cx| window.press(key, cx));
         }
         assert_eq!(
             root.read_with(cx, |root, _| root.hardware_profile_unlock.error.clone())
@@ -259,7 +245,7 @@ fn hardware_account_rows_open_from_the_keyboard(cx: &mut TestAppContext) {
             window.render_frame(cx);
         });
         cx.run_until_parked();
-        press_key(cx, "enter");
+        cx.update(|window, cx| window.press("enter", cx));
         cx.run_until_parked();
         // Opening the row replaces the error, and Continue clears it.
         let acted = root.read_with(cx, |root, _| {

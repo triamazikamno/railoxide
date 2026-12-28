@@ -98,7 +98,7 @@ fn manual_lock_refused_during_wallet_deletion_is_retried_until_a_lock_succeeds(
 fn deletion_explains_separate_import_backups_without_disclosing_passphrase_wallets(
     cx: &mut gpui::TestAppContext,
 ) {
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::TestWindowExt;
     use wallet_ops::vault::WalletSoftwareContext;
 
     let directory = tempfile::tempdir().unwrap();
@@ -113,8 +113,11 @@ fn deletion_explains_separate_import_backups_without_disclosing_passphrase_walle
             root.wallet_metadata = metadata;
             root.delete_wallet_from_dialog(Arc::from("preview"), false, window, cx);
         });
+        cx.update(TestWindowExt::render_frame);
+        cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
+            assert_eq!(window.find("cancel").focused(), Some(true));
             let text = gpui_kit::base::test_support::texts(window);
             let backup = text
                 .iter()

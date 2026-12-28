@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use gpui_component::{
@@ -14,7 +14,6 @@ use gpui_component::{
 
 use broadcaster_monitor::{PeerRow, PeerSummary};
 use ui::clipboard::clipboard_with_toast;
-use ui::table::ColumnWidthSync;
 use ui::theme::{self, APP_MONO_FONT_FAMILY};
 
 /// `TableDelegate` backing the peers pane. The peer summary (connected /
@@ -36,7 +35,9 @@ impl PeersDelegate {
                 Column::new("state", "state").width(px(80.0)).movable(false),
                 Column::new("caps", "caps").width(px(140.0)).movable(false),
                 Column::new("fails", "fails").width(px(60.0)).movable(false),
-                Column::new("addr", "addr").width(px(320.0)).movable(false),
+                Column::new("addr", "addr")
+                    .min_width(px(120.0))
+                    .movable(false),
             ],
         }
     }
@@ -45,31 +46,6 @@ impl PeersDelegate {
         let mut sorted = rows;
         sorted.sort_by(|a, b| a.peer_id.cmp(&b.peer_id));
         self.rows = Arc::from(sorted);
-    }
-
-    /// Update the addr column's width. Clamped so the trailing address stays
-    /// visible even when the peers pane is very narrow.
-    pub(crate) fn set_addr_width(&mut self, width: Pixels) {
-        const MIN_ADDR_WIDTH: Pixels = px(120.0);
-        self.columns[4].width = width.max(MIN_ADDR_WIDTH);
-    }
-
-    /// Returns the addr column's current width.
-    pub(crate) const fn addr_width(&self) -> Pixels {
-        self.columns[4].width
-    }
-
-    /// Width consumed by every non-addr column plus table chrome.
-    pub(crate) fn addr_chrome(&self) -> Pixels {
-        self.columns[..4]
-            .iter()
-            .fold(px(40.0), |sum, col| sum + col.width)
-    }
-}
-
-impl ColumnWidthSync for PeersDelegate {
-    fn columns_mut(&mut self) -> &mut [Column] {
-        &mut self.columns
     }
 }
 
@@ -84,6 +60,10 @@ impl TableDelegate for PeersDelegate {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         self.columns[col_ix].clone()
+    }
+
+    fn fill_column(&self, col_ix: usize, _: &App) -> bool {
+        col_ix == 4
     }
 
     fn render_td(

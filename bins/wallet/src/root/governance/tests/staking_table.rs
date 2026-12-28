@@ -189,25 +189,6 @@ fn staking_table_actions_and_stake_disclosures_fit_at_compact_width(cx: &TestApp
     assert_eq!(viewport_bounds.size.height, STAKING_OVERVIEW_ROW_HEIGHT);
     assert!(cx.debug_bounds("staking-test-external-scrollbar").is_none());
 
-    let assert_widths = |available_width: f32, expected: [gpui::Pixels; 5]| {
-        let layout = staking_table_layout(px(available_width));
-        assert_eq!(layout.columns.len(), expected.len());
-        assert_eq!(layout.compact, available_width < 720.0);
-        for ((_, column), expected) in layout.columns.iter().zip(expected) {
-            assert_eq!(column.width, expected);
-        }
-    };
-    assert_widths(480.0, [px(76.0), px(120.0), px(88.0), px(118.0), px(224.0)]);
-    assert_widths(626.0, [px(76.0), px(120.0), px(88.0), px(118.0), px(224.0)]);
-    assert_widths(
-        719.0,
-        [px(76.0), px(120.0), px(181.0), px(118.0), px(224.0)],
-    );
-    assert_widths(
-        720.0,
-        [px(76.0), px(120.0), px(118.0), px(118.0), px(288.0)],
-    );
-
     let actions_bounds = cx
         .debug_bounds("staking-actions-content")
         .expect("staking Actions content bounds");
@@ -271,6 +252,21 @@ fn staking_table_actions_and_stake_disclosures_fit_at_compact_width(cx: &TestApp
             "{selector} bounds {bounds:?} should be vertically contained by visible viewport {viewport_bounds:?}"
         );
     }
+
+    // The hidden header still has to measure the viewport for Delegate to fill it.
+    let probe = window.root(&mut cx).expect("staking table probe");
+    let table = cx.update(|_, app| probe.read(app).table.clone());
+    let mut assert_widths = |width, delegate, actions| {
+        cx.simulate_resize(size(px(width), px(120.0)));
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            assert_eq!(table.read(app).col_width(2), Some(px(delegate)));
+            assert_eq!(table.read(app).col_width(4), Some(px(actions)));
+        });
+    };
+    assert_widths(480.0, 88.0, 224.0);
+    assert_widths(719.0, 181.0, 224.0);
+    assert_widths(720.0, 118.0, 288.0);
 }
 
 #[gpui::test]

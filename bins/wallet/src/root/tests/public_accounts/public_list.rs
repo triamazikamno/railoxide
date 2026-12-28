@@ -33,20 +33,14 @@ fn public_list_keyboard_selection_menus_and_preferences(cx: &mut TestAppContext)
     });
     cx.simulate_resize(gpui::size(gpui::px(1224.), gpui::px(900.)));
     cx.update(|window, cx| {
-        root.read(cx)
-            .public_form
-            .list_focus
-            .clone()
-            .focus(window, cx);
-        window.draw(cx).clear(cx);
-    });
-    cx.update(|window, cx| {
         use gpui::AsKeystroke;
+        let list = root.read(cx).public_form.list_focus.clone();
+        list.focus(window, cx);
+        window.press("shift-tab", cx);
+        window.press("tab", cx);
+        assert!(list.is_focused(window));
         let binding = window
-            .highest_precedence_binding_for_action_in(
-                &RenameSelectedAccount,
-                &root.read(cx).public_form.list_focus,
-            )
+            .highest_precedence_binding_for_action_in(&RenameSelectedAccount, &list)
             .unwrap();
         let formatted = gpui_component::kbd::Kbd::format(binding.keystrokes()[0].as_keystroke());
         #[cfg(target_os = "macos")]
@@ -221,7 +215,7 @@ fn public_list_keyboard_selection_menus_and_preferences(cx: &mut TestAppContext)
     );
     let sort = cx.debug_bounds("public-account-sort").unwrap();
     cx.simulate_click(sort.center(), gpui::Modifiers::none());
-    cx.simulate_keystrokes("down down down enter");
+    cx.simulate_keystrokes("end enter");
     assert_eq!(
         root.read_with(cx, |root, _| root.ui_state.public_account_sort),
         wallet_ops::settings::PublicAccountSort::Added

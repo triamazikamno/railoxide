@@ -218,20 +218,15 @@ impl StealthAccountsView {
         rows = rows.child(
             TableRow::new().child(
                 TableCell::new().col_span(2).w_full().child(
-                    div()
+                    app_button("stealth-add-token", "Add token…")
                         .track_focus(&self.add_token_focus)
-                        .tab_group()
-                        .tab_stop(false)
-                        .child(
-                            app_button("stealth-add-token", "Add token…")
-                                .debug_selector(|| "stealth-add-token".into())
-                                .ghost()
-                                .small()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_add_token(operation, window, cx);
-                                })),
-                        ),
+                        .debug_selector(|| "stealth-add-token".into())
+                        .ghost()
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_add_token(operation, window, cx);
+                        })),
                 ),
             ),
         );

@@ -658,14 +658,8 @@ fn device_auth_settings_preserve_drafts_and_follow_enrollment(cx: &mut TestAppCo
             window.render_frame(cx);
             assert!(!window.has_active_dialog(cx));
             assert_eq!(window.find(switch_id).focused(), Some(true));
+            window.press("space", cx);
         });
-        let keystroke = gpui::Keystroke::parse("space").unwrap();
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.render_frame(cx);
