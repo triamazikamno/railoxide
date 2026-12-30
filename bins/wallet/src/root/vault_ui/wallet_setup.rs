@@ -4,7 +4,7 @@ use super::*;
 impl WalletRoot {
     pub(super) fn render_wallet_setup(&self, root: Entity<Self>) -> gpui::AnyElement {
         match self.wallet_setup_mode {
-            WalletSetupMode::Choose => self.render_wallet_setup_choice(root),
+            WalletSetupMode::Choose => self.render_wallet_setup_choice(&root),
             WalletSetupMode::GeneratedReview => self.render_generated_wallet_review(root),
             WalletSetupMode::Import => self.render_import_wallet(root),
             WalletSetupMode::Hardware(device_kind) => {
@@ -13,14 +13,15 @@ impl WalletRoot {
         }
     }
 
-    fn render_wallet_setup_choice(&self, root: Entity<Self>) -> gpui::AnyElement {
+    fn render_wallet_setup_choice(&self, root: &Entity<Self>) -> gpui::AnyElement {
         let generate_root = root.clone();
         let import_root = root.clone();
-        let ledger_root = root.clone();
-        let trezor_root = root;
-        let mut body = vault_dialog_body(
-            "Generate or import a Railgun recovery phrase, or derive a Railgun wallet from a Ledger or Trezor device.",
-        );
+        let hardware = cfg!(feature = "hardware");
+        let mut body = vault_dialog_body(if hardware {
+            "Generate or import a Railgun recovery phrase, or derive a Railgun wallet from a Ledger or Trezor device."
+        } else {
+            "Generate or import a Railgun recovery phrase."
+        });
         if let Some(error) = self.render_vault_error() {
             body = body.child(error);
         }
@@ -53,34 +54,30 @@ impl WalletRoot {
                     });
                 }),
         )
-        .child(
-            app_button_base("ledger-derived-vault-wallet")
-                .outline()
-                .w_full()
-                .child(hardware_wallet_setup_button_label(
-                    HardwareDeviceKind::Ledger,
-                    "Ledger-derived wallet",
-                ))
-                .on_click(move |_event, window, cx| {
-                    ledger_root.update(cx, |root, cx| {
-                        root.choose_hardware_wallet(HardwareDeviceKind::Ledger, window, cx);
-                    });
-                }),
-        )
-        .child(
-            app_button_base("trezor-derived-vault-wallet")
-                .outline()
-                .w_full()
-                .child(hardware_wallet_setup_button_label(
-                    HardwareDeviceKind::Trezor,
-                    "Trezor-derived wallet",
-                ))
-                .on_click(move |_event, window, cx| {
-                    trezor_root.update(cx, |root, cx| {
-                        root.choose_hardware_wallet(HardwareDeviceKind::Trezor, window, cx);
-                    });
-                }),
-        )
+        .when(hardware, |body| {
+            let device_button = |id: &'static str, kind, label| {
+                let root = root.clone();
+                app_button_base(id)
+                    .outline()
+                    .w_full()
+                    .child(hardware_wallet_setup_button_label(kind, label))
+                    .on_click(move |_event, window, cx| {
+                        root.update(cx, |root, cx| {
+                            root.choose_hardware_wallet(kind, window, cx);
+                        });
+                    })
+            };
+            body.child(device_button(
+                "ledger-derived-vault-wallet",
+                HardwareDeviceKind::Ledger,
+                "Ledger-derived wallet",
+            ))
+            .child(device_button(
+                "trezor-derived-vault-wallet",
+                HardwareDeviceKind::Trezor,
+                "Trezor-derived wallet",
+            ))
+        })
         .into_any_element()
     }
 

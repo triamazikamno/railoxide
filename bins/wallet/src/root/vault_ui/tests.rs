@@ -156,6 +156,44 @@ fn unlock_device_auth_is_inside_the_password_field_and_activates_from_the_keyboa
     cx.update(|window, _| window.remove_window());
 }
 
+#[gpui::test]
+fn add_wallet_offers_device_setup_only_with_hardware_support(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    cx.update(gpui_component::init);
+    let (_host, cx) = cx.add_window_view(|window, cx| {
+        let wallet = crate::root::tests::public_accounts::fixture_root(
+            directory.path(),
+            &runtime,
+            window,
+            cx,
+        );
+        let view = cx.new(|_| UnlockWindow(wallet.clone()));
+        cx.defer_in(window, move |_, window, cx| {
+            wallet.update(cx, |root, cx| root.open_add_wallet_dialog(window, cx));
+        });
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("generate-vault-wallet");
+        window.find("import-vault-wallet");
+        for id in ["ledger-derived-vault-wallet", "trezor-derived-vault-wallet"] {
+            assert_eq!(
+                window.try_find(id).is_some(),
+                cfg!(feature = "hardware"),
+                "{id}"
+            );
+        }
+        window.remove_window();
+    });
+}
+
 #[cfg(feature = "hardware")]
 #[gpui::test]
 fn hardware_account_rows_open_from_the_keyboard(cx: &mut TestAppContext) {
