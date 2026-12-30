@@ -10,8 +10,8 @@ use std::{
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, ApplicationHandle, AssetSource, Context, Div, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window,
-    WindowOptions, div, img, prelude::FluentBuilder as _, px, rems, rgb,
+    StatefulInteractiveElement, Styled as _, StyledImage as _, Subscription, Window, WindowOptions,
+    div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
 mod drafts;
 mod enabled_sites;
@@ -1461,9 +1461,12 @@ impl Render for GatewayView {
         if self.sites_open && !connecting {
             return self.render_enabled_sites(cx);
         }
-        // Only the draft view bounds its own scroll area.
-        let draft_body = self.draft_form.is_some() && !connecting;
-        let content_id = self.content_scroll_id(connecting);
+        // The account list and draft form need a bounded viewport for their own scrolling.
+        let body_scrolls = if connecting {
+            self.picker.is_some()
+        } else {
+            self.draft_form.is_some()
+        };
         let body = self.render_wallet_body(connecting, cx);
         div()
             .id("gateway-scroll")
@@ -1516,17 +1519,14 @@ impl Render for GatewayView {
                     })
                     .child(
                         div()
-                            .id(content_id)
+                            .id(self.content_scroll_id(connecting))
                             .flex_1()
                             .min_h_0()
-                            .when(
-                                !draft_body,
-                                gpui::StatefulInteractiveElement::overflow_y_scroll,
-                            )
+                            .when(!body_scrolls, StatefulInteractiveElement::overflow_y_scroll)
                             .child(
                                 div()
-                                    .when(draft_body, |this| this.h_full().min_h_0())
-                                    .when(!draft_body, gpui::Styled::min_h_full)
+                                    .when(body_scrolls, |this| this.h_full().min_h_0())
+                                    .when(!body_scrolls, gpui::Styled::min_h_full)
                                     .flex()
                                     .flex_col()
                                     .child(body),
