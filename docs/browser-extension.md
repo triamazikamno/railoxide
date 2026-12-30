@@ -30,20 +30,40 @@ ZIP entries use `SOURCE_DATE_EPOCH` when set, otherwise the checkout's Git commi
 Times are stored in UTC at ZIP's two-second precision. Source exports without either
 timestamp and dates before 1980 use 1 January 1980, the earliest ZIP date.
 
-1. Use desktop Brave based on Chromium 120 or later. In `brave://extensions`, enable Developer mode and select **Load unpacked**.
+1. Use desktop Brave based on Chromium 130 or later. In `brave://extensions`, enable Developer mode and select **Load unpacked**.
 2. Select the absolute `target/browser-extension` directory printed by the build script.
 3. Pin **RailOxide Gateway** extension and open its action popup.
 
-For updates, rebuild, use **Load unpacked** again, extension will reload automatically.
+For updates, rebuild and click **Reload** on the extension card.
 
 ## Pair and connect
 
 Open **Browser pairing** in the desktop sidebar, above the network status pill. Turn on **Enable browser gateway** and choose the **+** action at the right of **Paired browsers**, with the tooltip **Create new pairing**. Enter the displayed 6-digit code in the browser extension.
 
-## Connect a dapp
+## Connect a DApp
 
-Choose RailOxide in the dapp's wallet selector. EIP-6963 discovery coexists with Brave Wallet by default and leaves Brave's global wallet setting under your control.
+1. Open the DApp in its own tab. In the extension, select the amber crossed-out eye next to **Settings** to open **Sites**.
+2. Check the address, then choose **Make RailOxide visible** → **Allow discovery**. This lets the DApp find the wallet without granting new account access. If the wallet doesn’t appear, reload the tab.
+3. Choose RailOxide in the DApp or select **Connect account to DApp** in **Sites**. Review the address, account and network before choosing **Connect**.
 
-For older dapps, **Use window.ethereum** and **Appear as MetaMask** are separate opt-ins, both off by default. They live with the toolbar mode behind the settings (gear) menu in the popup header. The first attempts to install RailOxide as `window.ethereum`; another wallet can prevent replacement. The second advertises MetaMask compatibility. Reload dapp pages after changing either preference.
+If you see a phishing warning, reject the request unless you know the listing is wrong.
 
-When a phishing list held by the desktop app names the site, the connection request shows a warning right below the site, for example `This site is on the MetaMask phishing list. Reject the request unless you know the listing is wrong.` The desktop app checks the site and sends the extension only the names of the lists that name it; the extension never holds a list. **Connect** stays enabled. An extension built before the warning was added shows the request without it.
+**Brave Tor windows** require **Allow in Private** under `brave://extensions` → **RailOxide Gateway** → **Details**. Reload the Tor tab after allowing discovery. Sites you save in private windows stay in your regular browser profile.
+
+For older DApps, **Settings** offers **Use window.ethereum** and **Appear as MetaMask**. Both are off by default. Another wallet can prevent RailOxide from taking over `window.ethereum`. Reload the DApp after changing either setting.
+
+## Manage site access
+
+Select the eye or globe next to **Settings** to open **Sites**. Use the site’s **⋯** menu to manage what it can see.
+
+- **Hide RailOxide** keeps the account approval. Reload or close open tabs to finish hiding the wallet. Making it visible again can reconnect the account immediately.
+- **Disconnect from DApp** revokes account access without changing visibility.
+- **Disconnect and hide…** revokes account access and hides the wallet.
+
+**Settings** → **Make RailOxide visible to all sites** lets every site detect the wallet. When you turn it off, only individually saved sites keep access. See the [privacy model](privacy-model.md#browser-extension).
+
+## Browser permissions
+
+RailOxide uses `tabs` to identify the current site and `scripting` to make the wallet available there. It needs browser access to the sites you choose and to the desktop gateway.
+
+If your browser blocks access, open **Sites** and choose **Restore site access** for saved sites or **Retry** for the gateway. If you see **Endpoint rejected**, check the gateway address and choose **Reconnect**.

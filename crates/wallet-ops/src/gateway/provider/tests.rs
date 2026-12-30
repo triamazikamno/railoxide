@@ -1,6 +1,6 @@
 use super::*;
 use crate::gateway::{GatewayAccountBalances, GatewayPublicCommand, GatewayPublicView};
-use crate::vault::{KdfParams, PublicAccountStatus, WalletSource};
+use crate::vault::{KdfParams, WalletSource};
 use local_db::{DbConfig, DbStore};
 
 mod private_view;

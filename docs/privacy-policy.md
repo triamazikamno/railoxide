@@ -1,6 +1,6 @@
 # RailOxide Privacy Policy
 
-Last updated December 25, 2026
+Last updated December 29, 2026
 
 This policy covers the [RailOxide desktop wallet](https://github.com/triamazikamno/railoxide) and its companion browser extension, RailOxide Gateway. Neither requires registration or sends usage analytics or crash reports. The wallet does not send your recovery phrase to the developers. They cannot restore your wallet for you.
 
@@ -27,7 +27,9 @@ Each service controls its own logs and retention. See the [privacy model](privac
 
 The paired extension can display balances and change network settings. If you enable **Allow unlocking**, it can also send your password and mnemonic passphrase to the desktop wallet. The browser and desktop app both store the pairing credential unencrypted. Pair only browsers you trust.
 
-Sites where the extension runs can detect its connection to the desktop wallet and, while connected, whether the wallet is locked. This includes sites you haven't authorized. The desktop wallet checks sites against downloaded phishing lists locally. You can restrict site access in your browser and revoke pairings in the desktop app.
+RailOxide is hidden by default. You can allow individual sites or all sites to find it. Those sites and their scripts can observe the desktop wallet’s connection and lock status even without account access. Trackers can use these changes to link visits across sites.
+
+The extension saves site choices in your regular browser profile, including choices made in private windows. The desktop wallet checks sites against downloaded phishing lists locally. Hiding the wallet keeps existing account approvals. You can revoke approvals and pairings in the desktop app.
 
 ## What you can remove
 

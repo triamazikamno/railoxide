@@ -1,5 +1,6 @@
 import init, { GatewayClient } from './dapp_gateway_protocol.js';
 import { configuration } from './gateway-config.js';
+import { createSites } from './gateway-sites.js';
 import { createPageBridge } from './gateway-page-bridge.js';
 import { acceptsPassword, boundedNetworkText, hasExtraKeys, invalidChainEditorOutcome, invalidChainEditorRun, invalidEditorCommand, invalidNetworkRun, invalidStateMessage, invalidUnlockView, isCredential, nativeUsdPresentation, networkOutcome, pickerDraftOpen, railgunUnavailable, uiSnapshotPresentation, unlockFollowUp, unlockTerminal } from './gateway-presentation.js';
 
@@ -41,8 +42,32 @@ async function applyView(value) {
 const pageBridge = createPageBridge({ chrome, crypto, send: command,
   sendRoom: session => MAX_BUFFERED_BYTES - session.socket.bufferedAmount,
   session: () => owner?.candidate?.established && current(owner.candidate) ? owner.candidate : null,
-  preferences: () => preferencesReady.then(() => providerPreferences),
+  preferences: () => providerPreferences,
+  allowed: async origin => { await siteReady; return sites.allowed(origin); },
+  inject: (tabId, documentId) => injectScript(tabId, documentId, 'MAIN', 'gateway-provider.js'),
+  changed: broadcastSites,
 });
+const sites = createSites({ chrome, bridge: pageBridge, changed: broadcastSites, prepare: loadPreferences,
+  endpoint: gatewayPermission, activate: activateSite });
+
+function gatewayPermission() {
+  try { return configuration(configuredEndpoint).permission; }
+  catch { return null; } // The connection screen reports invalid endpoints.
+}
+
+async function injectScript(tabId, documentId, world, file) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, documentIds: [documentId] }, files: [file], world, injectImmediately: true,
+  });
+  if (!results.some(result => result.documentId === documentId)) throw new Error('Document unavailable');
+}
+async function activateSite(tab) {
+  if (!tab.documentId) return; // Enabled sites shows the reload action until the bridge starts.
+  const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+  if (!activeTopDocument(frame)) return;
+  if (frame.documentId !== tab.documentId || webOrigin(frame.url) !== tab.origin) return;
+  await injectScript(tab.id, tab.documentId, 'ISOLATED', 'gateway-content.js');
+}
 let backoff = 1;
 let retryTimer;
 let storage = Promise.resolve();
@@ -390,6 +415,7 @@ function publishSnapshot(snapshot, authoritative = true) {
   uiSnapshot = presentation;
   updateRequestAttention(authoritative);
   broadcastSnapshot();
+  broadcastSites();
 }
 function snapshotFor(port) {
   const tab = uiSnapshot.locked ? null : tabContexts.get(port)?.tab;
@@ -397,22 +423,51 @@ function snapshotFor(port) {
   return { ...uiSnapshot, network_popover: network ? { view_id: network.view_id, context_revision: network.context_revision,
     results: [...network.results.values()] } : null, home_tab: homeTabs.get(port) ?? lastHomeTab, current_tab_origin: tab ? `${tab.origin}/` : null, current_tab_token: tab?.token ?? null };
 }
+// Site choices are browser-local and available even without a wallet session.
+function sendSites(port, tab) {
+  // A Tor tab initially has only a URL. Bind it to the verified bridge on reload.
+  if (tab && !tab.documentId) tab.documentId = pageBridge.documentId(tab.id, tab.origin);
+  const { enabled, ...policy } = sites.snapshot(tab);
+  if (enabled === null) return;
+  const current = tab && { origin: tab.origin, token: tab.token, private: tab.private,
+    enabled, ...pageBridge.status(tab) };
+  if (current && uiSnapshot.locked) current.accounts = [];
+  port.postMessage({ type: 'sites', ...policy, tab: current });
+}
+function broadcastSites() {
+  for (const [port, context] of tabContexts) {
+    try { sendSites(port, context.tab); } catch { tabContexts.delete(port); }
+  }
+}
 async function updateTab(port) {
   const context = tabContexts.get(port);
   if (!context) return;
   const revision = ++context.revision;
   context.tab = null;
+  sendSites(port, null);
   port.postMessage(snapshotFor(port));
   try {
+    if (context.windowId === null) return;
     const [tab] = await chrome.tabs.query({ active: true, windowId: context.windowId });
     if (!Number.isInteger(tab?.id)) return;
-    const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
-    if (!tabContextCurrent(port, context, revision) || !activeTopDocument(frame)) return;
-    const origin = webOrigin(frame.url);
-    if (!origin) return;
-    context.tab = { id: tab.id, documentId: frame.documentId, origin, token: crypto.randomUUID() };
+    const site = await currentSite(tab);
+    if (!site || !tabContextCurrent(port, context, revision)) return;
+    context.tab = { ...site, id: tab.id, private: tab.incognito === true, token: crypto.randomUUID() };
+    sendSites(port, context.tab);
     port.postMessage(snapshotFor(port));
   } catch { /* A closed tab or a browser page has no connect action. */ }
+}
+async function currentSite(tab) {
+  const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+  // Brave lists Tor tabs but cannot look up their frames by tab ID alone.
+  // The committed tab URL can identify a choice, never authorize injection.
+  if (!frame && tab.incognito) {
+    const origin = tab.url && webOrigin(tab.url);
+    return origin && { origin };
+  }
+  if (!activeTopDocument(frame)) return null;
+  const origin = webOrigin(frame.url);
+  return origin && { origin, documentId: frame.documentId };
 }
 // Whether `context` is still the port's context and `revision` its latest lookup.
 function tabContextCurrent(port, context, revision) {
@@ -426,32 +481,51 @@ function webOrigin(href) {
   const url = new URL(href);
   return ['http:', 'https:'].includes(url.protocol) ? url.origin : null;
 }
-function updateTabs() {
-  for (const port of tabContexts.keys()) void updateTab(port);
+function updateTabs(matches) {
+  for (const [port, context] of tabContexts) if (matches(context)) void updateTab(port);
 }
-chrome.tabs?.onActivated?.addListener(updateTabs);
-chrome.webNavigation.onCommitted.addListener(event => { if (event.frameId === 0) updateTabs(); });
-chrome.tabs?.onRemoved?.addListener(updateTabs);
+chrome.tabs?.onActivated?.addListener(event => updateTabs(context => context.windowId === event.windowId));
+// Unrelated navigations must not invalidate a confirmation in another tab.
+// While a lookup is pending we do not yet know which document it will find.
+function refreshDocument(tabId) {
+  updateTabs(context => !context.tab || context.tab.id === tabId);
+}
+chrome.webNavigation.onCommitted.addListener(event => { if (event.frameId === 0) refreshDocument(event.tabId); });
+chrome.tabs?.onRemoved?.addListener(refreshDocument);
 function purgeSnapshot(authoritative = true, walletTransition = false) {
   publishSnapshot({ wallet_transition: walletTransition, type: 'ui_snapshot', version: 1, generation: 0, locked: true, accounts: [], pending_connects: [], pending_requests: [] }, authoritative);
 }
+const trustedStorage = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 const ready = Promise.all([
-  chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+  trustedStorage,
   init({ module_or_path: chrome.runtime.getURL('dapp_gateway_protocol_bg.wasm') }),
 ]);
-const preferencesReady = ready.then(() => stored(async () => {
-  const saved = await chrome.storage.local.get('gatewayPreferences');
+// Page discovery must not wait for the desktop protocol or toolbar initialization.
+let earlyPreferences;
+function loadPreferences() {
+  earlyPreferences ??= trustedStorage.then(() => stored(async () => {
+    const saved = await chrome.storage.local.get('gatewayPreferences');
+    providerPreferences = providerPreferencesFrom(saved.gatewayPreferences);
+    configuredEndpoint = saved.gatewayPreferences?.endpoint ?? '';
+    return saved;
+  })).catch(error => {
+    earlyPreferences = null; // A transient read failure must not poison future admissions.
+    throw error;
+  });
+  return earlyPreferences;
+}
+const siteReady = sites.initialize();
+const preferencesReady = Promise.all([ready, loadPreferences()]).then(async ([, saved]) => {
   lastHomeTab = saved.gatewayPreferences?.home_tab === 'private' ? 'private' : 'public';
   for (const port of ports) homeTabs.set(port, lastHomeTab);
   publishSnapshot(uiSnapshot, false);
-  providerPreferences = providerPreferencesFrom(saved.gatewayPreferences);
   const savedView = saved.gatewayPreferences?.view === 'sidepanel' ? 'sidepanel' : 'popup';
   try {
     await applyView(savedView);
     view = savedView;
   } catch { viewError = true; }
   publish(status);
-}));
+});
 void preferencesReady.catch(() => { viewError = true; publish(status); });
 // Queue storage operations across owners. A new owner's load cannot race an old write.
 function stored(action) {
@@ -621,13 +695,21 @@ function trackUnlockOwner(message, next) {
   if (message.response_to === unlockOwner.id && next.attempt_id !== unlockOwner.id) clearUnlockOwner();
   else if (next.attempt_id === unlockOwner.id) unlockOwner.waiting = false;
 }
+// The desktop uses its selected enabled EVM chain for sites without a grant.
+function selectedChain(snapshot) {
+  const selected = snapshot.public_view?.selected_chain;
+  return snapshot.chains?.find(chain => chain.id === selected)?.id;
+}
 function receiveUiSnapshot(session, message) {
   // Invalid pricing rejects the whole snapshot. An invalid network view only withdraws network control.
   const nativeUsd = nativeUsdPresentation(message);
   if (nativeUsd === null) return;
   if (message.generation !== session.generation || message.locked !== session.locked) return;
   const snapshot = uiSnapshotPresentation(message, nativeUsd);
-  if (snapshot) publishSnapshot(snapshot);
+  if (!snapshot) return;
+  // The first unlocked snapshot establishes the selection for this generation.
+  if (!uiSnapshot.locked && selectedChain(snapshot) !== selectedChain(uiSnapshot)) session.selectionRevision += 1;
+  publishSnapshot(snapshot);
 }
 // Generations never go back, and a generation keeps its lock state.
 function staleState(session, message) {
@@ -710,7 +792,7 @@ function acceptableFrame(session, data) {
 function attempt(discovery, endpoint) {
   return new Promise(resolve => {
     const session = { discovery, client: null, socket: null, established: false, clientInfoSent: false,
-      generation: -1, locked: null, queued: 0, chain: Promise.resolve(), finish: resolve };
+      generation: -1, selectionRevision: 0, locked: null, queued: 0, chain: Promise.resolve(), finish: resolve };
     discovery.candidate = session;
     try {
       const socket = new WebSocket(endpoint);
@@ -775,7 +857,7 @@ async function connect(code = null) {
     try {
       config = applyGatewayPreferences(saved.gatewayPreferences);
       publish('connecting');
-      if (config.permission && !await chrome.permissions.contains({ origins: [config.permission] })) {
+      if (config.permission && !await sites.hasAccess(config.permission)) {
         failed(discovery, 'config_failed');
         return;
       }
@@ -796,7 +878,10 @@ function readGatewayStorage(discovery) {
 // An unusable endpoint throws.
 function applyGatewayPreferences(preferences) {
   const config = configuration(preferences?.endpoint ?? '');
-  configuredEndpoint = config.value;
+  if (configuredEndpoint !== config.value) {
+    configuredEndpoint = config.value;
+    void sites.refresh();
+  }
   providerPreferences = providerPreferencesFrom(preferences);
   return config;
 }
@@ -816,7 +901,7 @@ function saveEndpoint(config, code = null) {
 async function persistEndpoint(config, code, expected) {
   await ready;
   if (epoch !== expected) return;
-  if (config.permission && !await chrome.permissions.contains({ origins: [config.permission] })) {
+  if (config.permission && !await sites.hasAccess(config.permission)) {
     if (epoch === expected) publish('config_failed');
     return;
   }
@@ -869,9 +954,24 @@ chrome.runtime.onConnect.addListener(port => {
       updateRequestAttention();
       return;
     }
-    if (message.type === 'tab_context' && Number.isInteger(message.window_id) && message.window_id >= 0) {
+    if (message.type === 'tab_context' && (message.window_id === null || (Number.isInteger(message.window_id) && message.window_id >= 0))) {
       tabContexts.set(port, { windowId: message.window_id, tab: null, revision: 0 });
       void updateTab(port);
+      return;
+    }
+    if (message.type === 'sites') {
+      const context = tabContexts.get(port);
+      if (message.action === 'reload') {
+        const tab = context?.tab;
+        if (tab && tab.token === message.token) {
+          port.postMessage({ type: 'reload_site', tab_id: tab.id, token: tab.token });
+        }
+        return;
+      }
+      if (context) void sites.command(message, context.tab, port).then(notice => {
+        if (!notice || !ports.has(port)) return;
+        try { port.postMessage({ type: 'site_notice', notice }); } catch { /* The requesting view closed. */ }
+      });
       return;
     }
     if (message.type === 'unlock') {
@@ -1028,11 +1128,25 @@ chrome.runtime.onConnect.addListener(port => {
           }
           value = { type: 'draft', command };
         }
-      } else if (['revoke_permission', 'reissue_permission'].includes(input.type) &&
-          uiSnapshot.permissions?.some(permission => permission.permission_id === input.permission_id)) {
+      } else if (['revoke_permission', 'reissue_permission', 'forget_site'].includes(input.type)) {
+        const grant = uiSnapshot.permissions?.find(permission => permission.permission_id === input.permission_id);
+        if (!grant) return;
         value = { type: input.type, permission_id: input.permission_id };
-        if (input.type === 'reissue_permission') {
-          if (!uiSnapshot.accounts.some(account => account.uuid === input.public_account_uuid)) return;
+        if (input.type === 'forget_site') {
+          // Both decisions run in this turn, even if another view won the prompt race.
+          const policy = sites.snapshot(null);
+          const origin = webOrigin(grant.origin);
+          if (policy.busy || !policy.origins.includes(origin)) {
+            port.postMessage({ ...snapshotFor(port), ui_error: 'Site access is changing. Review the site and try again.' });
+            return;
+          }
+          void sites.command({ action: 'remove', origin }, null, port);
+          value.type = 'revoke_permission';
+        } else if (input.type === 'reissue_permission') {
+          if (!uiSnapshot.chains?.some(chain => chain.id === grant.chain_id)) return;
+          const eligible = account => account.uuid === input.public_account_uuid &&
+            (account.chain_id == null || account.chain_id === grant.chain_id);
+          if (!uiSnapshot.accounts.some(eligible) && !uiSnapshot.public_view?.other_chain_accounts?.some(eligible)) return;
           value.public_account_uuid = input.public_account_uuid;
         }
       } else if (input.type === 'connect_tab') {

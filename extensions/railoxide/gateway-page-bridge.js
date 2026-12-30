@@ -20,12 +20,12 @@ const failure = code => ({ code, message: ({ 4100: 'Wallet access unavailable.',
 function webOrigin(url) {
   if (typeof url !== 'string') return null;
   try {
-    const origin = new URL(url).origin;
-    return origin.startsWith('https://') || origin.startsWith('http://') ? origin : null;
+    const parsed = new URL(url);
+    return ['https:', 'http:'].includes(parsed.protocol) ? parsed.origin : null;
   } catch { return null; }
 }
 
-const nonNegativeInteger = value => Number.isInteger(value) && value >= 0;
+const nonNegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
 const nonEmptyString = value => typeof value === 'string' && value !== '';
 const knownCode = (code, codes, fallback) => codes.includes(code) ? code : fallback;
 // Approval and account requests outlast a provider state change.
@@ -44,19 +44,23 @@ const paramsFit = params => {
 // Native registration errors have no request owner.
 const isRegistrationFailure = message => message.request_id === '' && message.document_generation === 0 &&
   Object.hasOwn(message, 'error');
-const generationMoved = (doc, message) => doc.documentGeneration >= 0 &&
-  (message.document_generation !== doc.documentGeneration || message.generation !== doc.generation);
+const currentGeneration = (doc, message) =>
+  message.document_generation === doc.documentGeneration && message.generation === doc.generation;
 
-// A web URL's document must have that URL's origin: a sandboxed document at a site's URL has an
-// opaque one. Non-web documents, such as about:blank with its parent's origin, are left to attestation.
+function staleCode(doc, previous) {
+  if (doc.owner.locked) return 4100;
+  return previous.generation === doc.generation ? doc.invalidationCode : -32002;
+}
+
+// Sandboxed pages can have opaque origins. Related URLs can inherit an origin without being web URLs.
 function senderOriginMatches(sender) {
   const urlOrigin = webOrigin(sender.url);
-  return urlOrigin === null || sender.origin === urlOrigin;
+  return urlOrigin !== null && sender.origin === urlOrigin;
 }
 
 // The port was opened by this extension's content script in a live document of a tab.
 function trustedSender(sender, extensionId) {
-  return sender?.id === extensionId && nonNegativeInteger(sender.tab?.id) && nonNegativeInteger(sender.frameId) &&
+  return sender?.id === extensionId && nonNegativeInteger(sender.tab?.id) && sender.frameId === 0 &&
     nonEmptyString(sender.documentId) && nonEmptyString(sender.url) && senderOriginMatches(sender);
 }
 
@@ -69,11 +73,16 @@ function acceptableState(message, doc, expected) {
 }
 
 // The page's reply to a pending request the desktop answered.
-function providerReply(id, message, doc) {
-  if (message.generation !== doc.generation || message.document_generation !== doc.documentGeneration) {
-    return { type: 'response', id, error: failure(-32002) };
+function providerReply({ id, method, selectionRevision }, message, doc) {
+  if (!currentGeneration(doc, message)) {
+    if (method === 'eth_accounts' && !doc.accounts.length) return { type: 'response', id, result: [] };
+    return { type: 'response', id, error: failure(staleCode(doc, message)) };
   }
   if (Object.hasOwn(message, 'error')) return { type: 'response', id, error: message.error };
+  // A query can precede the first state that tells us the site has its own chain.
+  if (!doc.accounts.length && selectionRevision !== undefined && selectionRevision !== doc.owner.selectionRevision) {
+    return { type: 'response', id, error: failure(-32002) };
+  }
   if (Object.hasOwn(message, 'result')) return { type: 'response', id, result: message.result };
   return { type: 'response', id, error: failure(4900) };
 }
@@ -82,7 +91,7 @@ function providerReply(id, message, doc) {
 function attestedOrigin(frame, doc) {
   const origin = webOrigin(frame?.url);
   if (!frame || frame.documentId !== doc.browserDocument || frame.documentLifecycle !== 'active') return null;
-  return origin !== null && (doc.url === null || origin === doc.url) ? origin : null;
+  return origin === doc.url ? origin : null;
 }
 
 // Whether a navigation event in the document's tab leaves the document in place.
@@ -93,11 +102,26 @@ function survivesNavigation(doc, event, committed) {
     event.documentLifecycle === 'active';
 }
 
-export function createPageBridge({ chrome, crypto, send, sendRoom, session, preferences }) {
+function endPort(port, type) {
+  try { port.postMessage({ type }); } catch { /* Already disconnected. */ }
+  port.disconnect();
+}
+
+export function createPageBridge({ chrome, crypto, send, sendRoom, session, preferences, allowed, inject, changed }) {
   const documents = new Map();
+  let paused;
+  let resume;
   let totalPending = 0;
   let attesting = 0;
-  const post = (doc, value) => { try { doc.port.postMessage(value); } catch { close(doc); } };
+  function post(doc, value) {
+    // Defer lock/reset notifications and local replies as well as native
+    // results while a browser permission change is being checked.
+    if (paused && live(doc)) {
+      void paused.then(() => { if (live(doc)) post(doc, value); });
+      return;
+    }
+    try { doc.port.postMessage(value); } catch { close(doc); }
+  }
   function failPending(doc, code, ordinaryOnly = false) {
     for (const [id, pending] of doc.pending) {
       if (ordinaryOnly && survivesInvalidation(pending.method)) continue;
@@ -110,7 +134,9 @@ export function createPageBridge({ chrome, crypto, send, sendRoom, session, pref
     failPending(doc, code);
     doc.generation = -1;
     doc.documentGeneration = -1;
+    doc.accounts = [];
     post(doc, { type: 'reset', error: failure(code) });
+    changed();
   }
   function unregister(doc) {
     if (doc.owner && doc.owner === session()) {
@@ -118,45 +144,54 @@ export function createPageBridge({ chrome, crypto, send, sendRoom, session, pref
     }
     doc.owner = null;
   }
-  function close(doc) {
+  function close(doc, outcome = 'refused') {
     if (!documents.delete(doc.port)) return;
     unregister(doc);
-    purge(doc, 4900);
-    doc.port.disconnect();
+    if (doc.admitted) {
+      failPending(doc, 4900);
+      changed();
+    }
+    endPort(doc.port, outcome);
   }
-  async function attest(doc, expected) {
+  function live(doc) {
+    return documents.get(doc.port) === doc;
+  }
+  async function attest(doc) {
     if (attesting >= 1280) throw new Error('Browser attestation capacity exceeded.');
     attesting += 1;
     let frame;
     try {
       frame = await chrome.webNavigation.getFrame({ tabId: doc.tabId, frameId: doc.frameId, documentId: doc.browserDocument });
     } finally { attesting -= 1; }
-    if (documents.get(doc.port) !== doc || session() !== expected) return false;
+    while (paused) await paused;
+    if (!live(doc)) return false;
     const origin = attestedOrigin(frame, doc);
     if (origin === null) {
       close(doc);
       return false;
     }
-    // A content port's sender URL can predate same-document navigation.
-    if (doc.url === null) doc.url = origin;
     return true;
   }
   async function register(doc) {
     const expected = session();
-    if (!expected || doc.registering || doc.owner) return;
+    if (!expected || doc.owner) return;
+    if (doc.registering) return;
     doc.registering = true;
     try {
-      if (!await attest(doc, expected)) return;
+      if (!await attest(doc)) return;
+      if (!live(doc) || session() !== expected) return;
       doc.registrationFailure = null;
       doc.id = crypto.randomUUID();
       doc.owner = expected;
+      doc.published = null;
       doc.generation = -1;
       doc.documentGeneration = -1;
       send(expected, { type: 'register_document', version: 1, document: doc.id, url: doc.url });
-    } catch { close(doc); }
+      changed();
+    } catch { close(doc, 'retry'); }
     finally {
       doc.registering = false;
-      if (documents.get(doc.port) === doc && session() && session() !== expected) void register(doc);
+      if (live(doc) && session() !== expected) void register(doc);
     }
   }
   // The error code that refuses a page request now, or null to forward it.
@@ -170,19 +205,28 @@ export function createPageBridge({ chrome, crypto, send, sendRoom, session, pref
   // Includes requests awaiting browser attestation. Desktop admission remains authoritative.
   const atCapacity = doc => doc.pending.size >= 128 || totalPending >= 1024 || attesting >= 1280;
   async function forward(doc, expected, requestId, pending, params) {
-    if (!await attest(doc, expected) || doc.owner !== expected || doc.pending.get(requestId) !== pending) return;
+    // The worker can see a switch before the paused page receives it.
+    const published = doc.published;
+    if (!await attest(doc) || session() !== expected) return;
+    if (doc.owner !== expected || doc.pending.get(requestId) !== pending) return;
+    // Only local queries ask for current state. Remote reads and approvals belong to the published scope.
+    const stale = published && !local.has(pending.method) && !currentGeneration(doc, published);
     // A send that overflows the socket buffer ends the session for every tab, so refuse only this request.
-    if (sendRoom(expected) < MAX_REQUEST_BYTES) {
+    if (stale || sendRoom(expected) < MAX_REQUEST_BYTES) {
       doc.pending.delete(requestId);
       totalPending -= 1;
-      post(doc, { type: 'response', id: pending.id, error: failure(-32005) });
+      post(doc, { type: 'response', id: pending.id, error: failure(stale ? staleCode(doc, published) : -32005) });
       return;
+    }
+    // Default-chain changes leave an unconnected document's generation untouched.
+    if (pending.method === 'eth_chainId' || pending.method === 'net_version') {
+      pending.selectionRevision = expected.selectionRevision;
     }
     send(expected, { type: 'provider_request', version: 1, document: doc.id, request_id: requestId,
       method: pending.method, params });
   }
-  function request(port, doc, message) {
-    if (documents.get(port) !== doc || !validRequest(message)) return;
+  function request(doc, message) {
+    if (!live(doc) || !validRequest(message)) return;
     const expected = session();
     const params = message.params === undefined ? [] : message.params;
     const code = refusal(doc, message.method, params, expected);
@@ -194,55 +238,115 @@ export function createPageBridge({ chrome, crypto, send, sendRoom, session, pref
     const pending = { id: message.id, method: message.method };
     doc.pending.set(requestId, pending);
     totalPending += 1;
-    void forward(doc, expected, requestId, pending, params).catch(() => close(doc));
+    void forward(doc, expected, requestId, pending, params).catch(() => close(doc, 'retry'));
+  }
+  // The isolated script stays silent until admission. No desktop session is needed.
+  async function admit(doc, loaded = false) {
+    while (paused) await paused;
+    if (!await allowed(doc.url)) return close(doc);
+    const options = await preferences();
+    if (!await attest(doc) || !live(doc)) return;
+    if (!loaded && !await startProvider(doc)) return;
+    while (paused) await paused;
+    if (!live(doc)) return;
+    doc.admitted = true;
+    await register(doc);
+    if (!live(doc)) return;
+    post(doc, { type: 'admitted' });
+    post(doc, { type: 'preferences', uuid: crypto.randomUUID(), ...options });
+    changed();
+  }
+  async function startProvider(doc) {
+    // Brave's Tor profile supports document attestation, but executeScript
+    // requires a tab-only lookup that fails even with a valid document ID.
+    const needsLauncher = doc.port.sender.tab.incognito &&
+      !await chrome.webNavigation.getFrame({ tabId: doc.tabId, frameId: 0 });
+    while (paused) await paused;
+    if (!live(doc)) return false;
+    if (needsLauncher) {
+      doc.loadingProvider = true;
+      post(doc, { type: 'load_provider' });
+      return false;
+    }
+    await inject(doc.tabId, doc.browserDocument);
+    return true;
+  }
+  function fromContent(doc, message) {
+    if (doc.admitted) return request(doc, message);
+    if (!doc.loadingProvider) return;
+    doc.loadingProvider = false;
+    if (message?.type !== 'provider_loaded') return close(doc, 'retry');
+    void admit(doc, true).catch(() => close(doc, 'retry'));
   }
   function connect(port) {
     const sender = port.sender;
     if (port.name !== 'gateway-provider-v1') return false;
-    if (!trustedSender(sender, chrome.runtime.id) || documents.size >= 256) { port.disconnect(); return true; }
-    const doc = { port, tabId: sender.tab.id, frameId: sender.frameId, browserDocument: sender.documentId,
-      url: null, pending: new Map(), owner: null, generation: -1, documentGeneration: -1, sequence: 0, registering: false, registrationFailure: null };
-    documents.set(port, doc);
-    port.onDisconnect.addListener(() => close(doc));
-    port.onMessage.addListener(message => request(port, doc, message));
-    void Promise.resolve(preferences()).then(value => {
-      if (documents.get(port) === doc) post(doc, { type: 'preferences', ...value });
-    }).catch(() => close(doc));
-    post(doc, { type: 'reset', error: failure(4900) });
-    void register(doc);
+    if (sender?.documentLifecycle === 'prerender') endPort(port, 'defer');
+    else if (!trustedSender(sender, chrome.runtime.id)) endPort(port, 'refused');
+    else if (documents.size >= 256) endPort(port, 'retry');
+    else {
+      const doc = { port, tabId: sender.tab.id, frameId: sender.frameId, browserDocument: sender.documentId,
+        url: sender.origin, pending: new Map(), owner: null, generation: -1, documentGeneration: -1, sequence: 0,
+        admitted: false, accounts: [], registering: false, registrationFailure: null };
+      documents.set(port, doc);
+      port.onDisconnect.addListener(() => close(doc));
+      port.onMessage.addListener(message => fromContent(doc, message));
+      void admit(doc).catch(() => close(doc, 'retry'));
+    }
     return true;
   }
-  function receiveState(expected, doc, message) {
-    if (!acceptableState(message, doc, expected)) return;
-    if (generationMoved(doc, message)) {
-      failPending(doc, knownCode(message.invalidation_code, [4100, 4900, 4901, -32002], -32002), true);
+  function applyState(doc, message) {
+    if (!currentGeneration(doc, message)) {
+      doc.invalidationCode = knownCode(message.invalidation_code, [4100, 4900, 4901, -32002], -32002);
+      if (doc.documentGeneration >= 0) failPending(doc, doc.invalidationCode, true);
     }
     doc.generation = message.generation;
     doc.documentGeneration = message.document_generation;
-    post(doc, { type: 'state', accounts: message.accounts, chainId: message.chain_id });
+    doc.accounts = message.accounts;
+    doc.chainAvailable = message.chain_id !== null;
+    changed();
   }
   function receiveResponse(doc, message) {
-    // Retire this logical document without disconnecting the content port and triggering retries.
-    if (isRegistrationFailure(message)) {
-      const code = knownCode(message.error?.code, [4100, 4900, 4901, -32002, -32005], 4900);
-      doc.registrationFailure = code;
-      doc.owner = null;
-      purge(doc, code);
-      return;
-    }
     const pending = doc.pending.get(message.request_id);
     if (!pending) return;
     doc.pending.delete(message.request_id);
     totalPending -= 1;
-    post(doc, providerReply(pending.id, message, doc));
+    post(doc, providerReply(pending, message, doc));
   }
   function receive(expected, message) {
     if (expected !== session()) return;
+    if (message.generation !== expected.generation || !nonNegativeInteger(message.document_generation)) return;
     const doc = [...documents.values()].find(value => value.id === message.document && value.owner === expected);
-    if (!doc || message.generation !== expected.generation ||
-        !Number.isSafeInteger(message.document_generation) || message.document_generation < 0) return;
-    if (message.type === 'provider_state') receiveState(expected, doc, message);
-    else if (message.type === 'provider_response') receiveResponse(doc, message);
+    if (!doc) return;
+    // Permission checks pause page delivery, never the revocation of authority.
+    if (message.type === 'provider_state') {
+      if (!acceptableState(message, doc, expected)) return;
+      applyState(doc, message);
+    } else if (isRegistrationFailure(message)) {
+      // Retire the rejected registration now. Only its page notifications wait for resume.
+      doc.registrationFailure = knownCode(message.error?.code, [4100, 4900, 4901, -32002, -32005], 4900);
+      doc.owner = null;
+      return purge(doc, doc.registrationFailure);
+    }
+    deliver(doc, message);
+  }
+  function deliver(doc, message) {
+    if (paused) {
+      void paused.then(() => deliver(doc, message));
+      return;
+    }
+    if (!live(doc) || doc.id !== message.document) return;
+    if (!doc.owner || doc.owner !== session()) return;
+    // Drop superseded disclosures, but settle terminal replies exactly once.
+    if (message.type === 'provider_response') receiveResponse(doc, message);
+    else if (message.type === 'provider_state' && currentGeneration(doc, message)) {
+      doc.published = { generation: message.generation, document_generation: message.document_generation };
+      post(doc, { type: 'state', accounts: message.accounts, chainId: message.chain_id });
+    }
+  }
+  function admittedDocument(tabId, documentId, origin) {
+    return [...documents.values()].find(doc => doc.admitted && doc.tabId === tabId &&
+      doc.browserDocument === documentId && doc.url === origin);
   }
   function navigation(event, committed = false) {
     for (const doc of documents.values()) {
@@ -254,26 +358,55 @@ export function createPageBridge({ chrome, crypto, send, sendRoom, session, pref
   chrome.webNavigation.onReferenceFragmentUpdated.addListener(navigation);
   return {
     connect, receive,
+    documentId(tabId, origin) {
+      return [...documents.values()].find(doc => doc.admitted && doc.tabId === tabId && doc.url === origin)?.browserDocument;
+    },
+    origins() { return [...new Set([...documents.values()].map(doc => doc.url))]; },
+    restrict(keep) {
+      for (const doc of documents.values()) if (!keep(doc.url)) close(doc);
+    },
+    pause() {
+      if (!paused) paused = new Promise(resolve => { resume = resolve; });
+    },
+    resume() {
+      paused = null;
+      resume?.();
+    },
+    status(tab) {
+      const doc = tab && admittedDocument(tab.id, tab.documentId, tab.origin);
+      const registered = Boolean(doc?.owner && doc.owner === session());
+      // A disabled grant chain preserves the address but disconnects the provider.
+      return { loaded: Boolean(doc), registered, accounts: registered && doc.chainAvailable ? doc.accounts : [] };
+    },
     async connectTab(tabId, documentId, origin, stillCurrent) {
       const expected = session();
-      const doc = [...documents.values()].find(value => value.tabId === tabId && value.frameId === 0 &&
-        value.browserDocument === documentId && value.url === origin && value.owner === expected);
-      if (!expected || !doc) return false;
-      if (!await attest(doc, expected) || !stillCurrent() || doc.owner !== expected) return false;
+      const doc = admittedDocument(tabId, documentId, origin);
+      if (!expected || doc?.owner !== expected) return false;
+      if (!await attest(doc) || session() !== expected) return false;
+      if (!stillCurrent() || doc.owner !== expected) return false;
       send(expected, { type: 'public_view', version: 1, generation: expected.generation,
         command: { type: 'connect_tab', document: doc.id } });
       return true;
     },
-    authenticated() { for (const doc of documents.values()) void register(doc); },
-    retire() { for (const doc of documents.values()) { unregister(doc); purge(doc, 4900); } },
-    lockState(locked, generationChanged = false) {
+    authenticated() {
+      for (const doc of documents.values()) if (doc.admitted) void register(doc);
+    },
+    retire() {
       for (const doc of documents.values()) {
-        if (locked || generationChanged) {
-          failPending(doc, locked ? 4100 : -32002, true);
-          doc.generation = -1;
-          post(doc, { type: 'state', accounts: [], chainId: null });
-        }
+        unregister(doc);
+        if (doc.admitted) purge(doc, 4900);
       }
+    },
+    lockState(locked, generationChanged = false) {
+      if (!locked && !generationChanged) return;
+      for (const doc of documents.values()) {
+        if (!doc.admitted) continue;
+        failPending(doc, locked ? 4100 : -32002, true);
+        doc.generation = -1;
+        doc.accounts = [];
+        post(doc, { type: 'state', accounts: [], chainId: null });
+      }
+      changed();
     },
   };
 }

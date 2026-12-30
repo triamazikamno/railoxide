@@ -248,6 +248,14 @@ fn scoped_grant_pauses_on_wallet_change_global_grant_survives_and_lock_purges() 
         now,
     );
     assert_eq!(prompt(&waiting)["wrong_wallet"], true);
+    let grants = snapshot(&waiting)["permissions"].as_array().unwrap();
+    assert_eq!(grants.len(), 2);
+    for grant in grants {
+        assert_eq!(
+            grant["different_wallet"],
+            grant["account_uuid"] == scoped.public_account_uuid
+        );
+    }
     assert!(
         !prompt(&waiting)["accounts"]
             .as_array()
@@ -324,17 +332,22 @@ fn ui_snapshot_lists_active_accounts_of_the_unlocked_wallet_and_clears_them_on_l
             false,
         )
         .unwrap();
-    let mut inactive = provider
+    let peer = PeerId::from_bytes([1; 16]);
+    let origin =
+        RpcOrigin::dapp(alloy::hex::encode(peer.to_bytes()), "https://app.invalid/").unwrap();
+    let retired = provider
         .store
-        .import_public_account(
-            PASSWORD,
-            &view,
-            "0x0000000000000000000000000000000000000000000000000000000000000006",
-            Some("Retired public"),
-            false,
-        )
+        .add_derived_public_account(PASSWORD, &view, None)
         .unwrap();
-    inactive.status = PublicAccountStatus::Inactive;
+    let id = &retired.public_account_uuid;
+    provider
+        .store
+        .grant_gateway_permission(&view, &origin, id, 10)
+        .unwrap();
+    let inactive = provider
+        .store
+        .deactivate_derived_public_account(&view, id)
+        .unwrap();
     let mut wallet = state(&view);
     wallet.public_accounts = vec![active.clone(), inactive];
     wallet.public_view = GatewayPublicView {
@@ -348,7 +361,6 @@ fn ui_snapshot_lists_active_accounts_of_the_unlocked_wallet_and_clears_them_on_l
         }],
         ..GatewayPublicView::default()
     };
-    let peer = PeerId::from_bytes([1; 16]);
     let draft = |peer_id: String, id: &str| crate::gateway::GatewayDraftView {
         peer_id,
         draft_id: id.into(),
@@ -401,6 +413,9 @@ fn ui_snapshot_lists_active_accounts_of_the_unlocked_wallet_and_clears_them_on_l
     provider.update_wallet(wallet.clone(), 2);
     provider.push_ui(1);
     let unlocked = messages(&mut provider);
+    let grant = &snapshot(&unlocked)["permissions"][0];
+    assert_eq!(grant["account_uuid"], *id);
+    assert_eq!(grant["different_wallet"], false);
     let mut expected = wallet.public_view.clone();
     expected.drafts = vec![mine];
     assert_eq!(
@@ -438,6 +453,8 @@ fn ui_snapshot_lists_active_accounts_of_the_unlocked_wallet_and_clears_them_on_l
 
 #[test]
 fn public_view_commands_preserve_selection_and_scope_permission_edits_to_the_peer() {
+    use crate::vault::{ExecutorOperationId, ExecutorPublicAccountSource, PublicAccountSource};
+
     let (path, mut provider, view) = fixture();
     let peer = PeerId::from_bytes([8; 16]);
     let other_peer = PeerId::from_bytes([9; 16]);
@@ -457,7 +474,16 @@ fn public_view_commands_preserve_selection_and_scope_permission_edits_to_the_pee
         )
         .unwrap();
     let mut wallet = state(&view);
-    wallet.public_accounts = vec![first.clone(), second.clone()];
+    let stealth = |chain_id| PublicAccountMetadata {
+        public_account_uuid: format!("stealth-{chain_id}"),
+        source: PublicAccountSource::ExecutorDerived(ExecutorPublicAccountSource {
+            chain_id,
+            index: 0,
+            operation: ExecutorOperationId::random().unwrap(),
+        }),
+        ..first.clone()
+    };
+    wallet.public_accounts = vec![first.clone(), second.clone(), stealth(1), stealth(10)];
     wallet.public_view.selected_account = Some(first.public_account_uuid.clone());
     wallet.public_view.selected_chain = Some(1);
     provider.update_wallet(wallet, 2);
@@ -491,10 +517,16 @@ fn public_view_commands_preserve_selection_and_scope_permission_edits_to_the_pee
         Some(first.public_account_uuid.as_str())
     );
     let permission = provider.permissions()[0].clone();
-    assert_eq!(
-        serde_json::to_value(provider.ui(2)).unwrap()["permissions"],
-        json!([])
-    );
+    let mine = serde_json::to_value(provider.ui(1)).unwrap();
+    assert_eq!(mine["accounts"].as_array().unwrap().len(), 3);
+    assert_eq!(mine["accounts"][2]["chain_id"], 1);
+    let other_chains = &mine["public_view"]["other_chain_accounts"];
+    assert_eq!(other_chains.as_array().unwrap().len(), 1);
+    assert_eq!(other_chains[0]["uuid"], "stealth-10");
+    assert_eq!(other_chains[0]["chain_id"], 10);
+    let theirs = serde_json::to_value(provider.ui(2)).unwrap();
+    assert_eq!(theirs["permissions"], json!([]));
+    assert!(theirs["public_view"]["other_chain_accounts"].is_null());
 
     for (caller, generation) in [(other_peer, 2), (peer, 1)] {
         provider.public_command(

@@ -252,6 +252,37 @@ impl DappProvider {
             self.outbox.push((session, Delivery::control(message)));
         }
     }
+    fn ui_accounts(
+        &self,
+        permissions: &[crate::gateway::GatewaySitePermission],
+    ) -> (Vec<GatewayAccountChoice>, Vec<GatewayAccountChoice>) {
+        let mut home = Vec::new();
+        let mut other = Vec::new();
+        if let Some(view) = &self.wallet.view {
+            for account in self
+                .wallet
+                .public_accounts
+                .iter()
+                .filter(|account| account.is_active_for_wallet(view.wallet_id()))
+            {
+                if self
+                    .wallet
+                    .public_view
+                    .selected_chain
+                    .is_none_or(|chain| account.is_available_on_chain(chain))
+                {
+                    home.push(GatewayAccountChoice::from(account));
+                } else if permissions
+                    .iter()
+                    .any(|grant| account.is_available_on_chain(grant.chain_id))
+                {
+                    other.push(GatewayAccountChoice::from(account));
+                }
+            }
+        }
+        (home, other)
+    }
+
     pub(super) fn ui(&self, session: u64) -> GatewayServerMessage {
         let accounts = if self
             .pending
@@ -275,32 +306,12 @@ impl DappProvider {
             GatewayConnectPrompt {
                 request_id: pending.approval_id.clone(), url: pending.origin.web_origin().expect("dapp origin").as_str().to_owned(), paired_peer_id: pending.origin.paired_peer_id().expect("dapp peer").to_owned(),
                 needs_unlock: self.wallet.view.is_none(), wrong_wallet,
-                accounts: accounts.iter().map(|account| GatewayAccountChoice { uuid: account.public_account_uuid.clone(), label: account.label.clone(), address: account.address.to_string() }).collect(),
+                accounts: accounts.iter().map(GatewayAccountChoice::from).collect(),
                 chains: self.wallet.chain_ids.iter().map(|&id| self.wallet.chain_choice(id)).collect(), default_chain_id: self.wallet.default_chain_id,
                 // Matched against the lists already held; no request names the site.
                 phishing_lists: self.wallet.site_lists.as_ref().zip(pending.origin.web_origin().and_then(url::Url::host_str)).map_or_else(Vec::new, |(lists, host)| crate::site_list_provider_names(lists, host)),
             }
         }).collect();
-        // The unlocked wallet's own accounts, so the peer can list them without a prompt.
-        let wallet_accounts = self.wallet.view.as_ref().map_or_else(Vec::new, |view| {
-            self.wallet
-                .public_accounts
-                .iter()
-                .filter(|account| {
-                    account.is_active_for_wallet(view.wallet_id())
-                        && self
-                            .wallet
-                            .public_view
-                            .selected_chain
-                            .is_none_or(|chain| account.is_available_on_chain(chain))
-                })
-                .map(|account| GatewayAccountChoice {
-                    uuid: account.public_account_uuid.clone(),
-                    label: account.label.clone(),
-                    address: account.address.to_string(),
-                })
-                .collect()
-        });
         let mut public_view = self.wallet.public_view.clone();
         let peer_id = self
             .ui_peers
@@ -309,6 +320,20 @@ impl DappProvider {
         public_view
             .drafts
             .retain(|draft| peer_id.as_deref() == Some(draft.peer_id.as_str()));
+        let permissions: Vec<_> = self
+            .permissions()
+            .into_iter()
+            .filter(|permission| Some(permission.paired_peer_id.as_str()) == peer_id.as_deref())
+            .map(|permission| crate::gateway::GatewaySitePermission {
+                permission_id: permission.permission_id,
+                origin: permission.url,
+                account_uuid: permission.public_account_uuid,
+                different_wallet: permission.different_wallet,
+                chain_id: permission.chain_id,
+            })
+            .collect();
+        let (wallet_accounts, other_chain_accounts) = self.ui_accounts(&permissions);
+        public_view.other_chain_accounts = other_chain_accounts;
         let mut message = GatewayServerMessage::UiSnapshot {
             version: 1,
             generation: self.generation,
@@ -341,19 +366,7 @@ impl DappProvider {
                 .iter()
                 .map(|&id| self.wallet.chain_choice(id))
                 .collect(),
-            permissions: self.ui_peers.get(&session).map_or_else(Vec::new, |peer| {
-                let peer = alloy::hex::encode(peer.to_bytes());
-                self.permissions()
-                    .into_iter()
-                    .filter(|permission| permission.paired_peer_id == peer)
-                    .map(|permission| crate::gateway::GatewaySitePermission {
-                        permission_id: permission.permission_id,
-                        origin: permission.url,
-                        account_uuid: permission.public_account_uuid,
-                        chain_id: permission.chain_id,
-                    })
-                    .collect()
-            }),
+            permissions,
             ui_error: self.ui_errors.get(&session).cloned(),
             pending_connects,
             pending_requests: self.pending_request_summaries(session),

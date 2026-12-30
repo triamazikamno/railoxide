@@ -11,6 +11,9 @@ pub struct GatewayPublicView {
     pub selected_account: Option<String>,
     #[serde(serialize_with = "railgun_ui::chain_id::optional::serialize")]
     pub selected_chain: Option<u64>,
+    /// Choices omitted from Home but available on this peer's other grant chains.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_chain_accounts: Vec<super::GatewayAccountChoice>,
     pub mimic_railway_shields_by_default: bool,
     pub balances: Vec<GatewayAccountBalances>,
     pub refreshing: bool,
@@ -45,6 +48,7 @@ pub struct GatewaySitePermission {
     pub permission_id: String,
     pub origin: String,
     pub account_uuid: String,
+    pub different_wallet: bool,
     #[serde(with = "railgun_ui::chain_id")]
     pub chain_id: u64,
 }

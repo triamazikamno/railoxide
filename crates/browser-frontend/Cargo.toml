@@ -1,6 +1,6 @@
 [package]
 name = "browser-frontend"
-version = "0.3.3"
+version = "0.3.4"
 publish = false
 edition.workspace = true
 rust-version.workspace = true
@@ -17,12 +17,16 @@ gpui-kit = { workspace = true }
 gpui-component = { workspace = true }
 gpui-kit-assets = { workspace = true }
 js-sys = "=0.3.104"
+psl = "=2.1.284"
 ui = { path = "../ui" }
+url = { workspace = true }
 wasm-bindgen = "=0.2.127"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+psl = "=2.1.284"
 serde_json = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true

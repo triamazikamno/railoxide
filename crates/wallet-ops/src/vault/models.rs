@@ -912,11 +912,18 @@ pub struct PublicAccountMetadata {
 }
 
 impl PublicAccountMetadata {
+    pub(crate) const fn restricted_chain_id(&self) -> Option<u64> {
+        match self.source {
+            PublicAccountSource::ExecutorDerived(source) => Some(source.chain_id),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn is_available_on_chain(&self, chain_id: u64) -> bool {
-        match self.source {
-            PublicAccountSource::ExecutorDerived(source) => source.chain_id == chain_id,
-            _ => true,
+        match self.restricted_chain_id() {
+            Some(id) => id == chain_id,
+            None => true,
         }
     }
 

@@ -8,13 +8,14 @@ const read = name => readFile(new URL(`../../extensions/railoxide/${name}`, impo
 const { createPageBridge } = await import(`data:text/javascript,${encodeURIComponent(await read('gateway-page-bridge.js'))}`);
 const providerSource = await read('gateway-provider.js');
 const contentSource = await read('gateway-content.js');
+const channel = 'railoxide-provider-v2';
 const flush = () => new Promise(setImmediate);
 function event() {
   const listeners = new Set();
   return { addListener: listener => listeners.add(listener), fire: value => { for (const listener of listeners) listener(value); } };
 }
-function bridgeHarness() {
-  let owner = { generation: 1, locked: false };
+function bridgeHarness({ allowed = async () => true, inject = async () => {}, offline = false } = {}) {
+  let owner = offline ? null : { generation: 1, locked: false };
   let frameHook;
   const frames = new Map();
   const sent = [];
@@ -22,11 +23,11 @@ function bridgeHarness() {
     async getFrame(query) { await frameHook?.(); return frames.get(query.documentId); } };
   const bridge = createPageBridge({ chrome: { runtime: { id: 'extension' }, webNavigation: navigation }, crypto: webcrypto,
     send: (session, value) => sent.push({ session, ...value }), sendRoom: () => Infinity, session: () => owner,
-    preferences: () => ({ takeover: false, metamask: false }) });
+    preferences: () => ({ takeover: false, metamask: false }), allowed, inject, changed() {} });
   const urlOrigin = url => { try { return new URL(url).origin; } catch { return 'null'; } };
-  function port(url = 'https://example.test/path?query#fragment', frameId = frames.size, id = webcrypto.randomUUID(),
-    origin = urlOrigin(url)) {
-    const sender = { id: 'extension', tab: { id: 1 }, frameId, documentId: id, url, origin };
+  function port(url = 'https://example.test/path?query#fragment', frameId = 0, id = webcrypto.randomUUID(),
+    origin = urlOrigin(url), tabId = frames.size + 1, documentLifecycle = 'active') {
+    const sender = { id: 'extension', tab: { id: tabId }, frameId, documentId: id, url, origin, documentLifecycle };
     frames.set(id, { documentId: id, documentLifecycle: 'active', url });
     const result = { name: 'gateway-provider-v1', sender, messages: [], onMessage: event(), onDisconnect: event(),
       postMessage(value) { this.messages.push(structuredClone(value)); },
@@ -64,12 +65,12 @@ test('page input cannot dispatch UI methods or replace browser identity and para
   assert.equal(Object.hasOwn(wire, 'url'), false);
 });
 
-test('navigation preserves matching documents but retires changed origins and old descendants', async () => {
+test('navigation preserves matching documents but retires replaced documents and changed origins', async () => {
   const h = bridgeHarness();
-  const old = h.port(); const child = h.port('https://child.test/');
+  const old = h.port();
   await flush();
   const oldDocuments = h.sent.map(value => value.document);
-  const p = h.port(old.sender.url, 0);
+  const p = h.port(old.sender.url, 0, undefined, undefined, old.sender.tab.id);
   await flush();
   const document = h.sent.at(-1).document;
   h.state(document);
@@ -80,7 +81,6 @@ test('navigation preserves matching documents but retires changed origins and ol
     documentLifecycle: 'active', url: p.sender.url };
   h.navigation.onCommitted.fire(navigation);
   assert.equal(old.closed, true);
-  assert.equal(child.closed, true);
   assert.equal(p.closed, undefined);
   assert.deepEqual(h.sent.filter(value => value.type === 'unregister_document').map(value => value.document), oldDocuments);
   h.navigation.onHistoryStateUpdated.fire(navigation);
@@ -160,18 +160,191 @@ test('fresh ports attest current origins and preserve provider promises across h
   assert.deepEqual(await result, [['account'], '0x01']);
 });
 
-test('browser attestation rejects opaque and non-web origins before registration', async () => {
-  const h = bridgeHarness();
+test('excluded origins, frames and documents never get page access or desktop registration', async () => {
+  const injected = [];
+  const h = bridgeHarness({ allowed: origin => origin === 'https://example.test', inject: (...args) => injected.push(args) });
   const rejected = ['data:text/html,hello', 'about:blank', 'file:///tmp/page.html', 'ftp://example.test/page', 'blob:null/id', 'not a URL'].map(url => h.port(url));
   // A sandboxed document keeps the site's URL but has an opaque origin.
   rejected.push(h.port('https://example.test/sandboxed', undefined, undefined, 'null'));
+  rejected.push(h.port('blob:https://example.test/document', 0), h.port('https://example.test/', 1),
+    h.port('https://example.test:8443/'));
+  const replaced = h.port();
+  h.frames.get(replaced.sender.documentId).url = 'blob:https://example.test/document';
+  rejected.push(replaced);
   await flush();
   assert.ok(rejected.every(port => port.closed));
+  for (const p of rejected) assert.deepEqual(p.messages, [{ type: 'refused' }]);
   assert.deepEqual(h.sent, []);
-  const blob = h.port('blob:https://example.test/document');
+  assert.deepEqual(injected, []);
+  // A stale admission must not inject after the user removes the site while
+  // the browser is still attesting a previously allowed document.
+  let release;
+  h.hook(() => new Promise(resolve => { release = resolve; }));
+  const pending = h.port();
   await flush();
-  assert.equal(blob.closed, undefined);
-  assert.equal(h.sent.at(-1).url, 'https://example.test');
+  h.bridge.restrict(() => false);
+  h.hook(null);
+  release();
+  await flush();
+  assert.deepEqual(pending.messages, [{ type: 'refused' }]);
+  assert.deepEqual(injected, []);
+  const enabled = h.port('https://example.test:443/path');
+  await flush();
+  assert.deepEqual(injected, [[enabled.sender.tab.id, enabled.sender.documentId]]);
+  assert.equal(h.sent[0].url, 'https://example.test');
+});
+
+test('temporary admission failures stay silent and recover without a desktop session', async () => {
+  let readFails = true;
+  let injectFails = true;
+  const h = bridgeHarness({ offline: true,
+    allowed() { if (readFails) throw new Error('Storage unavailable'); return true; },
+    inject() { if (injectFails) throw new Error('Injection failed'); } });
+  const denied = h.port();
+  await flush();
+  readFails = false;
+  const failed = h.port();
+  await flush();
+  injectFails = false;
+  const occupied = Array.from({ length: 256 }, () => h.port());
+  const full = h.port();
+  await flush();
+  for (const p of [denied, failed, full]) assert.deepEqual(p.messages, [{ type: 'retry' }]);
+  occupied[0].disconnect();
+  const admitted = h.port();
+  await flush();
+  assert.deepEqual(admitted.messages.map(message => message.type), ['admitted', 'preferences']);
+  assert.deepEqual(h.sent, []);
+});
+
+test('policy retirement stops two tabs, drops delayed results and preserves a retained live bridge', async () => {
+  const h = bridgeHarness();
+  const p = h.port(); const q = h.port(); const retained = h.port('https://saved.test/');
+  await flush();
+  const [a, b, saved] = h.sent;
+  const tab = port => ({ id: port.sender.tab.id, documentId: port.sender.documentId, origin: port.sender.origin });
+  for (const doc of [a, b, saved]) h.state(doc.document, 0, ['account']);
+  assert.deepEqual(h.bridge.status(tab(p)), { loaded: true, registered: true, accounts: ['account'] });
+  for (const port of [p, q]) port.onMessage.fire({ id: 'pending', method: 'eth_requestAccounts' });
+  await flush();
+  const requests = h.sent.filter(message => message.type === 'provider_request');
+  assert.equal(requests.length, 2);
+  h.bridge.restrict(origin => origin === saved.url);
+  h.bridge.pause();
+  for (const port of [p, q]) {
+    assert.equal(port.closed, true);
+    assert.deepEqual(port.messages.filter(message => message.type === 'response').map(value => value.error.code), [4900]);
+    assert.deepEqual(h.bridge.status(tab(port)), { loaded: false, registered: false, accounts: [] });
+  }
+  assert.deepEqual(h.sent.filter(message => message.type === 'unregister_document').map(value => value.document),
+    [a.document, b.document]);
+  const counts = [p, q, retained].map(port => port.messages.length);
+  for (const request of requests) h.bridge.receive(h.owner, { ...request, type: 'provider_response',
+    generation: 1, document_generation: 0, result: ['late'] });
+  for (const doc of [a, b, saved]) h.state(doc.document, 1, ['changed']);
+  retained.onMessage.fire({ id: 'live', method: 'eth_accounts' });
+  const waiting = h.port('https://saved.test/new');
+  await flush();
+  assert.deepEqual([p, q, retained].map(port => port.messages.length), counts);
+  assert.deepEqual(waiting.messages, []);
+  assert.equal(h.sent.at(-1).type, 'unregister_document');
+  h.bridge.resume();
+  await flush();
+  assert.deepEqual(retained.messages.at(-1).accounts, ['changed']);
+  assert.ok(h.sent.some(message => message.type === 'provider_request' && message.document === saved.document));
+  assert.equal(waiting.messages[0].type, 'admitted');
+  h.reconnect();
+  await flush();
+  assert.ok(h.sent.slice(-2).every(message => message.type === 'register_document' && message.url === saved.url));
+  assert.deepEqual([p.messages.length, q.messages.length], counts.slice(0, 2));
+});
+
+test('a network switch during permission replacement cannot rebind transactions or remote reads', async () => {
+  const h = bridgeHarness();
+  const port = h.port();
+  await flush();
+  const { document } = h.sent[0];
+  const from = '0x1111111111111111111111111111111111111111';
+  h.state(document, 1, [from]);
+  const transact = id => port.onMessage.fire({ id, method: 'eth_sendTransaction', params: [{ from, to: from }] });
+  const read = id => port.onMessage.fire({ id, method: 'eth_call', params: [{ to: from }, 'latest'] });
+  h.bridge.pause();
+  transact('before-switch');
+  await flush();
+  h.bridge.receive(h.owner, { type: 'provider_state', document, generation: 1, document_generation: 2,
+    accounts: [from], chain_id: '0xa', invalidation_code: -32002 });
+  transact('before-notification');
+  read('read-before-notification');
+  h.bridge.resume();
+  await flush();
+  const requests = () => h.sent.filter(message => message.type === 'provider_request').map(m => m.method);
+  assert.deepEqual(requests(), []);
+  assert.deepEqual(port.messages.filter(m => m.type === 'response').map(m => [m.id, m.error?.code]),
+    [['before-switch', -32002], ['before-notification', -32002], ['read-before-notification', -32002]]);
+  transact('after-notification');
+  read('read-after-notification');
+  await flush();
+  assert.deepEqual(requests(), ['eth_sendTransaction', 'eth_call']);
+});
+
+test('revocation during permission replacement invalidates queued signatures and account state', async () => {
+  const h = bridgeHarness();
+  const port = h.port();
+  await flush();
+  const { document } = h.sent[0];
+  h.state(document, 1, ['account']);
+  port.onMessage.fire({ id: 'sign', method: 'personal_sign' });
+  await flush();
+  const request = h.sent.at(-1);
+  const before = port.messages.length;
+  h.bridge.pause();
+  h.state(document, 1, ['account']);
+  h.bridge.receive(h.owner, { type: 'provider_response', document, request_id: request.request_id,
+    generation: 1, document_generation: 1, result: 'signature' });
+  h.state(document, 2, [], 4100);
+  assert.equal(port.messages.length, before);
+  h.bridge.resume();
+  await flush();
+  const delivered = port.messages.slice(before);
+  const replies = delivered.filter(message => message.type === 'response');
+  assert.deepEqual(replies.map(m => [m.id, m.error?.code, m.result]), [['sign', 4100, undefined]]);
+  assert.deepEqual(delivered.filter(m => m.type === 'state').map(m => m.accounts), [[]]);
+});
+
+test('a lock during permission replacement settles completed requests without replay or stale disclosure', async () => {
+  const h = bridgeHarness();
+  const port = h.port();
+  await flush();
+  const { document } = h.sent[0];
+  h.state(document, 1, ['account']);
+  for (const method of ['eth_sendTransaction', 'eth_accounts', 'personal_sign']) port.onMessage.fire({ id: method, method });
+  await flush();
+  const requests = () => h.sent.filter(message => message.type === 'provider_request');
+  const [send, accounts, signing] = requests();
+  const reply = (request, result) => h.bridge.receive(h.owner, { type: 'provider_response', document,
+    request_id: request.request_id, generation: h.owner.generation, document_generation: 1, result });
+  const responses = () => port.messages.filter(message => message.type === 'response');
+  h.bridge.pause();
+  reply(send, 'submitted-hash');
+  reply(accounts, ['account']);
+  h.owner.generation += 1;
+  h.owner.locked = true;
+  h.bridge.lockState(true, true);
+  assert.deepEqual(responses(), []);
+  h.bridge.resume();
+  await flush();
+  assert.deepEqual(responses().map(m => [m.id, m.error?.code, m.result]), [
+    ['eth_sendTransaction', 4100, undefined], ['eth_accounts', undefined, []],
+  ]);
+  // An approval the desktop has not answered yet can still complete after unlock.
+  h.owner.generation += 1;
+  h.owner.locked = false;
+  h.bridge.lockState(false, true);
+  h.state(document, 1, ['account']);
+  reply(signing, 'signature');
+  assert.equal(responses().at(-1).result, 'signature');
+  assert.equal(responses().length, 3);
+  assert.equal(requests().length, 3);
 });
 
 test('document generations isolate origins and preserve complete remote errors only for live owners', async () => {
@@ -196,15 +369,16 @@ test('document generations isolate origins and preserve complete remote errors o
   assert.deepEqual(q.messages.at(-1).accounts, []);
 });
 
-function page(preferences, ethereum) {
+function page(preferences = {}, ethereum) {
   const listeners = new Map(); const announcements = []; const outbound = [];
   const window = { ethereum, addEventListener(name, listener) { if (!listeners.has(name)) listeners.set(name, []); listeners.get(name).push(listener); },
     dispatchEvent(value) { if (value.type === 'eip6963:announceProvider') announcements.push(value.detail); for (const listener of listeners.get(value.type) ?? []) listener(value); },
     postMessage(value) { outbound.push(structuredClone(value)); } };
-  const deliver = value => window.dispatchEvent({ type: 'message', source: window, data: { channel: 'railoxide-provider-v1', direction: 'provider', ...value } });
-  vm.runInNewContext(providerSource, { window, crypto: webcrypto, console: { warn() {}, log() {} }, CustomEvent: class { constructor(type, values) { this.type = type; Object.assign(this, values); } } });
-  if (preferences !== undefined) deliver({ type: 'preferences', ...preferences });
-  return { window, announcements, outbound, deliver, provider: announcements[0].provider };
+  const deliver = value => window.dispatchEvent({ type: 'message', source: window, data: { channel, direction: 'provider', ...value } });
+  const inject = () => vm.runInNewContext(providerSource, { window, console: { warn() {}, log() {} }, CustomEvent: class { constructor(type, values) { this.type = type; Object.assign(this, values); } } });
+  inject();
+  deliver({ type: 'preferences', uuid: webcrypto.randomUUID(), ...preferences });
+  return { window, announcements, outbound, deliver, inject, provider: announcements[0].provider };
 }
 
 test('net_version reaches the desktop through both provider allowlists', async () => {
@@ -243,6 +417,25 @@ test('EIP-6963 discovery coexists with another wallet and opt-ins are independen
   }
 });
 
+test('re-enabling reannounces the same provider without replaying or requesting accounts', async () => {
+  const h = page();
+  const [detail] = h.announcements;
+  h.inject();
+  h.window.dispatchEvent({ type: 'eip6963:requestProvider' });
+  assert.deepEqual(h.announcements, [detail, detail]);
+  const pending = h.provider.request({ method: 'eth_accounts' });
+  h.deliver({ type: 'reset', inactive: true, error: { code: 4900, message: 'Disconnected' } });
+  await assert.rejects(pending, error => error.code === 4900);
+  await assert.rejects(h.provider.request({ method: 'eth_accounts' }), error => error.code === 4900);
+  h.window.dispatchEvent({ type: 'eip6963:requestProvider' });
+  assert.equal(h.announcements.length, 2);
+  h.inject();
+  h.deliver({ type: 'preferences', uuid: webcrypto.randomUUID() });
+  assert.equal(h.announcements.length, 3);
+  assert.equal(h.announcements.at(-1), detail);
+  assert.deepEqual(h.outbound.filter(value => value.method).map(value => value.method), ['eth_accounts']);
+});
+
 test('provider rejects promises with all remote error fields and emits owned state events', async () => {
   const h = page();
   const before = h.outbound.length;
@@ -263,70 +456,179 @@ test('provider rejects promises with all remote error fields and emits owned sta
   await assert.rejects(request, value => { assert.deepEqual(JSON.parse(JSON.stringify(value)), error); return true; });
 });
 
-test('isolated bridge strips page commands and identity before the runtime port', () => {
-  const listeners = new Map(); const sent = [];
-  const port = { onMessage: event(), onDisconnect: event(), postMessage: value => sent.push(value), disconnect() {} };
-  const window = { addEventListener: (name, callback) => listeners.set(name, callback), postMessage() {} };
-  vm.runInNewContext(contentSource, { window, chrome: { runtime: { connect: () => port } }, setTimeout, clearTimeout });
-  listeners.get('message')({ source: window, data: { channel: 'railoxide-provider-v1', direction: 'request', id: '1',
-    method: 'eth_accounts', params: [], type: 'preferences', url: 'spoof', document: 'spoof', peer: 'spoof' } });
-  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ id: '1', method: 'eth_accounts', params: [] }]);
-});
-
-test('isolated ready replays state without replacing a live port or losing pending RPCs', () => {
+function isolated(prerendering = false) {
   const listeners = new Map(); const ports = []; const delivered = []; const timers = new Set();
   const window = { addEventListener: (name, callback) => listeners.set(name, callback),
-    postMessage: value => delivered.push(structuredClone(value)) };
+    removeEventListener: name => listeners.delete(name), postMessage: value => delivered.push(structuredClone(value)) };
+  const document = { prerendering, addEventListener: window.addEventListener };
   const runtime = { connect() {
-    const port = { sent: [], onMessage: event(), onDisconnect: event(), disconnects: 0,
-      postMessage(value) { this.sent.push(value); },
-      disconnect() { this.disconnects += 1; this.onDisconnect.fire(); } };
+    const port = { sent: [], onMessage: event(), onDisconnect: event(),
+      postMessage(value) { this.sent.push(structuredClone(value)); },
+      disconnect() { this.onDisconnect.fire(); } };
     ports.push(port); return port;
   } };
-  vm.runInNewContext(contentSource, { window, chrome: { runtime },
+  const context = vm.createContext({ window, document, chrome: { runtime, extension: { inIncognitoContext: true } },
     setTimeout(callback) { timers.add(callback); return callback; }, clearTimeout: callback => timers.delete(callback) });
-  const request = value => listeners.get('message')({ source: window,
-    data: { channel: 'railoxide-provider-v1', direction: 'request', ...value } });
+  const start = () => vm.runInContext(contentSource, context);
+  const request = value => listeners.get('message')?.({ source: window,
+    data: { channel, direction: 'request', ...value } });
+  function tick() {
+    const [callback] = timers;
+    timers.delete(callback);
+    callback();
+  }
+  start();
+  return { start, listeners, ports, delivered, timers, tick, request, document, context };
+}
+
+test('Tor discovery needs worker admission and no web-accessible extension script', async () => {
+  const manifest = JSON.parse(await read('manifest.json'));
+  assert.deepEqual(manifest.web_accessible_resources ?? [], []);
+  const launcher = (await read('gateway-tor.js')).replace('/* gateway-provider.js */', providerSource);
+  for (const admitted of [false, true]) {
+    const { context, listeners, ports, tick } = isolated();
+    const [worker] = ports;
+    vm.runInContext(await read('gateway-tor-receiver.js'), context);
+    const pageMessages = [];
+    let start;
+    const window = {
+      addEventListener() {},
+      dispatchEvent(event) {
+        start = event.ports[0];
+        listeners.get(event.type)(event);
+      },
+      postMessage(value) { pageMessages.push(value); },
+    };
+    vm.runInNewContext(launcher, { window, MessageChannel, MessageEvent });
+    try {
+      assert.equal(window[Symbol.for(channel)], undefined);
+      worker.onMessage.fire({ type: admitted ? 'load_provider' : 'refused' });
+      if (admitted) {
+        worker.onDisconnect.fire();
+        tick();
+        ports[1].onMessage.fire({ type: 'load_provider' });
+      }
+      await flush();
+      await flush();
+      assert.equal(Boolean(window[Symbol.for(channel)]), admitted);
+      assert.deepEqual(pageMessages.map(m => m.type), admitted ? ['ready'] : []);
+      assert.deepEqual(worker.sent, []);
+      if (admitted) assert.deepEqual(ports[1].sent.map(m => m.type), ['provider_loaded']);
+    } finally { start.close(); }
+  }
+});
+
+test('a tab kept open across the 0.3.3 upgrade isolates legacy requests and resets', async () => {
+  const legacy = 'railoxide-provider-v1';
+  const client = page();
+  const bridge = isolated();
+  const [port] = bridge.ports;
+  port.onMessage.fire({ type: 'admitted' });
+  bridge.request({ channel: legacy, id: 'legacy', method: 'eth_requestAccounts' });
+  assert.deepEqual(port.sent, []);
+  const pending = client.provider.request({ method: 'eth_requestAccounts' });
+  const request = client.outbound.at(-1);
+  bridge.request(request);
+  client.deliver({ channel: legacy, type: 'reset', error: { code: 4900, message: 'Disconnected' } });
+  port.onMessage.fire({ type: 'response', id: request.id, result: ['account'] });
+  client.deliver(bridge.delivered.at(-1));
+  assert.deepEqual(await pending, ['account']);
+});
+
+test('isolated bridge stays silent until admission and replays only the live port state', () => {
+  const { start, ports, listeners, delivered, request, timers, tick } = isolated();
+  start();
+  assert.equal(ports.length, 1);
+  const original = ports[0];
+  const preferences = { type: 'preferences', takeover: true, metamask: true };
+  const state = { type: 'state', accounts: ['account'], chainId: '0x1' };
   const replay = () => {
     delivered.length = 0;
     request({ type: 'ready' });
     return delivered.map(({ channel, direction, ...value }) => value);
   };
-  const original = ports[0];
-  const preferences = { type: 'preferences', takeover: true, metamask: true };
-  const state = { type: 'state', accounts: ['account'], chainId: '0x1' };
+  original.onMessage.fire(state);
+  assert.equal(listeners.has('message'), false);
+  assert.deepEqual(delivered, []);
+  original.onMessage.fire({ type: 'admitted' });
   original.onMessage.fire(preferences);
   original.onMessage.fire(state);
-  request({ id: 'pending', method: 'eth_accounts' });
-  assert.deepEqual(replay(), [preferences, state]);
+  request({ id: 'pending', method: 'eth_accounts', params: [], type: 'preferences', url: 'spoof', document: 'spoof', peer: 'spoof' });
   assert.deepEqual(replay(), [preferences, state]);
   assert.equal(ports.length, 1);
-  assert.equal(original.disconnects, 0);
-  assert.equal(original.sent.length, 1);
+  assert.deepEqual(original.sent, [{ id: 'pending', method: 'eth_accounts', params: [] }]);
   original.onMessage.fire({ type: 'response', id: 'pending', result: ['account'] });
   assert.equal(delivered.at(-1).id, 'pending');
-  assert.deepEqual(replay(), [preferences, state]);
   const reset = { type: 'reset', error: { code: 4100, message: 'Wallet access unavailable.' } };
   original.onMessage.fire(reset);
   assert.deepEqual(replay(), [preferences, reset]);
   original.onMessage.fire(state);
   original.disconnect();
-  const disconnected = replay();
-  assert.equal(disconnected[1].type, 'reset');
-  assert.equal(disconnected[1].error.code, 4900);
-  assert.equal(ports.length, 2);
-  assert.equal(timers.size, 0);
-  const before = delivered.length;
+  assert.equal(delivered.at(-1).inactive, true);
+  assert.deepEqual(replay(), []);
   original.onMessage.fire(state);
   original.onDisconnect.fire();
-  assert.equal(delivered.length, before);
-  assert.deepEqual(replay(), disconnected);
+  assert.equal(delivered.length, 0);
+  assert.equal(timers.size, 1);
+  tick();
+  ports[1].onMessage.fire({ type: 'admitted' });
+  assert.deepEqual(replay(), []);
+  assert.deepEqual(ports[1].sent, []);
   ports[1].onMessage.fire(state);
-  listeners.get('pagehide')();
-  assert.deepEqual(replay(), disconnected);
+  listeners.get('pagehide')({ isTrusted: true });
+  assert.deepEqual(replay(), []);
   assert.equal(ports.length, 2);
-  listeners.get('pageshow')({ persisted: true });
-  assert.equal(ports.length, 3);
+  listeners.get('pageshow')({ isTrusted: true, persisted: true });
+  ports[2].onMessage.fire({ type: 'refused' });
+  assert.equal(listeners.has('message'), false);
+  assert.deepEqual(delivered, []);
+  assert.equal(timers.size, 0);
+});
+
+test('retry budget counts consecutive failures only and a refusal needs explicit re-enablement', () => {
+  const { start, ports, delivered, timers, tick, listeners } = isolated();
+  for (let i = 0; i < 10; i += 1) {
+    ports.at(-1).onMessage.fire({ type: 'admitted' });
+    ports.at(-1).disconnect();
+    tick();
+  }
+  delivered.length = 0;
+  for (let i = 0; i < 30; i += 1) {
+    if (i % 2) ports.at(-1).disconnect();
+    else ports.at(-1).onMessage.fire({ type: 'retry' });
+    if (!timers.size) break;
+    tick();
+  }
+  assert.equal(timers.size, 0);
+  assert.ok(ports.length > 11);
+  start();
+  ports.at(-1).onMessage.fire({ type: 'refused' });
+  assert.equal(timers.size, 0);
+  assert.deepEqual(delivered, []);
+  assert.equal(listeners.has('message'), false);
+  start();
+  ports.at(-1).onMessage.fire({ type: 'admitted' });
+  assert.ok(listeners.has('message'));
+});
+
+test('prerender waits for activation and uses a fresh top-level port even if activation raced the reply', async () => {
+  const isolatedPage = isolated(true);
+  assert.equal(isolatedPage.ports.length, 0);
+  isolatedPage.document.prerendering = false;
+  isolatedPage.listeners.get('prerenderingchange')();
+  assert.equal(isolatedPage.ports.length, 1);
+  const h = bridgeHarness({ allowed: () => false });
+  const provisional = h.port(undefined, 4, 'prerender', undefined, 1, 'prerender');
+  assert.deepEqual(provisional.messages, [{ type: 'defer' }]);
+  isolatedPage.ports[0].onMessage.fire(provisional.messages[0]);
+  assert.equal(isolatedPage.ports.length, 2);
+  const active = h.port(undefined, 0, 'prerender', undefined, 1);
+  await flush();
+  assert.deepEqual(active.messages, [{ type: 'refused' }]);
+  isolatedPage.ports[1].onMessage.fire(active.messages[0]);
+  assert.deepEqual(isolatedPage.delivered, []);
+  assert.equal(isolatedPage.timers.size, 0);
+  assert.deepEqual(h.sent, []);
 });
 
 test('attestation waiting is bounded and cannot dispatch after its browser origin changes', async () => {
@@ -400,6 +702,32 @@ test('connectivity transitions commit before callbacks and preserve bridge pendi
   assert.equal(seen.at(-1).connected, false);
 });
 
+
+test('a registration rejection survives lock and unlock while page delivery is paused', async () => {
+  const h = bridgeHarness();
+  const port = h.port();
+  await flush();
+  const { document } = h.sent[0];
+  const tab = { id: port.sender.tab.id, documentId: port.sender.documentId, origin: port.sender.origin };
+  h.bridge.pause();
+  port.onMessage.fire({ id: 'pending', method: 'eth_accounts' });
+  h.bridge.receive(h.owner, { type: 'provider_response', document, request_id: '',
+    generation: 1, document_generation: 0, error: { code: -32005 } });
+  for (const locked of [true, false]) {
+    h.owner.generation += 1;
+    h.owner.locked = locked;
+    h.bridge.lockState(locked, true);
+  }
+  const replies = () => port.messages.filter(m => m.type === 'response').map(m => [m.id, m.error?.code]);
+  assert.deepEqual(replies(), []);
+  h.bridge.resume();
+  await flush();
+  assert.equal(h.bridge.status(tab).registered, false);
+  port.onMessage.fire({ id: 'after', method: 'eth_requestAccounts' });
+  await flush();
+  assert.deepEqual(replies(), [['pending', -32005], ['after', -32005]]);
+  assert.equal(h.sent.some(m => m.type === 'provider_request'), false);
+});
 
 test('registration capacity rejection releases pending quota without retiring accepted documents', async () => {
   const h = bridgeHarness();

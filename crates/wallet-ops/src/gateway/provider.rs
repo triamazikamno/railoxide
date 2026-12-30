@@ -209,6 +209,22 @@ pub struct GatewayAccountChoice {
     pub uuid: String,
     pub label: Option<String>,
     pub address: String,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "railgun_ui::chain_id::optional::serialize"
+    )]
+    pub chain_id: Option<u64>,
+}
+
+impl From<&PublicAccountMetadata> for GatewayAccountChoice {
+    fn from(account: &PublicAccountMetadata) -> Self {
+        Self {
+            uuid: account.public_account_uuid.clone(),
+            label: account.label.clone(),
+            address: account.address.to_string(),
+            chain_id: account.restricted_chain_id(),
+        }
+    }
 }
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct GatewayChainChoice {
@@ -239,6 +255,7 @@ pub struct GatewayPermissionSummary {
     pub url: String,
     pub paired_peer_id: String,
     pub public_account_uuid: String,
+    pub different_wallet: bool,
     pub chain_id: u64,
 }
 

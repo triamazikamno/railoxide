@@ -1,3 +1,4 @@
+use super::site_access::{SiteIndicator, SiteTab};
 use super::*;
 use gpui::{Focusable as _, KeyBinding, Task, actions};
 use gpui_component::{
@@ -5,7 +6,6 @@ use gpui_component::{
     badge::Badge,
     list::{List, ListDelegate, ListEvent, ListItem, ListState},
     select::SelectEvent,
-    switch::Switch,
 };
 use serde_json::json;
 
@@ -21,7 +21,7 @@ pub(super) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Back, Some("GatewayView"))]);
 }
 
-fn command(value: &serde_json::Value) {
+pub(super) fn command(value: &serde_json::Value) {
     host_command("public_view", &value.to_string());
 }
 
@@ -30,6 +30,7 @@ pub(super) struct PublicView {
     pub(super) drafts_supported: bool,
     pub selected_account: Option<String>,
     pub(super) selected_chain: Option<u64>,
+    pub(super) other_chain_accounts: Vec<ConnectAccount>,
     pub(super) mimic_railway_shields_by_default: bool,
     balances: Vec<AccountBalances>,
     refreshing: bool,
@@ -59,13 +60,6 @@ pub(super) struct AssetBalance {
     pub(super) usd: String,
     pub(super) icon: String,
 }
-pub(super) struct SitePermission {
-    id: String,
-    origin: String,
-    account: String,
-    chain: u64,
-}
-
 pub(super) fn array(value: &JsValue, key: &str) -> Vec<JsValue> {
     let value = field(value, key);
     if js_sys::Array::is_array(&value) {
@@ -84,6 +78,7 @@ impl PublicView {
             drafts_supported: js_sys::Array::is_array(&field(&value, "drafts")),
             selected_account: field(&value, "selected_account").as_string(),
             selected_chain: chain_id_field(&value, "selected_chain"),
+            other_chain_accounts: account_field(&value, "other_chain_accounts"),
             mimic_railway_shields_by_default: flag_field(
                 &value,
                 "mimic_railway_shields_by_default",
@@ -141,6 +136,7 @@ pub(super) fn permissions(snapshot: &JsValue) -> Vec<SitePermission> {
                 id: text_field(value, "permission_id"),
                 origin: text_field(value, "origin"),
                 account: text_field(value, "account_uuid"),
+                different_wallet: flag_field(value, "different_wallet"),
                 chain: chain_id_field(value, "chain_id")?,
             })
         })
@@ -326,9 +322,9 @@ impl GatewayView {
         self.chains.clear();
         self.permissions.clear();
         self.current_tab.clear();
+        self.current_tab_token.clear();
+        self.enabled_sites.clear_accounts();
         self.ui_error.clear();
-        self.sites_open = false;
-        self.sites_show_all = false;
     }
     pub(super) fn sync_home_form(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.chains.is_empty()
@@ -467,6 +463,10 @@ impl GatewayView {
             .find(|account| Some(&account.uuid) == self.public_view.selected_account.as_ref())
     }
     pub(super) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sites_open && self.connect_prompts.is_empty() {
+            self.leave_enabled_sites(window, cx);
+            return;
+        }
         if self.close_private_picker(window, cx) {
             return;
         }
@@ -476,46 +476,62 @@ impl GatewayView {
             self.hide_draft(cx);
             self.focus.focus(window, cx);
         } else {
-            self.sites_open = false;
             self.focus.focus(window, cx);
         }
         cx.notify();
     }
+    pub(super) fn site_indicator(&self) -> Option<SiteIndicator> {
+        // Visibility is browser-local. Only use account data for the exact
+        // tab and document represented in the unlocked wallet snapshot.
+        let current = self.status == "unlocked" && self.site_tab().is_some();
+        let selected = self
+            .active_account()
+            .map(|account| account.address.as_str());
+        self.enabled_sites.indicator(selected, current)
+    }
+
     pub(super) fn render_sites_button(&self, cx: &Context<'_, Self>) -> Button {
-        let mut permissions = self.permissions.iter().filter(|permission| {
-            self.public_view.selected_account.as_ref() == Some(&permission.account)
-        });
-        let count = permissions.clone().count();
-        let here = permissions.any(|permission| permission.origin == self.current_tab);
-        app_button_base("connected-sites")
-            .ghost()
-            .small()
-            .compact()
-            .child(
-                Badge::new()
-                    .count(count)
-                    .color(cx.theme().muted)
-                    .child(Icon::new(IconName::Globe).size_5()),
+        let indicator = self.site_indicator();
+        let label: SharedString = match indicator {
+            None => "Sites".into(),
+            Some(SiteIndicator::Disabled) => "RailOxide is hidden from this site".into(),
+            Some(SiteIndicator::MissingPermission) => {
+                "Restore browser permission for this site".into()
+            }
+            Some(SiteIndicator::Reload) => "Reload this tab to make RailOxide visible".into(),
+            Some(SiteIndicator::Enabled) => "RailOxide is visible to this site".into(),
+            Some(SiteIndicator::Connected) => format!(
+                "DApp connected to {}",
+                self.active_account()
+                    .map_or_else(|| "the selected account".into(), name)
             )
-            .accessibility_label(if here {
-                "Connected sites, this tab is connected"
+            .into(),
+            Some(SiteIndicator::OtherAccount) => "DApp connected to another account".into(),
+        };
+        let (icon, badge) = match indicator.as_ref() {
+            Some(status @ SiteIndicator::Disabled) => {
+                (Icon::new(IconName::EyeOff).text_color(status.color()), None)
+            }
+            status => (Icon::new(IconName::Globe), status),
+        };
+        let icon = div().p_1().child(icon.size_5());
+        let icon = match badge {
+            Some(status) => Badge::new()
+                .dot()
+                .color(status.color())
+                .child(icon)
+                .into_any_element(),
+            None => icon.into_any_element(),
+        };
+        header_icon_button("sites")
+            .child(icon)
+            .accessibility_label(if indicator.is_some() {
+                format!("Sites · {label}")
             } else {
-                "Connected sites"
+                "Sites".to_owned()
             })
-            .tooltip(if here {
-                "Connected sites · this tab is connected"
-            } else {
-                "Connected sites"
-            })
-            .when(here, |button| {
-                button.child(div().size_1().rounded_full().bg(cx.theme().success))
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.sites_open = !this.sites_open;
-                this.sites_show_all = false;
-                this.focus.focus(window, cx);
-                cx.notify();
-            }))
+            .tooltip(label)
+            .on_click(cx.listener(|this, _, window, cx| this.open_enabled_sites(window, cx)))
     }
     pub(super) fn render_home(&self, cx: &Context<'_, Self>) -> Div {
         let mut body = div()
@@ -766,135 +782,11 @@ impl GatewayView {
                 )
         });
     }
-    pub(super) fn render_sites(&self, cx: &Context<'_, Self>) -> Div {
-        let mut permissions = self
-            .permissions
-            .iter()
-            .filter(|permission| {
-                self.sites_show_all
-                    || self.public_view.selected_account.as_ref() == Some(&permission.account)
-            })
-            .peekable();
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .flex_1()
-            .min_w_0()
-            .child(Self::back_title("Connected sites", cx))
-            .child(
-                Switch::new("show-all-site-accounts")
-                    .small()
-                    .label("Show all accounts")
-                    .checked(self.sites_show_all)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.sites_show_all = *checked;
-                        cx.notify();
-                    })),
-            );
-        if !self.ui_error.is_empty() {
-            body = body.child(note(self.ui_error.clone()));
-        }
-        if permissions.peek().is_none() {
-            body = body
-                .child(app_strong_text(if self.sites_show_all {
-                    "No connected sites"
-                } else {
-                    "No sites connected to this account"
-                }))
-                .child(note(if self.permissions.is_empty() {
-                    "Sites ask to connect when you use them. You can also start from here."
-                } else {
-                    "Turn on Show all accounts to manage this browser's other connections."
-                }));
-        }
-        for permission in permissions {
-            let account = self
-                .accounts
-                .iter()
-                .find(|account| account.uuid == permission.account);
-            let here = permission.origin == self.current_tab;
-            let id = permission.id.clone();
-            let mut row = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .rounded_md()
-                .min_w_0()
-                .when(here, |this| this.bg(cx.theme().muted))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            app_strong_text(permission.origin.clone())
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                        )
-                        .when(here, |this| this.child(note("This tab")))
-                        .child(
-                            app_button_base(SharedString::from(format!("revoke-{id}")))
-                                .ghost()
-                                .small()
-                                .icon(IconName::Close)
-                                .tooltip("Revoke access")
-                                .accessibility_label("Revoke access")
-                                .on_click(move |_, _, _| {
-                                    command(
-                                        &json!({ "type": "revoke_permission", "permission_id": id }),
-                                    );
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .when_some(account, |this, account| {
-                            this.child(identicon(&account.address, rems(0.2857)))
-                                .child(note(name(account)).flex_1().min_w_0().truncate())
-                                .child(note(short_address(&account.address)).font_family(MONO))
-                        })
-                        .when(account.is_none(), |this| {
-                            this.child(note("Different wallet").flex_1())
-                        })
-                        .child(chain_icon(permission.chain))
-                        .child(note(chain_name(&self.chains, permission.chain))),
-                );
-            if let Some(active) = self
-                .active_account()
-                .filter(|account| account.uuid != permission.account)
-            {
-                let id = permission.id.clone();
-                let uuid = active.uuid.clone();
-                row = row.child(app_button(SharedString::from(format!("reissue-{id}")), format!("Use {} here", name(active))).ghost().small()
-                    .on_click(move |_, _, _| command(&json!({ "type": "reissue_permission", "permission_id": id, "public_account_uuid": uuid }))));
-            }
-            body = body.child(row);
-        }
-        if !self.current_tab.is_empty()
-            && !self
-                .permissions
-                .iter()
-                .any(|permission| permission.origin == self.current_tab)
-        {
-            body = body.child(
-                app_button(
-                    "connect-tab",
-                    format!("Connect {}", site_host(&self.current_tab)),
-                )
-                .outline()
-                .on_click(|_, _, _| command(&json!({ "type": "connect_tab" }))),
-            );
-        }
-        body.child(note("Sites see only the account address. Signing and spending still need approval in the desktop app.").mt_auto())
+    pub(super) fn site_tab(&self) -> Option<&SiteTab> {
+        self.enabled_sites
+            .current_tab(&self.current_tab, &self.current_tab_token)
     }
+
     pub(super) fn back_title(title: &str, cx: &Context<'_, Self>) -> Div {
         div()
             .flex()

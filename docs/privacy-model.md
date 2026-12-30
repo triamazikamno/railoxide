@@ -161,7 +161,13 @@ In a batch, **Partially decoded transaction** means some details are unknown. Yo
 
 A paired browser extension is wallet UI. It can show the selected accounts and their balances and edit chain settings, including RPC endpoints that bypass Tor. If you turn on Allow unlocking for the pairing, which is off by default, it can also unlock the wallet with the vault password and any mnemonic passphrase typed into it. Its own confirmations, such as the one for bypassing Tor, run in the browser. Settings saved from the extension stay after you remove the pairing. The pairing credential is stored unencrypted in the browser profile and in the desktop app's settings, so a program running under your OS account can copy it and act as the paired browser, including reading private balances while the wallet is unlocked. Pair only browsers you control, and if you remove a pairing because you stopped trusting that browser, review Settings > Chains.
 
-By default, the extension's provider runs on every site you visit, including sites you never connect. Any site where it runs can tell whether the extension is connected to the desktop wallet and, while it is, whether the wallet is unlocked. It can also see when the connection drops or comes back. A tracker present on several sites can match the timing of those changes to link your visits. To reduce this, limit the extension's site access to the sites you use it with, in your browser's extension settings. Reload or close any open tabs showing sites you excluded. If the extension shows Endpoint rejected, choose Reconnect and allow access to the endpoint host if your browser asks. Sites you allow, and any third-party scripts they load, can still see these changes.
+RailOxide is hidden by default. You can make it visible to individual sites (scheme, host and port) or to all sites. Even without account access, those sites and their scripts can tell when the desktop wallet connects, disconnects, locks or unlocks. While it’s unlocked, they can also ask for the current network. A tracker on several sites can match the timing of these changes to link your visits.
+
+The extension reads the active tab’s address and saves your visibility choices in your browser profile. Sites saved in private windows, including Brave Tor windows, stay in your regular profile after you close them.
+
+Turning off all-sites visibility releases broad browser access and requests access for saved sites and the desktop gateway. Your browser may grant this automatically. Gateway access alone doesn’t make the wallet visible to that site.
+
+Hiding RailOxide stops wallet updates, but open tabs can still detect it until you reload or close them. A previously approved account can reconnect as soon as the wallet is visible again. To revoke approval, choose **Disconnect from DApp** in [Sites](browser-extension.md#manage-site-access).
 
 ## Wallet Storage
 

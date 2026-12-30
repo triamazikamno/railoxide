@@ -109,6 +109,10 @@ def package(metadata_path, wasm_args=()):
     with tempfile.TemporaryDirectory(prefix='browser-extension-', dir=output.parent) as temporary:
         stage = Path(temporary) / 'package'
         shutil.copytree(ROOT / 'extensions/railoxide', stage)
+        launcher = stage / 'gateway-tor.js'
+        provider = (stage / 'gateway-provider.js').read_text(encoding='utf-8')
+        launcher.write_text(launcher.read_text(encoding='utf-8').replace(
+            '/* gateway-provider.js */', provider), encoding='utf-8')
         for crate in ('browser_frontend', 'dapp_gateway_protocol'):
             compiled = wasm.with_name(f'{crate}.wasm')
             if not compiled.is_file():

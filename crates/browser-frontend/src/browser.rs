@@ -14,11 +14,14 @@ use gpui::{
     WindowOptions, div, img, prelude::FluentBuilder as _, px, rems, rgb,
 };
 mod drafts;
+mod enabled_sites;
 mod keymap;
 mod private_view;
 mod public_view;
+mod site_access;
 mod site_warning;
-use public_view::{HomeForm, PublicView, SitePermission};
+use public_view::{HomeForm, PublicView};
+use site_access::SitePermission;
 
 use gpui_component::{
     Disableable as _, Icon, IconName, IndexPath, Root, Sizable as _, Theme, WindowExt as _,
@@ -85,6 +88,8 @@ extern "C" {
     fn host_pair(code: &str, endpoint: &str);
     #[wasm_bindgen(js_namespace = railoxideHost, js_name = subscribeConnect)]
     fn host_subscribe_connect(callback: &js_sys::Function);
+    #[wasm_bindgen(js_namespace = railoxideHost, js_name = subscribeSites)]
+    fn host_subscribe_sites(callback: &js_sys::Function);
     #[wasm_bindgen(js_namespace = railoxideHost, js_name = subscribeChainEditor)]
     fn host_subscribe_chain_editor(callback: &js_sys::Function);
     #[wasm_bindgen(js_namespace = railoxideHost, js_name = resolveConnect)]
@@ -165,13 +170,7 @@ pub fn run(
             host_fail("Packaged font registration failed. Rebuild the extension and reload it.");
             return;
         }
-        let component_theme = Theme::global_mut(cx);
-        component_theme.font_family = SANS.into();
-        component_theme.mono_font_family = MONO.into();
-        component_theme.font_size = theme::APP_TEXT_SIZE;
-        // Extension views have no native title bar.
-        component_theme.sheet.margin_top = px(0.0);
-        Theme::sync_base(cx);
+        configure_extension_theme(cx);
         host_stage("first rendered frame");
         let window = cx.open_window(WindowOptions::default(), |window, cx| {
             let gateway = cx.new(|cx| GatewayView::new(window, cx));
@@ -194,6 +193,18 @@ pub fn run(
     Ok(())
 }
 
+fn configure_extension_theme(cx: &mut App) {
+    let component_theme = Theme::global_mut(cx);
+    component_theme.font_family = SANS.into();
+    component_theme.mono_font_family = MONO.into();
+    component_theme.font_size = theme::APP_TEXT_SIZE;
+    // Extension views have no native title bar.
+    component_theme.sheet.margin_top = px(0.0);
+    // Leave room for both notification margins in a 320px side panel.
+    component_theme.notification.width = px(288.0);
+    Theme::sync_base(cx);
+}
+
 /// Releases the document's application without invoking the web platform's no-op quit.
 #[wasm_bindgen]
 pub fn stop() {
@@ -208,6 +219,7 @@ struct ConnectAccount {
     uuid: String,
     label: String,
     address: String,
+    chain_id: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -417,6 +429,7 @@ fn account_field(value: &JsValue, key: &str) -> Vec<ConnectAccount> {
             uuid: text_field(&account, "uuid"),
             label: text_field(&account, "label"),
             address: text_field(&account, "address"),
+            chain_id: chain_id_field(&account, "chain_id"),
         })
         .collect()
 }
@@ -522,6 +535,10 @@ fn site_host(url: &str) -> &str {
     if host.is_empty() { url } else { host }
 }
 
+fn header_icon_button(id: &'static str) -> Button {
+    app_button_base(id).ghost().size_8().p_0().flex_none()
+}
+
 fn note(text: impl Into<SharedString>) -> Div {
     app_muted_text(text)
         .text_size(px(12.0))
@@ -578,9 +595,10 @@ struct GatewayView {
     chains: Vec<ChainChoice>,
     permissions: Vec<SitePermission>,
     current_tab: String,
+    current_tab_token: String,
+    enabled_sites: enabled_sites::EnabledSites,
     ui_error: String,
     sites_open: bool,
-    sites_show_all: bool,
     picker: Option<public_view::AccountPicker>,
     focus: gpui::FocusHandle,
     generation: Option<u64>,
@@ -668,8 +686,6 @@ impl GatewayView {
             let home_tab = text_field(&snapshot, "home_tab");
             let draft = drafts::DraftSnapshot::from_snapshot(&snapshot);
             let chains = chain_field(&snapshot, "chains");
-            let permissions = public_view::permissions(&snapshot);
-            let current_tab = text_field(&snapshot, "current_tab_origin");
             let ui_error = text_field(&snapshot, "ui_error");
             let locked = flag_field(&snapshot, "locked");
             let generation = chain_id_field(&snapshot, "generation");
@@ -729,8 +745,7 @@ impl GatewayView {
                     view.private_view = private;
                     view.public_view = presentation;
                     view.chains = chains;
-                    view.permissions = permissions;
-                    view.current_tab = current_tab;
+                    view.sync_site_grants(&snapshot);
                     view.ui_error = ui_error;
                     view.connect_prompts = prompts;
                     view.pending_requests = requests;
@@ -780,9 +795,10 @@ impl GatewayView {
             chains: Vec::new(),
             permissions: Vec::new(),
             current_tab: String::new(),
+            current_tab_token: String::new(),
+            enabled_sites: enabled_sites::EnabledSites::new(window, cx),
             ui_error: String::new(),
             sites_open: false,
-            sites_show_all: false,
             picker: None,
             focus,
             generation: None,
@@ -806,12 +822,43 @@ impl GatewayView {
         }
     }
 
+    fn sync_site_grants(&mut self, snapshot: &JsValue) {
+        self.permissions = public_view::permissions(snapshot);
+        self.current_tab = text_field(snapshot, "current_tab_origin");
+        self.current_tab_token = text_field(snapshot, "current_tab_token");
+    }
+
+    fn settings_entry(
+        owner: &gpui::WeakEntity<Self>,
+        title: &'static str,
+        open: fn(&mut Self, &mut Window, &mut Context<'_, Self>),
+    ) -> PopupMenuItem {
+        let owner = owner.clone();
+        PopupMenuItem::new(title).on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |view, cx| open(view, window, cx));
+        })
+    }
+
+    fn render_wallet_body(&self, connecting: bool, cx: &Context<'_, Self>) -> Div {
+        if connecting {
+            self.render_connect_request(cx)
+        } else if self.paired {
+            match self.status.as_str() {
+                "locked" => self.render_locked(cx),
+                "paired" | "unlocked" => self.render_connected(cx),
+                _ => self.render_unreachable(cx),
+            }
+        } else {
+            self.render_pairing(cx)
+        }
+    }
+
     fn render_header(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let (label, color) = self.transport_tag();
         let selected_view = self.view.clone();
         let chain_management_supported =
             self.chain_management.supported && self.status == "unlocked";
-        let chain_owner = cx.entity().downgrade();
+        let owner = cx.entity().downgrade();
         let takeover = self.takeover;
         let metamask = self.metamask;
         let version = self.version.clone();
@@ -866,28 +913,23 @@ impl GatewayView {
             })
             .when(self.status == "unlocked", |this| {
                 this.child(self.render_network_button(cx))
-                    .child(self.render_sites_button(cx))
             })
+            .child(self.render_sites_button(cx))
             .child(
-                Button::new("gateway-settings")
-                    .ghost()
-                    .small()
-                    .compact()
-                    .flex_none()
+                header_icon_button("gateway-settings")
                     .child(Icon::new(IconName::Settings).size_5())
                     .accessibility_label("Settings")
                     .tooltip("Settings")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, cx| {
                         menu.min_w(px(200.0))
                             .when(chain_management_supported, |menu| {
-                                menu.item(PopupMenuItem::new("Manage chains").on_click({
-                                    let owner = chain_owner.clone();
-                                    move |_, window, cx| {
-                                        let _ = owner.update(cx, |view, cx| {
-                                            view.open_chain_editor(None, window, cx);
-                                        });
-                                    }
-                                }))
+                                menu.item(Self::settings_entry(
+                                    &owner,
+                                    "Manage chains",
+                                    |view, window, cx| {
+                                        view.open_chain_editor(None, window, cx);
+                                    },
+                                ))
                                 .item(PopupMenuItem::separator())
                             })
                             .item(
@@ -901,6 +943,7 @@ impl GatewayView {
                                     .on_click(|_, _, _| host_command("view", "sidepanel")),
                             )
                             .item(PopupMenuItem::separator())
+                            .item(Self::all_sites_setting(&owner, cx))
                             .item(
                                 PopupMenuItem::new("Use window.ethereum")
                                     .checked(takeover)
@@ -1073,9 +1116,7 @@ impl GatewayView {
     }
 
     fn render_connected(&self, cx: &Context<'_, Self>) -> Div {
-        if self.sites_open {
-            self.render_sites(cx)
-        } else if self.handoff_open {
+        if self.handoff_open {
             self.render_draft_handoff(cx)
         } else if self.draft_form.is_some() {
             self.render_draft_form(cx)
@@ -1219,7 +1260,7 @@ impl GatewayView {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .child(app_strong_text("Connection request"))
+                    .child(app_strong_text("Connect to DApp"))
                     .when(queued > 1, |row| {
                         row.child(div().flex_1().min_w_0()).child(
                             note(format!("1 of {queued}")).text_color(rgb(theme::TEXT_SUBTLE)),
@@ -1276,7 +1317,7 @@ impl GatewayView {
                 )
                 .child(
                     note(
-                        "Shares the account address with this site. Signing and spending still need approval in the desktop app.",
+                        "This DApp will see your account address. Signing and spending still need approval in the desktop app.",
                     )
                     .whitespace_normal(),
                 );
@@ -1371,9 +1412,9 @@ fn wrong_wallet_notice(request_id: String, has_accounts: bool, cx: &App) -> Div 
         "connect-wrong-wallet",
         AlertVariant::Info,
         if has_accounts {
-            "This site's saved account is in a different wallet. Choose an account from the active wallet below and press Connect, or switch wallets to keep using the saved account."
+            "This DApp’s saved account is in a different wallet. Choose an account from the active wallet below and press Connect, or switch wallets to keep using the saved account."
         } else {
-            "This site's saved account is in a different wallet. Switch wallets to keep using it, or add or activate a public account in the desktop app to connect from the active wallet."
+            "This DApp’s saved account is in a different wallet. Switch wallets to keep using it, or add or activate a public account in the desktop app to connect from the active wallet."
         },
         None,
         cx,
@@ -1417,20 +1458,13 @@ impl Render for GatewayView {
         let connecting = self.paired
             && matches!(self.status.as_str(), "paired" | "locked" | "unlocked")
             && !self.connect_prompts.is_empty();
+        if self.sites_open && !connecting {
+            return self.render_enabled_sites(cx);
+        }
         // Only the draft view bounds its own scroll area.
         let draft_body = self.draft_form.is_some() && !connecting;
         let content_id = self.content_scroll_id(connecting);
-        let body = if connecting {
-            self.render_connect_request(cx)
-        } else if self.paired {
-            match self.status.as_str() {
-                "locked" => self.render_locked(cx),
-                "paired" | "unlocked" => self.render_connected(cx),
-                _ => self.render_unreachable(cx),
-            }
-        } else {
-            self.render_pairing(cx)
-        };
+        let body = self.render_wallet_body(connecting, cx);
         div()
             .id("gateway-scroll")
             .track_focus(&self.focus)

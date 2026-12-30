@@ -7,6 +7,8 @@ import { webcrypto } from 'node:crypto';
 const source = await readFile(new URL('../../extensions/railoxide/gateway-worker.js', import.meta.url), 'utf8');
 const configSource = await readFile(new URL('../../extensions/railoxide/gateway-config.js', import.meta.url), 'utf8');
 const { configuration } = await import(`data:text/javascript,${encodeURIComponent(configSource)}`);
+const siteSource = await readFile(new URL('../../extensions/railoxide/gateway-sites.js', import.meta.url), 'utf8');
+const { createSites } = await import(`data:text/javascript,${encodeURIComponent(siteSource)}`);
 const bridgeSource = await readFile(new URL('../../extensions/railoxide/gateway-page-bridge.js', import.meta.url), 'utf8');
 const { createPageBridge } = await import(`data:text/javascript,${encodeURIComponent(bridgeSource)}`);
 const presentationSource = await readFile(new URL('../../extensions/railoxide/gateway-presentation.js', import.meta.url), 'utf8');
@@ -22,14 +24,16 @@ function deferred() {
 
 // Run the worker with Chrome, transport and WASM boundaries supplied by the host.
 // The real endpoint configuration policy is used; no worker internals are exported.
-async function worker(initial = {}) {
-  const data = structuredClone(initial);
+async function worker(initial = {}, init = async () => {}, storageHook) {
+  const data = { gatewaySites: { all: false, origins: ['https://dapp.test'] }, ...structuredClone(initial) };
+  const injections = [];
   const sockets = [], clients = [], states = [], timers = new Map();
-  let listener, command, alarm, nextTimer = 0, clockTime = 0, storageHook, toolbarHook;
+  let listener, command, alarm, nextTimer = 0, clockTime = 0, toolbarHook;
   const created = [], badges = [], popups = [], panelBehaviors = [];
   const event = () => {
-    const listeners = [];
-    return { addListener(callback) { listeners.push(callback); }, fire(value) { for (const callback of listeners) callback(value); } };
+    const listeners = new Set();
+    return { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn),
+      fire(value) { for (const callback of listeners) callback(value); } };
   };
   const activeTabs = new Map([[17, { id: 1 }]]);
   const frames = new Map([[1, { documentId: 'browser-document', documentLifecycle: 'active', url: 'https://dapp.test/' }]]);
@@ -70,41 +74,55 @@ async function worker(initial = {}) {
     close() {}
     free() { this.freed = true; }
   }
-  const chrome = {
-    action: {
-      async setBadgeText(value) { badges.push(value.text); },
-      async setPopup(value) { await toolbarHook?.('popup', value); popups.push(value.popup); },
-    },
-    sidePanel: { async setPanelBehavior(value) { await toolbarHook?.('panel', value); panelBehaviors.push(value.openPanelOnActionClick); } },
-    windows: { async create(options) { created.push(options); } },
-    storage: { local: {
+  function storageArea(values) {
+    return {
       async setAccessLevel(value) { assert.equal(value.accessLevel, 'TRUSTED_CONTEXTS'); },
       async get(keys) {
-        const snapshot = structuredClone(data);
+        const snapshot = structuredClone(values);
         await storageHook?.('get', keys);
         return snapshot;
       },
       async set(value) {
         const snapshot = structuredClone(value);
         await storageHook?.('set', snapshot);
-        Object.assign(data, snapshot);
+        Object.assign(values, snapshot);
       },
       async remove(keys) {
         await storageHook?.('remove', keys);
-        for (const key of [keys].flat()) delete data[key];
+        for (const key of [keys].flat()) delete values[key];
       },
-    } },
+    };
+  }
+  const chrome = {
+    extension: { async isAllowedIncognitoAccess() { return false; } },
+    action: {
+      async setBadgeText(value) { badges.push(value.text); },
+      async setPopup(value) { await toolbarHook?.('popup', value); popups.push(value.popup); },
+    },
+    sidePanel: { async setPanelBehavior(value) { await toolbarHook?.('panel', value); panelBehaviors.push(value.openPanelOnActionClick); } },
+    windows: { async create(options) { created.push(options); } },
+    storage: { local: storageArea(data), session: storageArea({}) },
     tabs: { async query({ windowId }) { return [activeTabs.get(windowId)].filter(Boolean); }, onActivated: event(), onRemoved: event() },
     webNavigation: { onCommitted: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event(),
       async getFrame(query) { return frames.get(query.tabId); } },
-    permissions: { async contains() { return true; } },
+    permissions: { onAdded: event(), onRemoved: event(), async contains({ origins }) {
+      return !origins.some(pattern => pattern.includes('://*/'));
+    }, async request() { return true; }, async remove() { return true; } },
+    scripting: {
+      async getRegisteredContentScripts() { return []; },
+      async registerContentScripts() {},
+      async executeScript(options) {
+        injections.push(structuredClone(options));
+        return [{ documentId: options.target.documentIds[0] }];
+      },
+    },
     alarms: { create() {}, clear() {}, onAlarm: { addListener(value) { alarm = value; } } },
     runtime: { id: 'test', getURL: value => `chrome-extension://test/${value}`, onConnect: { addListener(value) { listener = value; } },
       getManifest: () => ({ version: '0.1.0' }),
       onStartup: event(), onInstalled: event() },
   };
   vm.runInNewContext(source.replace(/^import .*;\n/gm, ''), {
-    ...presentation, init: async () => {}, GatewayClient: Client, configuration, chrome, createPageBridge, crypto: webcrypto,
+    ...presentation, init, createSites, GatewayClient: Client, configuration, chrome, createPageBridge, crypto: webcrypto,
     WebSocket: Socket, TextEncoder, TextDecoder, URL, Uint8Array, ArrayBuffer, performance,
     setTimeout: timer, clearTimeout: id => timers.delete(id), setInterval: timer, clearInterval: id => timers.delete(id),
   }, { filename: 'gateway-worker.js' });
@@ -112,20 +130,19 @@ async function worker(initial = {}) {
     postMessage: value => states.push(value), onDisconnect: event(),
     onMessage: { addListener(value) { command = value; } }, disconnect() { assert.fail('trusted port disconnected'); } });
   await flush();
-  return { chrome, data, sockets, clients, states, command, timers, created, badges, popups, panelBehaviors, frames, activeTabs,
+  return { chrome, data, injections, sockets, clients, states, command, timers, created, badges, popups, panelBehaviors, frames, activeTabs,
     toolbarHook(value) { toolbarHook = value; },
     ui(url = 'chrome-extension://test/index.html?mode=notification', name = 'gateway-ui-v1') {
-      let request, disconnected;
       const port = { name, sender: { id: 'test', url }, messages: [],
-        postMessage(value) { this.messages.push(value); }, onDisconnect: { addListener(value) { disconnected = value; } },
-        onMessage: { addListener(value) { request = value; } }, disconnect() { this.closed = true; disconnected?.(); } };
+        postMessage(value) { this.messages.push(value); }, onDisconnect: event(),
+        onMessage: event(), disconnect() { this.closed = true; this.onDisconnect.fire(); } };
       listener(port);
-      return { port, request };
+      return { port, request: message => port.onMessage.fire(message) };
     },
-    provider() {
+    provider(tab = { id: 1 }) {
       let request;
       const port = { name: 'gateway-provider-v1',
-        sender: { id: 'test', tab: { id: 1 }, frameId: 0, documentId: 'browser-document', url: 'https://dapp.test/',
+        sender: { id: 'test', tab, frameId: 0, documentId: 'browser-document', url: 'https://dapp.test/',
           origin: 'https://dapp.test' },
         messages: [], postMessage(value) { this.messages.push(value); }, onDisconnect: event(),
         onMessage: { addListener(value) { request = value; } }, disconnect() { this.closed = true; } };
@@ -153,6 +170,227 @@ async function worker(initial = {}) {
   };
 }
 
+test('cold discovery respects site choices and compatibility before protocol WASM is ready', async () => {
+  const wasm = deferred();
+  for (const enabled of [false, true]) {
+    const h = await worker({ gatewayCredential: credential(), gatewayPreferences: { takeover: true },
+      gatewaySites: enabled ? { all: false, origins: ['https://dapp.test'] } : undefined }, () => wasm.promise);
+    const { port } = h.provider(); await flush();
+    assert.equal(h.sockets.length, 0);
+    if (!enabled) {
+      assert.deepEqual(h.injections, []);
+      assert.deepEqual(port.messages.map(message => message.type), ['refused']);
+      continue;
+    }
+    assert.deepEqual(h.injections, [{ target: { tabId: 1, documentIds: ['browser-document'] },
+      files: ['gateway-provider.js'], world: 'MAIN', injectImmediately: true }]);
+    assert.ok(port.messages.some(message => message.type === 'preferences' && message.takeover));
+  }
+  wasm.resolve();
+  await flush();
+});
+
+test('a Tor-only browser can approve the confirmed host in the initiating view', async () => {
+  const h = await worker({ gatewaySites: undefined });
+  h.activeTabs.set(17, { id: 1, incognito: true });
+  h.chrome.permissions.request = async () => { throw new Error('Could not find an active window.'); };
+  const ui = h.ui('chrome-extension://test/index.html?mode=sidepanel');
+  const view = await bootstrapView({ mode: 'sidepanel' });
+  ui.request({ type: 'tab_context', window_id: 17 });
+  await flush();
+  const current = () => ui.port.messages.findLast(message => message.type === 'sites');
+  for (const approved of [false, true]) {
+    ui.request({ type: 'sites', action: 'enable', token: current().tab.token });
+    await flush();
+    const prompt = ui.port.messages.at(-1);
+    assert.deepEqual([...prompt.origins], ['https://dapp.test/*']);
+    h.command({ type: prompt.type, granted: true });
+    await flush();
+    assert.equal(h.data.gatewaySites, undefined, 'another view cannot approve');
+    const approval = deferred();
+    view.context.chrome.permissions = { request({ origins }) {
+      assert.deepEqual([...origins], ['https://dapp.test/*']);
+      return approval.promise;
+    } };
+    view.incoming(prompt);
+    // Without traffic the worker loses this pending choice after 30 seconds.
+    const before = view.sent.length;
+    const [delay, tick] = [...view.intervals].find(([ms]) => ms < 30_000);
+    tick();
+    assert.equal(view.sent.length, before + 1);
+    ui.request(view.sent.at(-1));
+    await flush();
+    assert.equal(current().busy, true);
+    approval.resolve(approved);
+    await flush();
+    assert.equal(view.intervals.has(delay), false);
+    ui.request(view.sent.at(-1));
+    await flush();
+    assert.equal(current().busy, false);
+    assert.equal(current().tab.enabled, approved);
+  }
+  assert.deepEqual(h.data.gatewaySites, { all: false, origins: ['https://dapp.test'] });
+});
+
+test('reload follows the confirmed Tor tab in the initiating panel, never a replacement', async () => {
+  const h = await worker();
+  const tab = { id: 1, incognito: true, url: 'https://dapp.test/#railoxide' };
+  h.activeTabs.set(17, tab);
+  h.frames.clear();
+  h.command({ type: 'tab_context', window_id: 17 });
+  await flush();
+  const sites = h.states.findLast(message => message.type === 'sites');
+  const view = await bootstrapView({ mode: 'sidepanel' });
+  view.incoming(sites);
+  const calls = [];
+  let active = tab;
+  view.context.chrome.tabs = {
+    async query(options) { return options.currentWindow && options.active ? [active] : []; },
+    async reload(...args) { calls.push(args); },
+  };
+  const reload = token => h.command({ type: 'sites', action: 'reload', token, tab_id: 42 });
+  const count = h.states.length;
+  reload('stale');
+  assert.equal(h.states.length, count);
+  reload(sites.tab.token);
+  const action = h.states.at(-1);
+  view.incoming(action);
+  await flush();
+  assert.deepEqual(calls, [[]], 'Tor reloads only via the hosting view, without a tab ID');
+  for (active of [{ ...tab, id: 2 }, { ...tab, url: 'https://other.test/' }]) {
+    view.incoming(action);
+    await flush();
+  }
+  assert.equal(calls.length, 1);
+});
+
+test('an unloaded tab tracks its exact port permission without being individually saved', async () => {
+  const h = await worker({ gatewaySites: { all: true, origins: [] } });
+  const granted = new Set(['https://dapp.test:8443/*']);
+  h.chrome.permissions.contains = async ({ origins }) => granted.has(origins[0]);
+  const tab = () => h.states.findLast(message => message.type === 'sites').tab;
+  h.frames.get(1).url = 'https://dapp.test:8443/';
+  h.command({ type: 'tab_context', window_id: 17 });
+  await flush();
+  assert.equal(tab().enabled, true);
+  assert.equal(tab().loaded, false);
+  granted.clear();
+  h.chrome.permissions.onRemoved.fire();
+  await flush();
+  assert.equal(tab().enabled, false);
+  granted.add('https://dapp.test:8443/*');
+  h.chrome.permissions.onAdded.fire();
+  await flush();
+  assert.equal(tab().enabled, true);
+  h.frames.get(1).url = 'https://dapp.test:9443/';
+  h.chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0 });
+  await flush();
+  assert.equal(tab().enabled, false);
+  assert.deepEqual(h.data.gatewaySites.origins, []);
+});
+
+test('hiding a private site during the tab lookup cancels direct injection', async () => {
+  const h = await worker({ gatewaySites: { all: false, origins: ['https://dapp.test', 'https://dapp.test:8443'] } });
+  h.command({ type: 'tab_context', window_id: 17 });
+  await flush();
+  const lookup = deferred(), started = deferred();
+  h.chrome.webNavigation.getFrame = query => {
+    if (query.documentId) return h.frames.get(1);
+    started.resolve();
+    return lookup.promise;
+  };
+  const page = h.provider({ id: 1, incognito: true });
+  await started.promise;
+  h.command({ type: 'sites', action: 'remove', origin: 'https://dapp.test' });
+  await flush();
+  assert.equal(page.port.messages.at(-1).type, 'refused');
+  lookup.resolve(h.frames.get(1));
+  await flush();
+  assert.deepEqual(h.injections, []);
+});
+
+test('a Tor tab can be enabled by URL but needs a verified document to start the provider', async () => {
+  const h = await worker({ gatewaySites: undefined });
+  const { chrome } = h;
+  const tab = { id: 1, incognito: true, url: 'https://dapp.test/#railoxide' };
+  h.activeTabs.set(17, tab);
+  chrome.webNavigation.getFrame = async query => query.documentId === 'browser-document' ? h.frames.get(1) : null;
+  chrome.scripting.executeScript = async () => { throw new Error('No tab with id: 1'); };
+  h.command({ type: 'tab_context', window_id: 17 });
+  const current = () => h.states.findLast(message => message.type === 'sites').tab;
+  await flush();
+  assert.equal(current()?.origin, 'https://dapp.test');
+  h.command({ type: 'sites', action: 'enable', token: current().token });
+  await flush();
+  assert.equal(current().enabled, true);
+  assert.equal(current().loaded, false);
+  const page = h.provider(tab);
+  await flush();
+  assert.deepEqual(page.port.messages.map(m => m.type), ['load_provider']);
+  page.request({ type: 'provider_loaded' });
+  await flush();
+  assert.equal(current().loaded, true);
+  assert.equal(page.port.messages.at(-1).type, 'preferences');
+  const other = h.provider(tab);
+  await flush();
+  h.frames.get(1).documentId = 'replacement';
+  other.request({ type: 'provider_loaded' });
+  await flush();
+  assert.deepEqual(other.port.messages.map(m => m.type), ['load_provider', 'refused']);
+});
+
+test('a failed compatibility read can recover on admission without a worker restart', async () => {
+  let failing = true;
+  const h = await worker({ gatewayPreferences: { metamask: true } }, async () => {}, (op, key) => {
+    if (failing && key === 'gatewayPreferences') throw new Error('Storage temporarily unavailable');
+  });
+  h.command({ type: 'tab_context', window_id: null });
+  const sites = () => h.states.findLast(message => message.type === 'sites');
+  assert.equal(sites().retry, true);
+  const first = h.provider(); await flush();
+  assert.deepEqual(first.port.messages.map(message => message.type), ['retry']);
+  assert.deepEqual(h.injections, []);
+  failing = false;
+  const second = h.provider(); await flush();
+  assert.ok(second.port.messages.some(message => message.type === 'preferences' && message.metamask));
+  assert.equal(sites().busy, false);
+  assert.equal(sites().retry, false);
+  assert.deepEqual(sites().origins, ['https://dapp.test']);
+});
+
+test('the worker owns a confirmed site through popup closure and never targets a replacement', async () => {
+  for (const navigated of [true, false]) {
+    const h = await worker({ gatewaySites: undefined });
+    h.activeTabs.set(17, { id: 1, incognito: true });
+    const ui = h.ui('chrome-extension://test/index.html');
+    ui.request({ type: 'tab_context', window_id: 17 });
+    await flush();
+    const { tab } = ui.port.messages.findLast(message => message.type === 'sites');
+    assert.equal(tab.enabled, false);
+    assert.equal(tab.private, true);
+    assert.equal(tab.origin, 'https://dapp.test');
+    const approval = deferred(), requests = [];
+    h.chrome.permissions.request = ({ origins }) => { requests.push(...origins); return approval.promise; };
+    const enable = token => ui.request({ type: 'sites', action: 'enable', token });
+    enable('wrong-token'); await flush();
+    assert.deepEqual(requests, []);
+    h.chrome.webNavigation.onCommitted.fire({ tabId: 7, frameId: 0 });
+    enable(tab.token);
+    assert.deepEqual(requests, ['https://dapp.test/*'], 'request runs during the click');
+    ui.port.disconnect();
+    if (navigated) h.frames.set(1, { documentId: 'other', documentLifecycle: 'active', url: 'https://other.test/' });
+    h.chrome.permissions.onAdded.fire({ origins: ['https://other.test/*'] });
+    await flush();
+    assert.equal(h.data.gatewaySites, undefined);
+    approval.resolve(true);
+    await flush();
+    assert.deepEqual(h.data.gatewaySites, { all: false, origins: [tab.origin] });
+    assert.deepEqual(h.injections, navigated ? [] : [{ target: { tabId: 1, documentIds: ['browser-document'] },
+      files: ['gateway-content.js'], world: 'ISOLATED', injectImmediately: true }]);
+    assert.equal(h.sockets.length, 0);
+  }
+});
+
 for (const mode of ['pair', 'reconnect']) {
   test(`${mode} uses one default endpoint and keeps authentication failures visible`, async () => {
     for (const [message, status] of [[3, 'version_failed'], [4, 'auth_failed']]) {
@@ -171,6 +409,98 @@ for (const mode of ['pair', 'reconnect']) {
     }
   });
 }
+
+// Model the gap between wildcard removal and the user's answer to the narrow request.
+async function switchToSavedSites(h) {
+  const permissions = h.chrome.permissions;
+  const answer = deferred();
+  permissions.contains = async () => true;
+  permissions.onAdded.fire();
+  h.command({ type: 'tab_context', window_id: 17 });
+  await flush();
+  permissions.remove = async () => {
+    permissions.contains = async () => false;
+    permissions.onRemoved.fire();
+    return true;
+  };
+  permissions.request = () => answer.promise;
+  h.command({ type: 'sites', action: 'individual' });
+  return async () => {
+    permissions.contains = async ({ origins }) => origins.every(pattern => !pattern.includes('://*/'));
+    permissions.onAdded.fire();
+    answer.resolve(true);
+    await flush();
+  };
+}
+
+test('a custom gateway reconnect waits for the switch to saved sites', async () => {
+  const h = await worker({ gatewayCredential: credential(), gatewayPreferences: { endpoint: 'desktop.local' },
+    gatewaySites: { all: true, origins: ['https://dapp.test'] } });
+  const { socket } = await established(h);
+  socket.close(); await flush();
+  const grant = await switchToSavedSites(h);
+  await h.advance(1000);
+  assert.equal(h.sockets.length, 1);
+  await grant();
+  assert.deepEqual(h.sockets.map(s => s.url), ['ws://desktop.local:43110/', 'ws://desktop.local:43110/']);
+});
+
+test('the first wallet snapshot after connection or unlock establishes the chain for early queries', async () => {
+  const h = await worker({ gatewayCredential: credential(), gatewaySites: { all: true, origins: [] } });
+  const session = await established(h);
+  const page = h.provider(); await flush();
+  const last = () => JSON.parse(new TextDecoder().decode(Uint8Array.from(session.socket.sent.at(-1))));
+  const { document } = last();
+  for (const generation of [1, 3]) {
+    if (generation === 3) {
+      await session.send({ type: 'state', version: 1, generation: 2, locked: true });
+      await session.send({ type: 'state', version: 1, generation, locked: false });
+    }
+    const scope = { version: 1, generation, document, document_generation: 1 };
+    await session.send({ ...scope, type: 'provider_state', accounts: [], chain_id: null });
+    const id = String(generation);
+    page.request({ id, method: 'eth_chainId' }); await flush();
+    const { request_id } = last();
+    await session.send({ type: 'ui_snapshot', version: 1, generation, locked: false, accounts: [],
+      pending_connects: [], pending_requests: [], chains: [{ id: 1 }], public_view: { selected_chain: 1 } });
+    await session.send({ ...scope, type: 'provider_response', request_id, result: '0x1' });
+    assert.equal(page.port.messages.find(m => m.type === 'response' && m.id === id)?.result, '0x1');
+  }
+});
+
+test('a held chain answer follows desktop selection only for unconnected sites', async () => {
+  for (const connected of [false, true]) {
+    const h = await worker({ gatewayCredential: credential(),
+      gatewaySites: { all: true, origins: ['https://dapp.test'] } });
+    const session = await established(h);
+    const select = id => session.send({ type: 'ui_snapshot', version: 1, generation: 1, locked: false,
+      accounts: [], pending_connects: [], pending_requests: [], chains: [{ id: 1 }, { id: 10 }],
+      public_view: { selected_chain: id } });
+    await select(1);
+    const page = h.provider(); await flush();
+    const last = () => JSON.parse(new TextDecoder().decode(Uint8Array.from(session.socket.sent.at(-1))));
+    const { document } = last();
+    page.request({ id: 'early', method: 'eth_chainId' }); await flush();
+    const early = last().request_id;
+    await session.send({ type: 'provider_state', version: 1, document, generation: 1, document_generation: 1,
+      accounts: connected ? ['account'] : [], chain_id: connected ? '0x1' : null });
+    page.request({ id: 'held', method: 'net_version' }); await flush();
+    const answer = (result, request_id = last().request_id) => session.send({ type: 'provider_response',
+      version: 1, document, generation: 1, document_generation: 1, request_id, result });
+    const grant = await switchToSavedSites(h);
+    await answer('1');
+    await select(10);
+    await answer('0x1', early);
+    const responses = () => page.port.messages.filter(m => m.type === 'response');
+    assert.deepEqual(responses(), []);
+    await grant();
+    assert.deepEqual(responses().map(m => [m.result, m.error?.code]),
+      connected ? [['1', undefined], ['0x1', undefined]] : [[undefined, -32002], [undefined, -32002]]);
+    page.request({ id: 'fresh', method: 'eth_chainId' }); await flush();
+    await answer(connected ? '0x1' : '0xa');
+    assert.equal(responses().at(-1).result, connected ? '0x1' : '0xa');
+  }
+});
 
 test('desktop restart reconnects when the browser delays WebSocket opening', async () => {
   const saved = credential();
@@ -574,6 +904,92 @@ test('private and public presentation is purged on lock and cannot return throug
   assert.ok(!h.ui().port.messages[0].private_view);
 });
 
+test('disconnect and hide refuses both changes during another view’s prompt and succeeds on retry', async () => {
+  const h = await worker({ gatewayCredential: credential() });
+  const session = await established(h);
+  const panel = h.ui('chrome-extension://test/index.html?mode=sidepanel');
+  h.command({ type: 'tab_context', window_id: 17 });
+  panel.request({ type: 'tab_context', window_id: 17 });
+  await session.send({ type: 'ui_snapshot', version: 1, generation: 1, locked: false,
+    accounts: [], permissions: [{ permission_id: 'grant', origin: 'https://dapp.test/' }],
+    pending_connects: [], pending_requests: [] });
+  const prompt = deferred();
+  h.chrome.permissions.request = () => prompt.promise;
+  h.command({ type: 'sites', action: 'all' });
+  panel.request({ type: 'sites', action: 'remove', origin: 'https://dapp.test' });
+  await flush();
+  assert.equal(panel.port.messages.at(-1).notice, 'busy');
+  assert.ok(!h.states.some(m => m.type === 'site_notice'));
+  const before = session.socket.sent.length;
+  const forget = () => panel.request({ type: 'public_view', generation: 1,
+    command: { type: 'forget_site', permission_id: 'grant' } });
+  forget();
+  assert.ok(panel.port.messages.at(-1).ui_error);
+  assert.equal(session.socket.sent.length, before);
+  assert.deepEqual(h.data.gatewaySites.origins, ['https://dapp.test']);
+  prompt.resolve(false);
+  await flush();
+  forget();
+  await flush();
+  assert.deepEqual(h.data.gatewaySites.origins, []);
+  const commands = session.socket.sent.slice(before).map(bytes => JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))).command);
+  assert.deepEqual(commands, [{ type: 'revoke_permission', permission_id: 'grant' }]);
+});
+
+test('changing a site account uses its grant chain without changing the Home choices', async () => {
+  const h = await worker({ gatewayCredential: credential() });
+  const session = await established(h);
+  const ui = h.ui();
+  const snapshot = chains => session.send({ type: 'ui_snapshot', version: 1, generation: 1, locked: false,
+    chains, accounts: [{ uuid: 'first' }, { uuid: 'second' }, { uuid: 'eth', chain_id: 1 }],
+    public_view: { selected_chain: 1, other_chain_accounts: [{ uuid: 'arb', chain_id: 42161 }] },
+    permissions: [{ permission_id: 'grant', account_uuid: 'first', chain_id: 42161 }],
+    pending_connects: [], pending_requests: [] });
+  const before = session.socket.sent.length;
+  const submit = command => ui.request({ type: 'public_view', generation: 1, command });
+  const replace = uuid => submit({ type: 'reissue_permission', permission_id: 'grant', public_account_uuid: uuid });
+  await snapshot([{ id: 1 }]);
+  replace('second');
+  await flush();
+  await snapshot([{ id: 1 }, { id: 42161 }]);
+  submit({ type: 'select_account', public_account_uuid: 'arb' });
+  replace('eth');
+  replace('arb');
+  await flush();
+  const commands = session.socket.sent.slice(before).map(bytes => JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))).command);
+  assert.deepEqual(commands, [{ type: 'reissue_permission', permission_id: 'grant', public_account_uuid: 'arb' }]);
+});
+
+test('Sites shows live accounts only while the grant chain is available and the wallet unlocked', async () => {
+  const h = await worker({ gatewayCredential: credential() });
+  const session = await established(h);
+  await session.snapshot([]);
+  h.command({ type: 'tab_context', window_id: 17 });
+  const page = h.provider(); await flush();
+  const sites = () => h.states.findLast(message => message.type === 'sites');
+  const registration = JSON.parse(new TextDecoder().decode(Uint8Array.from(session.socket.sent.at(-1))));
+  const state = (generation, chain) => session.send({ type: 'provider_state', version: 1, generation: 1,
+    document_generation: generation, document: registration.document, accounts: ['0x1234'], chain_id: chain });
+  await state(1, '0x1');
+  assert.deepEqual([...sites().tab.accounts], ['0x1234']);
+  await state(2, null);
+  assert.equal(sites().tab.accounts.length, 0);
+  assert.equal(sites().tab.registered, true);
+  assert.deepEqual([...page.port.messages.at(-1).accounts], ['0x1234']);
+  assert.equal(page.port.messages.at(-1).chainId, null);
+  await state(3, '0x1');
+  assert.deepEqual([...sites().tab.accounts], ['0x1234']);
+  await session.send({ type: 'state', version: 1, generation: 2, locked: true });
+  assert.equal(sites().tab.accounts.length, 0);
+  assert.equal(sites().tab.enabled, true);
+  assert.equal(h.states.findLast(message => message.type === 'ui_snapshot').current_tab_origin, null);
+  h.command({ type: 'sites', action: 'remove', origin: sites().tab.origin });
+  await flush();
+  assert.equal(sites().tab.enabled, false);
+  assert.equal(sites().tab.loaded, false);
+  assert.equal(h.states.at(-1).notice, 'hidden');
+});
+
 test('current-tab connect is view-scoped and browser-attested across navigation', async () => {
   const h = await worker({ gatewayCredential: credential() });
   const session = await established(h);
@@ -628,7 +1044,7 @@ async function bootstrapView({ popup = false, tab = false, mode = 'notification'
   const bootstrap = await readFile(new URL('../../extensions/railoxide/bootstrap.js', import.meta.url), 'utf8');
   const domEvents = new Map(), windowEvents = new Map(), sent = [], viewCalls = [];
   let time = 0;
-  const ports = [], timers = new Map();
+  const ports = [], timers = new Map(), intervals = new Map();
   const nodes = new Map();
   const node = selector => {
     if (!nodes.has(selector)) nodes.set(selector, { hidden: selector === '#graphics-help', textContent: '', addEventListener() {} });
@@ -664,6 +1080,8 @@ async function bootstrapView({ popup = false, tab = false, mode = 'notification'
       },
       action: { async openPopup(options) { assert.equal(options.windowId, 17); viewCalls.push('open-popup'); } },
     },
+    setInterval(callback, delay) { intervals.set(delay, callback); return delay; },
+    clearInterval(delay) { intervals.delete(delay); },
     setTimeout(callback, delay) { timers.set(delay, callback); return delay; },
     clearTimeout(delay) { timers.delete(delay); },
     fetch: async url => ({ ok: true, arrayBuffer: async () => url.endsWith('WALLET-ASSETS.json') ? new TextEncoder().encode('[]').buffer : Uint8Array.of(1).buffer }),
@@ -673,7 +1091,7 @@ async function bootstrapView({ popup = false, tab = false, mode = 'notification'
   vm.runInContext(bootstrap.replace(/^import .*;\n/gm, '')
     .replace("runtime = await import('./browser_frontend.js');", 'runtime = browserRuntime;'), context);
   await flush();
-  return { context, domEvents, windowEvents, sent, ports, timers, viewCalls,
+  return { context, domEvents, windowEvents, sent, ports, timers, intervals, viewCalls,
     incoming: message => ports.at(-1).incoming(message),
     disconnected: () => ports.at(-1).disconnected(),
     setTime(value) { time = value; } };

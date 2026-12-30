@@ -114,7 +114,8 @@ export const invalidChainEditorOutcome = outcome => !outcome || !['ready', 'fail
 const lockedSnapshotExposes = message => message.accounts.length ||
   message.pending_connects.some(prompt => prompt.accounts?.length) ||
   message.public_view?.selected_account || message.public_view?.selected_chain || message.public_view?.balances?.length ||
-  message.public_view?.drafts?.length || message.permissions?.length || message.private_view != null ||
+  message.public_view?.other_chain_accounts?.length || message.public_view?.drafts?.length ||
+  message.permissions?.length || message.private_view != null ||
   message.network_view != null || message.network_results?.length;
 const publicViewPresentation = (publicView, privateActions) => publicView && { ...publicView,
   ...(Array.isArray(publicView.drafts) ? { drafts: publicView.drafts.filter(draft =>

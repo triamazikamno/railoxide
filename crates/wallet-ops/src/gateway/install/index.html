@@ -35,6 +35,10 @@
   .step h3 { font-size:14px; line-height:24px; font-weight:600; }
   .step .c { grid-column:2; display:flex; flex-direction:column; gap:8px; font-size:13px; line-height:19px; }
   .step .c p { color:var(--text-muted); }
+  .sites-icon {
+    width:24px; height:20px; padding:1px 3px; vertical-align:middle;
+    background:#383838; border-radius:4px; stroke:#fbbf24;
+  }
   .step .c ol { padding-left:18px; color:var(--text); display:flex; flex-direction:column; gap:4px; }
   .step .c ol li span.aside { color:var(--text-muted); }  .code {
     font-family:Menlo,Consolas,"DejaVu Sans Mono",monospace; font-size:12px;
@@ -174,11 +178,26 @@
     <div class="c connect-remote">
       <p>Open the extension settings and enter the gateway address:</p>
       <div class="kbd"><span class="code">ws://{{HOST}}/</span><button class="copy" type="button">Copy</button></div>
-      <p>Allow the access prompt, then create a pairing in the desktop app and enter the code.</p>
+      <p>Allow access if your browser asks, then create a pairing in the desktop app and enter the code.</p>
+    </div></div>
+
+  <div class="step"><span class="n">6</span><h3>Connect a DApp</h3>
+    <div class="c">
+      <p>Open the DApp in its own tab. In RailOxide Gateway, select
+        <svg class="sites-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="the Sites button">
+          <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+          <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+          <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+          <path d="m2 2 20 20" />
+        </svg> next to Settings. Check the address, choose <b>Make RailOxide visible</b>, then <b>Allow discovery</b>. This lets the site find the wallet without granting new account access.</p>
+      <p>For Brave Tor windows, turn on <b>Allow in Private</b> in the extension’s details. Allow discovery in the Tor window, then reload the tab.</p>
+      <p>RailOxide tries to start immediately. If the DApp can’t find it, reload the tab. Choose RailOxide in the DApp’s wallet selector or <b>Connect account to DApp</b> in <b>Sites</b>. Review the DApp, account and network before choosing <b>Connect</b>.</p>
     </div></div>
 
   <div class="step"><span class="n" style="border-color:transparent"></span><h3>Updating</h3>
-    <div class="c"><p>Download again, verify it, extract over the same folder, then click <b>Reload</b> on the extension card.</p></div></div>
+    <div class="c">
+      <p>Download again, verify it, extract over the same folder, then click <b>Reload</b> on the extension card.</p>
+    </div></div>
 
   <section class="step" id="graphics-troubleshooting">
     <span class="n" style="border-color:transparent" aria-hidden="true"></span><h3>Graphics startup fails in a Linux VM</h3>
@@ -253,5 +272,22 @@
   }
 })();
 </script>
+<!-- Sites icon: Lucide eye-off, from gpui-kit-assets.
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
 </body>
 </html>

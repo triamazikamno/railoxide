@@ -108,9 +108,9 @@ impl DappProvider {
         self.wallet.same_authority(wallet)
     }
     pub(in crate::gateway) fn permissions(&self) -> Vec<GatewayPermissionSummary> {
-        if self.wallet.view.is_none() {
+        let Some(view) = &self.wallet.view else {
             return Vec::new();
-        }
+        };
         self.permissions
             .iter()
             .filter_map(|permission| {
@@ -119,6 +119,9 @@ impl DappProvider {
                     url: permission.origin.web_origin()?.as_str().to_owned(),
                     paired_peer_id: permission.origin.paired_peer_id()?.to_owned(),
                     public_account_uuid: permission.public_account_uuid.clone(),
+                    different_wallet: !permission
+                        .public_account_scope
+                        .includes_wallet(view.wallet_id()),
                     chain_id: permission.chain_id,
                 })
             })

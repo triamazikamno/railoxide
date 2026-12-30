@@ -6,7 +6,7 @@ const isMac = navigator.platform.includes('Mac') || navigator.userAgent.includes
 const STARTUP_TIMEOUT_MS = 30_000;
 const REQUIRED_COMPONENT_ICONS = ['check', 'search', 'close', 'inbox', 'loader', 'loader-circle', 'settings', 'copy',
   'chevron-down', 'chevron-right', 'chevron-left', 'arrow-down', 'triangle-alert', 'circle-check', 'circle-x', 'globe', 'info',
-  'clock'];
+  'eye-off', 'clock'];
 const startedAt = 0; // performance.timeOrigin is this document navigation start.
 const shell = document.querySelector('#startup');
 const message = document.querySelector('#startup-message');
@@ -21,6 +21,8 @@ let runtimeInitialized = false;
 let uiPort;
 let stateCallback;
 let snapshotCallback;
+let sitesCallback;
+let sitesSnapshot;
 let chainEditorCallback;
 let connectSnapshot = { locked: true, accounts: [], pending_connects: [], pending_requests: [] };
 const isSidePanel = new URL(location.href).search === '?mode=sidepanel';
@@ -59,6 +61,13 @@ function deliverSnapshot(snapshot) {
   const callback = snapshotCallback;
   queueMicrotask(() => {
     if (callback && callback === snapshotCallback && isLive()) callback(connectSnapshot);
+  });
+}
+function deliverSites(message) {
+  sitesSnapshot = message;
+  const callback = sitesCallback;
+  queueMicrotask(() => {
+    if (callback === sitesCallback && isLive()) callback?.(sitesSnapshot);
   });
 }
 let gatewayStatus = 'disconnected';
@@ -222,6 +231,35 @@ function receiveWorkerState(message) {
   if (message.status === 'disconnected') clearPopupOpening();
   deliverStatus(message.status, typeof message.endpoint === 'string' ? message.endpoint : gatewayEndpoint);
 }
+async function requestSitePermission(port, origins) {
+  // A dialog owned by this view doesn't keep the worker's pending choice alive.
+  const keepAlive = setInterval(() => {
+    if (uiPort === port) port.postMessage({ type: 'site_permission_pending' });
+  }, 20_000);
+  let granted;
+  try { granted = await chrome.permissions.request({ origins }); }
+  catch { /* Report a failed prompt separately from a denial. */ }
+  finally { clearInterval(keepAlive); }
+  if (uiPort === port) port.postMessage({ type: 'site_permission', granted });
+}
+function matchesReloadTarget(active, tabId) {
+  return active?.id === tabId && !active.pendingUrl && new URL(active.url).origin === sitesSnapshot.tab.origin;
+}
+async function reloadSite(port, message) {
+  const current = () => uiPort === port && sitesSnapshot?.tab?.token === message.token;
+  try {
+    const [active] = await chrome.tabs.query({ currentWindow: true, active: true });
+    if (!current()) return;
+    if (matchesReloadTarget(active, message.tab_id)) {
+      // Brave cannot address Tor tabs by ID. Only this view's implicit
+      // current tab stays in its own window when another window has focus.
+      if (active.incognito) await chrome.tabs.reload();
+      else await chrome.tabs.reload(active.id);
+      return;
+    }
+  } catch { /* The browser may not allow reloading this tab. */ }
+  if (current()) deliverSites({ ...sitesSnapshot, error: 'Reload this tab in your browser.' });
+}
 function receiveWorkerMessage(port, message) {
   if (uiPort !== port) return;
   switch (message?.type) {
@@ -229,19 +267,30 @@ function receiveWorkerMessage(port, message) {
     case 'chain_editor': if (chainEditorCallback) chainEditorCallback(message); break;
     case 'ui_snapshot': receiveUiSnapshot(port, message); break;
     case 'state': receiveWorkerState(message); break;
+    default: receiveSiteMessage(port, message);
+  }
+}
+function receiveSiteMessage(port, message) {
+  switch (message?.type) {
+    case 'sites': deliverSites(message); break;
+    case 'site_notice': sitesCallback?.(message); break;
+    case 'reload_site': void reloadSite(port, message); break;
+    case 'site_permission': void requestSitePermission(port, message.origins); break;
   }
 }
 function attachWorker() {
   if (!isLive()) return;
   const port = chrome.runtime.connect({ name: 'gateway-ui-v1' });
   uiPort = port;
-  if (Number.isInteger(hostingWindowId)) port.postMessage({ type: 'tab_context', window_id: hostingWindowId });
+  // Even a standalone window with no active tab can manage saved sites.
+  port.postMessage({ type: 'tab_context', window_id: hostingWindowId ?? null });
   port.onMessage.addListener(message => receiveWorkerMessage(port, message));
   port.onDisconnect.addListener(() => {
     if (uiPort !== port) return;
     cancelViewChange();
     uiPort = null;
     clearPopupOpening();
+    deliverSites(undefined);
     deliverSnapshot({ locked: true, accounts: [], pending_connects: [], pending_requests: [] });
     deliverStatus('disconnected');
     portRetry = setTimeout(attachWorker, 1000);
@@ -255,6 +304,8 @@ function detachWorker() {
   hostEpoch += 1;
   stateCallback = null;
   snapshotCallback = null;
+  sitesCallback = null;
+  sitesSnapshot = undefined;
   chainEditorCallback = null;
   connectSnapshot = { locked: true, accounts: [], pending_connects: [], pending_requests: [] };
   clearTimeout(portRetry);
@@ -333,8 +384,10 @@ function postAfterPermission(config, expected, message) {
 }
 function postScopedCommand(value, command) {
   try {
+    const input = JSON.parse(value);
+    if (input.type === 'connect_tab' && input.token !== connectSnapshot.current_tab_token) return;
     uiPort.postMessage({ type: command, generation: connectSnapshot.generation,
-      tab_token: connectSnapshot.current_tab_token, command: JSON.parse(value) });
+      tab_token: connectSnapshot.current_tab_token, command: input });
   } catch { /* Only the packaged frontend supplies serialized UI commands. */ }
 }
 function postDesktopCommand(value, command) {
@@ -352,6 +405,10 @@ function configureEndpoint(value) {
 }
 // railoxideHost.command handlers, called as handler(value, command) once the view is ready.
 const hostCommands = Object.freeze({
+  sites(value) {
+    // Keep the displayed token and the confirmation click's user gesture.
+    uiPort.postMessage({ ...JSON.parse(value), type: 'sites' });
+  },
   unlock(value) {
     try { uiPort.postMessage({ type: 'unlock', command: JSON.parse(value) }); } catch {}
   },
@@ -421,6 +478,10 @@ Object.defineProperty(globalThis, 'railoxideHost', { value: Object.freeze({
     deliverStatus(gatewayStatus);
   },
   subscribeChainEditor(callback) { chainEditorCallback = callback; },
+  subscribeSites(callback) {
+    sitesCallback = callback;
+    deliverSites(sitesSnapshot);
+  },
   subscribeConnect(callback) {
     snapshotCallback = callback;
     deliverSnapshot(connectSnapshot);
