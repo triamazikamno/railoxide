@@ -47,6 +47,7 @@
   .kbd { display:inline-flex; align-items:center; gap:6px; }
   .command { display:flex; flex-wrap:wrap; margin-top:8px; }
   .command .code { min-width:0; overflow-wrap:anywhere; }
+  .command .code span { display:inline-block; max-width:100%; }
   .dl { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   .btn {
     display:inline-flex; align-items:center; justify-content:center; gap:6px; height:32px; padding:0 12px;
@@ -202,15 +203,16 @@
   <section class="step" id="graphics-troubleshooting">
     <span class="n" style="border-color:transparent" aria-hidden="true"></span><h3>Graphics startup fails in a Linux VM</h3>
     <div class="c">
-      <p>If the extension reports “Startup failed during graphics initialization” in Brave, try these steps:</p>
+      <p>If the extension stalls or fails during graphics initialization in Brave, check whether your VM uses Mesa’s <b>llvmpipe</b> software renderer. We tested this workaround on Qubes OS with VM 3D acceleration disabled.</p>
       <ol>
-        <li>Open <span class="kbd"><span class="code">brave://settings/system</span><button class="copy" type="button">Copy</button></span> and enable <b>Use graphics acceleration when available</b>. Your VM’s <b>3D acceleration can remain disabled</b>.</li>
-        <li>Fully quit Brave, then launch it from a terminal:
-          <div class="kbd command"><code class="code">brave-browser --disable-gpu-compositing --ignore-gpu-blocklist</code><button class="copy" type="button">Copy</button></div>
+        <li>Open <span class="kbd"><span class="code">brave://settings/system</span><button class="copy" type="button">Copy</button></span> and enable <b>Use graphics acceleration when available</b>.</li>
+        <li>Relaunch Brave if prompted. Open <span class="code">brave://gpu</span> and continue only if <b>GL_RENDERER</b> lists <b>llvmpipe</b>.</li>
+        <li>Fully quit Brave, then run this command in the VM’s terminal. The Mesa settings help Brave start its GPU sandbox. The command overrides Brave’s GPU blocklist for all tabs in this session.
+          <div class="kbd command"><code class="code">LP_NUM_THREADS=0 MESA_SHADER_CACHE_DISABLE=true <span>brave-browser</span> <span>--disable-gpu-compositing</span> <span>--ignore-gpu-blocklist</span></code><button class="copy" type="button">Copy</button></div>
         </li>
-        <li>Reopen the extension.</li>
+        <li>Open <span class="code">brave://gpu</span> again. Under <b>Driver Information</b>, check that <b>Sandboxed</b> is <b>true</b> before reopening the extension. If it says <b>false</b>, quit Brave.</li>
       </ol>
-      <p>This configuration worked with VM 3D acceleration disabled, including on Whonix. If startup still fails, open <span class="code">brave://gpu</span>, select <b>Download Report to File</b>, and include the report in your bug report.</p>
+      <p>If you still need help, select <b>Download Report to File</b> on <span class="code">brave://gpu</span>. Review the file for personal information before attaching it to a bug report.</p>
     </div>
   </section>
 
