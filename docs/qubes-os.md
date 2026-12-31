@@ -4,6 +4,25 @@ Give RailOxide its own Debian qube to keep your wallet separate from other apps.
 
 This guide uses the [build without Ledger or Trezor support](flatpak.md#permissions). If you use DApps, you can [pair Brave in another qube](#pair-a-browser-in-another-qube) later.
 
+<details>
+<summary>Already use Qubes Salt? Automate the installation</summary>
+
+The [wallet state](../scripts/qubes/railoxide.sls) clones `debian-13-xfce`, installs Flatpak in the clone and sets up RailOxide in a new qube with the settings below. Shut down the source template first. The names `railoxide-debian` and `railoxide` must be free.
+
+[Salt runs as root in dom0](https://doc.qubes-os.org/en/latest/user/advanced-topics/salt.html). Only use state files you’ve reviewed and trust. If you’re unsure about [copying files into dom0](https://doc.qubes-os.org/en/latest/user/how-to-guides/how-to-copy-from-dom0.html#copying-to-dom0), follow the manual steps below.
+
+In **dom0**, run these commands from the directory containing the reviewed file. Check the preview before running the last command.
+
+```bash
+sudo install -D -m 0644 railoxide.sls /srv/user_salt/railoxide.sls
+sudo qubesctl state.sls railoxide saltenv=user test=True
+sudo qubesctl state.sls railoxide saltenv=user
+```
+
+Once it finishes, skip to [Open RailOxide](#open-railoxide). You can rerun the state if a download fails.
+
+</details>
+
 ## Prepare the Debian template
 
 In **Qube Manager**, clone `debian-13-xfce` and name the copy `railoxide-debian`. Open a terminal in **railoxide-debian** and install Flatpak.
@@ -26,7 +45,7 @@ Create a qube named **railoxide** with the settings below. A disposable qube wou
 | Net qube | `sys-firewall` |
 | Private storage | 16 GiB |
 
-## Install and open RailOxide
+## Install RailOxide
 
 Open a terminal in **railoxide** and install the wallet without `sudo`. Accept the prompts for RailOxide and Flathub.
 
@@ -34,7 +53,9 @@ Open a terminal in **railoxide** and install the wallet without `sudo`. Accept t
 flatpak install --user https://triamazikamno.github.io/railoxide/flatpak/RailOxide-NoHardware.flatpakref
 ```
 
-Launch RailOxide from the same terminal. If you prefer to route the whole qube through Tor, [set up Whonix](#use-whonix-for-the-wallet-qube) first.
+## Open RailOxide
+
+Launch RailOxide from a terminal in **railoxide**. If you prefer to route the whole qube through Tor, [set up Whonix](#use-whonix-for-the-wallet-qube) first.
 
 ```bash
 flatpak run io.github.triamazikamno.RailOxide
@@ -104,7 +125,24 @@ Shut down the template and restart `dapps`.
 
 In **railoxide**, open **Browser pairing** and turn on **Enable browser gateway**. Leave the address at `127.0.0.1:43110`.
 
-In **dom0**, type `sudoedit /etc/qubes/policy.d/30-railoxide.policy` and add the following line. This lets any program in `dapps` reach port `43110` in `railoxide`.
+The next step lets any program in `dapps` reach port `43110` in `railoxide`.
+
+<details>
+<summary>Use Qubes Salt to set up the connection</summary>
+
+Review the [browser state](../scripts/qubes/railoxide-browser.sls) and check the two qube names at the top. In **dom0**, run these commands from the directory containing the reviewed file.
+
+```bash
+sudo install -D -m 0644 railoxide-browser.sls /srv/user_salt/railoxide-browser.sls
+sudo qubesctl state.sls railoxide-browser saltenv=user test=True
+sudo qubesctl state.sls railoxide-browser saltenv=user
+```
+
+Salt adds the policy and starts the forwarding service in `dapps`. Continue with [Install and pair the extension](#install-and-pair-the-extension).
+
+</details>
+
+For manual setup, type `sudoedit /etc/qubes/policy.d/30-railoxide.policy` in **dom0** and add the following line.
 
 ```text
 qubes.ConnectTCP +43110 dapps railoxide allow
