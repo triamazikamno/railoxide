@@ -12,6 +12,8 @@ Both variants include the browser extension. Use **Browser pairing** in the app 
 
 ## Install
 
+Using Qubes OS? [Start with the Qubes guide](qubes-os.md). It shows which commands to run in the template and which to run in your wallet qube.
+
 Install Flatpak through the Linux distribution's package manager if it is not already available.
 
 Default build with Ledger and Trezor support:
@@ -68,8 +70,6 @@ Both variants receive network, GPU, Wayland, and fallback X11 access. They do no
 Network access is required for Tor bootstrap, RPC calls, Waku, artifacts, and WalletConnect. Flatpak cannot restrict a process to only its built-in Tor client, so this sandbox limits access to unrelated host data but cannot protect wallet material from a malicious RailOxide process.
 
 The default build additionally receives `--device=usb`. This exposes raw USB devices for direct Ledger and Trezor access. Host udev rules must still allow the desktop user to open those devices. Use the current [Ledger Linux guidance](https://support.ledger.com/article/115005165269-zd) and [Trezor udev rules](https://trezor.io/learn/a/udev-rules) rather than granting world-writable access to HID devices.
-
-The no-hardware build does not include hardware-wallet integration. Hardware-wallet controls and direct USB access are absent from its UI and binary.
 
 Direct X11 access weakens desktop isolation because X11 clients share a trusted display server. Wayland provides the stronger desktop boundary and is preferred when available.
 

@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/triamazikamno/railoxide/releases">Releases</a> ·
   <a href="#flatpak">Install</a> ·
+  <a href="#qubes-os">Qubes OS</a> ·
   <a href="#macos">macOS</a> ·
   <a href="#windows">Windows</a> ·
   <a href="#build">Build</a> ·
@@ -58,6 +59,10 @@ flatpak install --user https://triamazikamno.github.io/railoxide/flatpak/RailOxi
 ```
 
 Both builds otherwise use the same sandbox and update repository. Install only one variant at a time. See the [`Flatpak guide`](docs/flatpak.md) for permissions, updates, and data migration.
+
+## Qubes OS
+
+[Set up RailOxide in its own Debian qube](docs/qubes-os.md). You can also [use Whonix](docs/qubes-os.md#use-whonix-for-the-wallet-qube) or [pair a browser in another qube](docs/qubes-os.md#pair-a-browser-in-another-qube).
 
 ## macOS
 
