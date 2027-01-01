@@ -279,6 +279,7 @@ impl ChainUtxoState {
                 ..
             } => *ppoi_workflow_status,
             Self::Idle | Self::Loading { .. } => WalletPpoiWorkflowStatus {
+                unchecked: 0,
                 awaiting_recovery: 0,
                 awaiting_public_txid_data: 0,
                 awaiting_poi_data: 0,

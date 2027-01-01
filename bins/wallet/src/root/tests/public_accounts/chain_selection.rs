@@ -542,3 +542,55 @@ fn network_status_stays_reachable_above_dialogs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[gpui::test]
+fn view_only_wallet_with_a_global_payer_cannot_start_shield_or_account_setup(
+    cx: &mut TestAppContext,
+) {
+    use crate::root::dialogs::PublicAccountDialogKind;
+
+    let path = temp_wallet_db_root("observer-public");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    root.update_in(cx, |root, window, cx| {
+        select_observer(root, window, cx);
+        let payer = &root.public_accounts[0];
+        assert!(payer.is_global());
+        let uuid: Arc<str> = Arc::from(payer.public_account_uuid.as_str());
+        for asset in [
+            PublicAssetId::Native,
+            PublicAssetId::Erc20(Address::repeat_byte(1)),
+        ] {
+            root.open_public_action_dialog(uuid.clone(), asset, window, cx);
+            root.set_public_action_mode(PublicActionMode::Shield, window, cx);
+            assert_eq!(root.public_form.action_mode, PublicActionMode::Send);
+            assert!(root.native_shield_route().is_none());
+            assert!(!root.public_form.shield_gas_fee.refreshing);
+            assert!(root.public_shield_draft(cx).is_none());
+            assert!(
+                root.public_form
+                    .shield_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("view-only"))
+            );
+        }
+        for kind in [
+            PublicAccountDialogKind::Import,
+            PublicAccountDialogKind::Derive,
+        ] {
+            assert!(
+                root.open_public_account_dialog(kind, window, cx)
+                    .upgrade()
+                    .is_none()
+            );
+        }
+    });
+    cx.update(|window, _| window.remove_window());
+    drop(root);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(path).unwrap();
+}

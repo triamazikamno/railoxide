@@ -55,7 +55,7 @@ pub use models::*;
 pub use records::*;
 pub use store::{
     DeviceAuthStatus, GatewayPermission, PublicAccountFamily, PublicKeyExportError,
-    SoftwareContextMatch, self_broadcast_accounts,
+    SoftwareContextMatch, self_broadcast_accounts, viewing_key_address,
 };
 pub use unlock::*;
 

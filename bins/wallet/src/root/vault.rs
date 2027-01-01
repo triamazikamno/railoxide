@@ -41,8 +41,7 @@ use zeroize::Zeroizing;
 
 use super::wallet_header::WalletSelectItem;
 use super::{
-    BroadcasterActivityTab, ChainUtxoState, WalletRoot, dialog_max_height,
-    secondary_dialog_content_width,
+    BroadcasterActivityTab, WalletRoot, dialog_max_height, secondary_dialog_content_width,
 };
 
 mod change_password;
@@ -57,6 +56,7 @@ pub(in crate::root) use lifecycle::vault_lock_is_allowed;
 mod selection;
 mod setup;
 mod types;
+mod viewing_key_import;
 
 #[cfg(any(feature = "hardware", test))]
 pub(in crate::root) use errors::hardware_setup_vault_error_message;
@@ -107,15 +107,13 @@ pub(in crate::root) use lifecycle::{
 };
 pub(in crate::root) use passphrase_ui::PassphraseOpenUi;
 pub(in crate::root) use pending::{PendingSoftwareProfileOpen, PendingSoftwareProfileOpenStage};
-#[cfg(feature = "hardware")]
-pub(in crate::root::vault) use selection::hardware_device_kind_from_source;
 #[allow(unused_imports)]
 pub(in crate::root) use selection::{
-    HardwareWalletDisplayInfo, hardware_device_kind_from_wallet_select_value,
-    hardware_device_wallet_select_label, hardware_wallet_display_info,
-    passphrase_open_action_is_eligible, remembered_wallet_id_for_restore, visible_wallet_metadata,
-    wallet_options_from_metadata, wallet_select_items_from_metadata,
-    wallet_select_value_for_selected_wallet,
+    HardwareWalletDisplayInfo, hardware_device_kind_from_source,
+    hardware_device_kind_from_wallet_select_value, hardware_device_wallet_select_label,
+    hardware_wallet_display_info, passphrase_open_action_is_eligible,
+    remembered_wallet_id_for_restore, visible_wallet_metadata, wallet_options_from_metadata,
+    wallet_select_items_from_metadata, wallet_select_value_for_selected_wallet,
 };
 #[cfg(test)]
 pub(in crate::root) use setup::{SoftwareProfileRestoreAction, software_profile_restore_action};

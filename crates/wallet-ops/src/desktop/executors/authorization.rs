@@ -93,6 +93,17 @@ impl ExecutorOwner {
         Ok(())
     }
 
+    pub(in crate::desktop) fn require_private_session(
+        &self,
+        view: &DesktopViewSession,
+    ) -> Result<()> {
+        self.ensure_active()?;
+        if !self.view.is_same_wallet_session(view) {
+            return Err(eyre!("the selected private wallet session changed"));
+        }
+        Ok(())
+    }
+
     /// Check owner and custody/action binding without unlocking software credentials.
     pub(super) fn require_executor_source(
         &self,
@@ -100,6 +111,7 @@ impl ExecutorOwner {
         action: &HardwareExecutorAction,
     ) -> Result<()> {
         self.ensure_active()?;
+        self.view.require_spending_wallet()?;
         if let crate::DesktopPrivateSpendAuthorization::HardwareExecutor(hardware) = authorization {
             hardware.require_action(self, action)
         } else {

@@ -23,13 +23,11 @@ fn hardware_wallet_receive_address(wallet: &WalletKeys) -> Result<String, VaultE
 }
 
 impl DesktopVaultStore {
-    /// Validate the retained root without requesting spend material or creating allocation state.
-    pub(crate) fn validate_executor_source(
-        &self,
-        view: &DesktopViewSession,
-    ) -> Result<(), VaultError> {
+    /// Validate the retained view against its wallet metadata, independently of spending access.
+    pub(crate) fn validate_view_source(&self, view: &DesktopViewSession) -> Result<(), VaultError> {
         let metadata = self.load_wallet_metadata_for_session(view)?;
-        if metadata.derivation_index != view.derivation_index() {
+        if metadata.source != view.source() || metadata.derivation_index != view.derivation_index()
+        {
             return Err(VaultError::InvalidWalletMetadata);
         }
         if metadata.source.is_hardware_derived() {
@@ -54,9 +52,8 @@ impl DesktopVaultStore {
                 return Err(VaultError::HardwareWalletIdentityMismatch);
             }
         } else if view.hardware_profile_session().is_some()
-            || metadata.hardware_account.is_some()
-            || metadata.hardware_descriptor.is_some()
-            || metadata.software_context.is_none()
+            || metadata.hardware_derivation_descriptor().is_some()
+            || metadata.software_context.is_some() != metadata.source.is_software()
         {
             return Err(VaultError::InvalidWalletMetadata);
         }

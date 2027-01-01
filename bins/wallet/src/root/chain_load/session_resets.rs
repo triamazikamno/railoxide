@@ -2,6 +2,13 @@
 use super::*;
 
 impl WalletRoot {
+    pub(in crate::root) fn reset_wallet_chain_states(&mut self) {
+        for state in self.chain_states.values_mut() {
+            *state = ChainUtxoState::Idle;
+        }
+        self.poi_artifact_cache_retry_attempts.clear();
+    }
+
     pub(in crate::root) fn reset_wallet_scoped_state(&mut self, cx: &mut Context<'_, Self>) {
         self.invalidate_governance_context();
         self.governance.proposal_participation.clear_session();
@@ -34,10 +41,7 @@ impl WalletRoot {
         if self.active_wallet_tab.needs_railgun() && !self.selected_chain_has_railgun() {
             self.active_wallet_tab = self.default_wallet_tab();
         }
-        for state in self.chain_states.values_mut() {
-            *state = ChainUtxoState::Idle;
-        }
-        self.poi_artifact_cache_retry_attempts.clear();
+        self.reset_wallet_chain_states();
         self.sync_utxo_table(cx);
     }
 
@@ -60,10 +64,7 @@ impl WalletRoot {
         let session_store = self.wallet_sync_lifecycle.session_store_cell();
         let cleanup = self.wallet_sync_lifecycle.supersede_wallet();
         self.start_wallet_sync_cleanup(cleanup);
-        for state in self.chain_states.values_mut() {
-            *state = ChainUtxoState::Idle;
-        }
-        self.poi_artifact_cache_retry_attempts.clear();
+        self.reset_wallet_chain_states();
         self.sync_utxo_table(cx);
         cx.notify();
         WalletPublicSyncCacheResetContext {
@@ -85,10 +86,7 @@ impl WalletRoot {
         let session_store = self.wallet_sync_lifecycle.session_store_cell();
         let cleanup = self.wallet_sync_lifecycle.invalidate();
         self.start_wallet_sync_cleanup(cleanup);
-        for state in self.chain_states.values_mut() {
-            *state = ChainUtxoState::Idle;
-        }
-        self.poi_artifact_cache_retry_attempts.clear();
+        self.reset_wallet_chain_states();
         self.sync_utxo_table(cx);
         cx.notify();
         WalletPublicSyncCacheResetContext {
@@ -197,7 +195,7 @@ impl WalletRoot {
     pub(in crate::root) fn destructive_cache_reset_is_allowed(&mut self) -> bool {
         self.prune_finished_wallet_sync_cleanups();
         destructive_cache_reset_admission_is_allowed(
-            self.manage_wallets.deleting_wallet_id.is_some(),
+            !self.manage_wallets.root_replacement_is_allowed(),
             !self.wallet_sync_cleanup_tasks.is_empty()
                 || self
                     .public_transaction_cleanup
@@ -231,10 +229,7 @@ impl WalletRoot {
         self.private_action_form = None;
         self.clear_private_broadcaster_progress_state();
         self.broadcaster_picker = None;
-        for state in self.chain_states.values_mut() {
-            *state = ChainUtxoState::Idle;
-        }
-        self.poi_artifact_cache_retry_attempts.clear();
+        self.reset_wallet_chain_states();
         self.sync_utxo_table(cx);
         cx.notify();
         self.wallet_sync_cleanup_wait_group()

@@ -10,4 +10,5 @@ disallowed-methods = [
     { path = "alloy_provider::ProviderCcipReadExt::call_with_ccip_read", reason = "bypasses Tor; use CcipReadClient::call with a client built on HttpContext" },
     { path = "alloy_provider::ProviderCcipReadExt::call_with_ccip_read_at", reason = "bypasses Tor; use CcipReadClient::call_at with a client built on HttpContext" },
     { path = "alloy_provider::shared_http_ccip_read_client", reason = "bypasses Tor; build a CcipReadClient on HttpContext's client" },
+    { path = "broadcaster_core::query_rpc_pool::QueryRpcPool::new", reason = "bypasses Tor; use with_http_clients with HttpContext's clients" },
 ]

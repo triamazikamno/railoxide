@@ -40,6 +40,7 @@ impl DesktopVaultStore {
         label: Option<&str>,
         protected_seed_session: Option<&ProtectedSoftwareSeedSession>,
     ) -> Result<TronAccountMetadata, VaultError> {
+        view_session.require_spending_wallet()?;
         let vault_metadata = self.metadata()?;
         let view = unlock_view(&vault_metadata, password)?;
         let mut grant = SpendGrant::one_use(unlock_spend(&vault_metadata, password)?);
@@ -72,6 +73,7 @@ impl DesktopVaultStore {
         entropy: &[u8],
         label: Option<&str>,
     ) -> Result<TronAccountMetadata, VaultError> {
+        view_session.require_spending_wallet()?;
         let wallet_id = view_session.wallet_id();
         let accounts = self.list_tron_account_metadata_with_view(&view_session.view)?;
         let index = next_derived_tron_account_index(&accounts, wallet_id)?;
@@ -124,6 +126,7 @@ impl DesktopVaultStore {
         label: Option<&str>,
         global: bool,
     ) -> Result<TronAccountMetadata, VaultError> {
+        view_session.require_spending_wallet()?;
         let vault_metadata = self.metadata()?;
         let view = unlock_view(&vault_metadata, password)?;
         let spend = unlock_spend(&vault_metadata, password)?;

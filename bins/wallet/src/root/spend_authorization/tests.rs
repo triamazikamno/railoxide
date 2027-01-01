@@ -3,6 +3,7 @@ use gpui_component::WindowExt;
 use wallet_ops::hardware::HardwareDeviceKind;
 mod gateway;
 pub(in crate::root) mod mixed;
+mod view_only;
 use super::*;
 use std::time::Instant;
 use ui::controls::{app_button, app_masked_input};
@@ -16,6 +17,26 @@ use super::super::new_masked_input;
 use super::summary_view::{
     new_spend_authorization_lifetime_select, render_spend_authorization_lifetime_row,
 };
+
+/// Simulate a switch without clearing old approvals or chain state. Only the UUID changes,
+/// so code that compares receive addresses would still see a match.
+pub(in crate::root) fn switch_to_view_only_copy(root: &mut WalletRoot, password: &str) {
+    let store = root.vault_store.as_ref().unwrap();
+    let key = store
+        .export_wallet_shareable_viewing_key(
+            password,
+            root.view_session.as_ref().unwrap().wallet_id(),
+        )
+        .unwrap();
+    let id = wallet_ops::vault::generate_opaque_id().unwrap();
+    store
+        .import_viewing_key(password, &id, "Observer", &key, false)
+        .unwrap();
+    root.wallet_metadata
+        .push(store.load_wallet_metadata(password, &id).unwrap());
+    root.view_session = Some(Arc::new(store.load_view_session(password, &id).unwrap()));
+    root.selected_wallet_id = Some(id.into());
+}
 
 /// Install an unexpired spend grant and return a check that it hasn't been renewed or consumed.
 pub(in crate::root) fn remember_spend(
@@ -818,7 +839,7 @@ fn trezor_app_passphrase_field_has_initial_focus_in_a_public_review(cx: &mut gpu
     cx.update(|window, _| window.remove_window());
 }
 
-fn with_payer_session(
+pub(in crate::root) fn with_payer_session(
     cx: &mut gpui::TestAppContext,
     check: impl FnOnce(&mut WalletRoot, &mut Window, &mut Context<'_, WalletRoot>),
 ) {

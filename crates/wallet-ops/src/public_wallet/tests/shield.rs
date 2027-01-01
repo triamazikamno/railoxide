@@ -472,3 +472,62 @@ async fn shield_speedup_funding_uses_the_previously_signed_gas_limit() {
     assert!(rpc_calls_for(&calls, "eth_estimateGas").is_empty());
     assert!(rpc_calls_for(&calls, "eth_getTransactionCount").is_empty());
 }
+
+#[tokio::test]
+async fn global_payer_cannot_shield_into_view_only_wallet_even_with_credentials() {
+    let (root_dir, db, store, spender) = public_action_request_parts();
+    let (account, observer) = global_payer_with_view_only_wallet(&store, &spender);
+    let server = MockRpcServer::spawn(false, 50_000).await;
+    let mut chain = default_effective_chain(1);
+    chain.rpc_route = RpcChainRoute::new(1, vec![Url::parse(&server.url).unwrap()]);
+    let http = HttpContext::direct_for_tests();
+    let client = http.operation_http_client().await.unwrap();
+    let fee = PublicActionGasFeeSelection::Custom {
+        max_fee_per_gas: 100,
+        max_priority_fee_per_gas: 2,
+    };
+    for asset in [
+        PublicAssetId::Native,
+        PublicAssetId::Erc20(Address::repeat_byte(7)),
+    ] {
+        let request = PublicShieldRequest {
+            executor_owner: None,
+            transaction_tracking: None,
+            chain_id: 1,
+            effective_chain: chain.clone(),
+            view_session: Arc::clone(&observer),
+            vault_store: Arc::clone(&store),
+            authorization: Some(crate::DesktopPrivateSpendAuthorization::VaultPassword(
+                Zeroizing::new(TEST_PASSWORD.into()),
+            )),
+            trezor_app_passphrase: None,
+            trezor_pin_matrix_provider: None,
+            public_account_uuid: account.public_account_uuid.clone(),
+            asset,
+            amount: U256::from(1),
+            profile: PublicShieldTransactionProfile::Railoxide,
+            approval_mode: PublicShieldApprovalMode::Exact,
+            native_preparation: None,
+            native_operation: None,
+            reviewed_gas_limits: Some((50_000, 100_000, 500_000)),
+            gateway_origin: None,
+            gas_fee: fee,
+            gas_fee_mode: PublicActionGasFeeMode::Custom,
+            authorized_fee_ceiling: fee,
+            command_rx: None,
+            event_tx: None,
+        };
+        let error = submit_public_shield_with_progress(request, &http, &client, |_| {
+            panic!("a rejected Shield must not start a Wrap, Approve or Shield step")
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<VaultError>(),
+            Some(VaultError::ViewOnly)
+        ));
+    }
+    assert!(server.calls().is_empty());
+    drop(db);
+    fs::remove_dir_all(root_dir).unwrap();
+}

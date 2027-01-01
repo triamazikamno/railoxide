@@ -12,7 +12,7 @@ impl WalletRoot {
             self.clear_private_swaps(cx);
             return;
         };
-        if self.view_session.is_none()
+        if !self.has_spending_wallet()
             || (chain.swap_profile().is_none() && chain.bridge_origin_profile().is_none())
         {
             self.clear_private_swaps(cx);
@@ -126,7 +126,7 @@ impl WalletRoot {
             .as_ref()
             .filter(|panel| {
                 Some(panel.origin_chain_id) == self.selected_evm_chain()
-                    && self.view_session.is_some()
+                    && self.has_spending_wallet()
                     && panel
                         .session
                         .as_ref()

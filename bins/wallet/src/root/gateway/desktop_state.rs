@@ -155,10 +155,11 @@ impl WalletRoot {
         if self.view_session.is_none() {
             self.private_asset_presentation_cache.borrow_mut().clear();
         }
-        self.gateway
-            .drafts
-            .borrow_mut()
-            .reconcile_wallet(self.view_session.as_ref(), self.active_wallet_generation);
+        self.gateway.drafts.borrow_mut().reconcile_wallet(
+            self.view_session.as_ref(),
+            self.active_wallet_generation,
+            self.last_evm_chain,
+        );
         // Keep effective networking visible to cohort retirement even while the vault is locked.
         let mut network = GatewayWalletState::default();
         network.set_rpc_context(self.http.clone(), &self.effective_chain_configs);
@@ -177,15 +178,12 @@ impl WalletRoot {
             let unlocked =
                 matches!(self.vault_state, VaultState::ViewUnlocked) && self.view_session.is_some();
             // The gateway follows the last EVM chain while Tron is selected.
-            let has_railgun = self
-                .effective_chain_configs
-                .railgun(self.last_evm_chain)
-                .is_ok();
+            let private_actions = unlocked && self.gateway_private_actions_available();
             let mut snapshot = GatewayWalletState {
                 network_view: unlocked.then(|| self.gateway_network_view()),
                 private_view_supported: true,
-                private_actions_supported: unlocked && has_railgun,
-                private_self_broadcast_supported: unlocked && has_railgun,
+                private_actions_supported: private_actions,
+                private_self_broadcast_supported: private_actions,
                 private_view: unlocked.then(|| self.gateway_private_view()),
                 wallet_selection_generation: self.wallet_switch_generation,
                 wallet_transition: matches!(self.vault_state, VaultState::SwitchingWallet),

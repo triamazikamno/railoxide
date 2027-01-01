@@ -67,17 +67,31 @@ pub(super) fn private_asset_presentation(asset: &FormattedTokenTotal) -> Gateway
 }
 
 impl WalletRoot {
+    pub(super) fn gateway_private_actions_available(&self) -> bool {
+        self.has_spending_wallet()
+            && self
+                .effective_chain_configs
+                .railgun(self.last_evm_chain)
+                .is_ok()
+    }
+
+    fn gateway_default_unwrap_asset(&self) -> Option<String> {
+        if !self.unwrap_unshields_by_default {
+            return None;
+        }
+        self.unshield_executor_route(self.last_evm_chain).ok()?;
+        let chain = self.effective_chain_configs.get(self.last_evm_chain)?;
+        Some(chain.wrapped_native_token?.to_string())
+    }
+
     pub(super) fn gateway_private_view(&self) -> GatewayPrivateView {
         let mut presentation = GatewayPrivateView::default();
         presentation.wallets = private_wallet_choices(
             &self.wallet_metadata,
             self.revealed_passphrase_context_id.as_deref(),
         );
-        if let Some(wallet_id) = self.selected_wallet_id.as_ref()
-            && self
-                .view_session
-                .as_ref()
-                .is_some_and(|view| view.wallet_id() == wallet_id.as_ref())
+        if let (Some(wallet_id), Some(view)) =
+            (&self.selected_wallet_id, self.selected_view_session())
         {
             let choice = wallet_select_value_for_selected_wallet(
                 wallet_id,
@@ -93,22 +107,10 @@ impl WalletRoot {
             {
                 presentation.selected_wallet = Some(wallet_id.to_string());
                 presentation.selected_wallet_choice = Some(choice.to_string());
-                presentation.receive_address = self
-                    .view_session
-                    .as_ref()
-                    .and_then(|view| view.receive_address().ok());
+                presentation.receive_address = view.receive_address().ok();
             }
         }
         presentation.selected_chain = Some(self.last_evm_chain);
-        if self.unwrap_unshields_by_default
-            && self.unshield_executor_route(self.last_evm_chain).is_ok()
-        {
-            presentation.default_unwrap_asset = self
-                .effective_chain_configs
-                .get(self.last_evm_chain)
-                .and_then(|chain| chain.wrapped_native_token)
-                .map(|token| token.to_string());
-        }
         if self
             .effective_chain_configs
             .railgun(self.last_evm_chain)
@@ -136,10 +138,13 @@ impl WalletRoot {
             return presentation;
         }
         let state = self.chain_states.get(&self.last_evm_chain);
-        presentation.forms_available =
-            state.is_some_and(ChainUtxoState::private_action_forms_available);
-        presentation.generation_ready =
-            state.is_some_and(ChainUtxoState::private_action_generation_ready);
+        if self.has_spending_wallet() {
+            presentation.forms_available =
+                state.is_some_and(ChainUtxoState::private_action_forms_available);
+            presentation.generation_ready =
+                state.is_some_and(ChainUtxoState::private_action_generation_ready);
+            presentation.default_unwrap_asset = self.gateway_default_unwrap_asset();
+        }
         let sync_labels = match state {
             Some(ChainUtxoState::Loading { progress }) => {
                 let progress = progress.latest();

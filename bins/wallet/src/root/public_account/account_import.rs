@@ -19,6 +19,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.has_spending_wallet() {
+            return;
+        }
         if self.tron_selected() {
             self.add_derived_tron_account(device_auth_password, window, cx);
             return;
@@ -33,11 +36,7 @@ impl WalletRoot {
         if crate::root::private_swap::ui_fixture_hardware_derive() {
             return Some(HardwareDeviceKind::Ledger);
         }
-        match self.selected_wallet_source() {
-            WalletSource::LedgerDerived => Some(HardwareDeviceKind::Ledger),
-            WalletSource::TrezorDerived => Some(HardwareDeviceKind::Trezor),
-            WalletSource::Generated | WalletSource::Imported => None,
-        }
+        crate::root::vault::hardware_device_kind_from_source(self.selected_view_session()?.source())
     }
 
     pub(in crate::root) fn import_public_account_from_input(
@@ -57,7 +56,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.public_form.importing_account {
+        if self.public_form.importing_account || !self.has_spending_wallet() {
             return;
         }
         let Some(store) = self.vault_store.clone() else {

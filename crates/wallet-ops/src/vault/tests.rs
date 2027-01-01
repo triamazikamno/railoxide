@@ -17,6 +17,7 @@ mod public_key_export;
 mod self_broadcast;
 mod software_context;
 mod tron_accounts;
+mod viewing_key;
 mod wallet_metadata;
 mod wallet_storage;
 mod walletconnect_sessions;

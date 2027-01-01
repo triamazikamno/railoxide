@@ -34,18 +34,29 @@ impl WalletRoot {
             .into_any_element()
     }
 
+    pub(in crate::root) const fn wallet_setup_title(&self) -> &'static str {
+        match self.wallet_setup_mode {
+            WalletSetupMode::Choose
+                if matches!(self.vault_state, VaultState::ViewUnlocked)
+                    || self.has_unavailable_wallets =>
+            {
+                "Add wallet"
+            }
+            WalletSetupMode::Choose => "Add your first wallet",
+            WalletSetupMode::GeneratedReview => "Save recovery phrase",
+            WalletSetupMode::Import => "Import recovery phrase",
+            WalletSetupMode::ViewOnly => "Add view-only wallet",
+            WalletSetupMode::Hardware(HardwareDeviceKind::Ledger) => "Ledger-derived wallet",
+            WalletSetupMode::Hardware(HardwareDeviceKind::Trezor) => "Trezor-derived wallet",
+        }
+    }
+
     fn vault_dialog_title(&self) -> &'static str {
         match &self.vault_state {
             VaultState::CreateVault => "Create wallet vault",
             VaultState::UnlockVault => "Unlock wallet",
             VaultState::SwitchingWallet => "Opening wallet",
-            VaultState::SetupWallet => match self.wallet_setup_mode {
-                WalletSetupMode::Choose => "Add your first wallet",
-                WalletSetupMode::GeneratedReview => "Save recovery phrase",
-                WalletSetupMode::Import => "Import wallet",
-                WalletSetupMode::Hardware(HardwareDeviceKind::Ledger) => "Ledger-derived wallet",
-                WalletSetupMode::Hardware(HardwareDeviceKind::Trezor) => "Trezor-derived wallet",
-            },
+            VaultState::SetupWallet => self.wallet_setup_title(),
             VaultState::PendingSoftwareProfileOpen => {
                 pending_software_profile_open_title(self.pending_software_profile_open_stage())
             }
@@ -86,8 +97,22 @@ impl WalletRoot {
                     .text_size(px(22.0))
                     .line_height(px(28.0)),
             )
+            .when(
+                matches!(self.vault_state, VaultState::SetupWallet),
+                |card| card.children(self.unavailable_wallets_warning()),
+            )
             .child(self.render_vault_dialog_content(root))
             .into_any_element()
+    }
+
+    pub(in crate::root) fn unavailable_wallets_warning(&self) -> Option<Alert> {
+        self.has_unavailable_wallets.then(|| {
+            Alert::warning(
+                "wallet-vault-unavailable-wallets",
+                "Some wallets could not be opened. Their saved data is unchanged.",
+            )
+            .small()
+        })
     }
 
     fn render_switching_wallet(delayed: bool) -> gpui::Div {

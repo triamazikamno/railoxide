@@ -1025,6 +1025,8 @@ chrome.runtime.onConnect.addListener(port => {
       } else if (input.type === 'draft') {
         const draft = input.command;
         if (!draft || typeof draft.action !== 'string') return;
+        const shieldUnavailable = railgunUnavailable(uiSnapshot) ||
+          (uiSnapshot.private_view_supported && !uiSnapshot.private_actions_supported);
         const bounded = (value, length) => typeof value === 'string' && value.length <= length;
         if (['create', 'update'].includes(draft.action)) {
           const data = draft.input;
@@ -1074,7 +1076,8 @@ chrome.runtime.onConnect.addListener(port => {
                 allow_out_of_range: data.allow_out_of_range, favorites_only: data.favorites_only });
             }
           } else {
-          if (!data || data.account !== uiSnapshot.public_view?.selected_account || data.chain_id !== uiSnapshot.public_view?.selected_chain ||
+          if (!data || (data.kind === 'shield' && shieldUnavailable) ||
+              data.account !== uiSnapshot.public_view?.selected_account || data.chain_id !== uiSnapshot.public_view?.selected_chain ||
               !['send', 'shield'].includes(data.kind) || !bounded(data.asset, 128) || !bounded(data.amount, 100) || !bounded(data.recipient, 1024) ||
               !(data.address_book_entry === null || bounded(data.address_book_entry, 128)) ||
               typeof data.max !== 'boolean' || typeof data.mimic_railway !== 'boolean') return;
@@ -1116,7 +1119,7 @@ chrome.runtime.onConnect.addListener(port => {
           }
         } else if (['submit', 'cancel', 'dismiss'].includes(draft.action)) {
           const currentDraft = uiSnapshot.public_view?.drafts?.find(current => current.draft_id === draft.draft_id);
-          if (!currentDraft) return;
+          if (!currentDraft || (draft.action === 'submit' && currentDraft.input?.kind === 'shield' && shieldUnavailable)) return;
           if (['private_send', 'unshield'].includes(currentDraft.input?.kind) &&
               (uiSnapshot.locked || uiSnapshot.private_actions_supported !== true ||
                (currentDraft.input?.delivery && uiSnapshot.private_self_broadcast_supported !== true) ||

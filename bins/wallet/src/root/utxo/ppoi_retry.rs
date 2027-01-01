@@ -25,9 +25,7 @@ impl WalletRoot {
         let state = self.chain_states.get(&self.last_evm_chain);
         (
             state.is_some_and(ChainUtxoState::poi_refreshing),
-            state
-                .and_then(ChainUtxoState::poi_refresh_session)
-                .is_some(),
+            self.proof_maintenance_enabled() && self.selected_chain_session().is_some(),
         )
     }
 
@@ -39,6 +37,9 @@ impl WalletRoot {
         #[cfg(debug_assertions)]
         if crate::root::private_swap::ui_fixture_ppoi() {
             self.show_poi_retry(Some(std::future::ready(true)), window, cx);
+            return;
+        }
+        if !self.proof_maintenance_enabled() {
             return;
         }
         let request = self

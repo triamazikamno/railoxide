@@ -3,7 +3,10 @@ use super::{
     DappProvider, GatewayError, GatewayProviderOutcome, GatewayServerMessage, Instant, PeerId,
     Value,
 };
-use crate::gateway::{GatewayPrivateCommand, GatewayPublicCommand};
+use crate::gateway::{
+    GatewayDraftCommand, GatewayDraftKind, GatewayDraftPayload, GatewayPrivateCommand,
+    GatewayPublicCommand,
+};
 
 impl DappProvider {
     pub(in crate::gateway) fn attach_ui_peer(&mut self, session: u64, peer: PeerId) {
@@ -46,33 +49,7 @@ impl DappProvider {
                 Err(GatewayError::Unavailable)
             }
             GatewayPublicCommand::Draft { command: draft } => {
-                let private_input = match draft.as_ref() {
-                    super::super::GatewayDraftCommand::Create { input, .. }
-                    | super::super::GatewayDraftCommand::Update { input, .. } => {
-                        matches!(input, super::super::GatewayDraftPayload::Private(_))
-                    }
-                    super::super::GatewayDraftCommand::PrivateControl { .. }
-                    | super::super::GatewayDraftCommand::PrivatePicker { .. } => true,
-                    _ => false,
-                };
-                if private_input
-                    && (!self.wallet.private_actions_supported
-                        || !self.authority.borrow().private_actions_supported
-                        || self.ui_peers.get(&session) != Some(&peer))
-                {
-                    return None;
-                }
-                let self_broadcast = matches!(draft.as_ref(),
-                    super::super::GatewayDraftCommand::Create { input: super::super::GatewayDraftPayload::Private(input), .. }
-                    | super::super::GatewayDraftCommand::Update { input: super::super::GatewayDraftPayload::Private(input), .. }
-                    if matches!(input.delivery, super::super::GatewayPrivateDelivery::SelfBroadcast { .. }));
-                if self_broadcast
-                    && (!self.wallet.private_self_broadcast_supported
-                        || !self.authority.borrow().private_self_broadcast_supported)
-                {
-                    return None;
-                }
-                return Some(command);
+                return self.accept_draft(session, peer, draft).then_some(command);
             }
             GatewayPublicCommand::RefreshBalances { .. } => {
                 return Some(command);
@@ -103,6 +80,45 @@ impl DappProvider {
         self.push_pending_ui();
         self.push_ui(session);
         None
+    }
+
+    fn accept_draft(&mut self, session: u64, peer: PeerId, draft: &GatewayDraftCommand) -> bool {
+        let self_broadcast = match draft {
+            GatewayDraftCommand::Create { input, .. }
+            | GatewayDraftCommand::Update { input, .. } => {
+                if input
+                    .public()
+                    .is_some_and(|input| input.kind == GatewayDraftKind::Send)
+                {
+                    return true;
+                }
+                if let Some(view) = &self.wallet.view
+                    && let Err(error) = view.require_spending_wallet()
+                {
+                    let reason = match input {
+                        GatewayDraftPayload::Public(_) => {
+                            railgun_ui::VIEW_ONLY_SHIELD_UNAVAILABLE.to_owned()
+                        }
+                        GatewayDraftPayload::Private(_) => error.to_string(),
+                    };
+                    self.ui_errors.insert(session, reason);
+                    self.push_ui(session);
+                    return false;
+                }
+                matches!(input, GatewayDraftPayload::Private(input) if input.delivery.broadcaster().is_none())
+            }
+            GatewayDraftCommand::PrivateControl { .. }
+            | GatewayDraftCommand::PrivatePicker { .. } => false,
+            // Submission uses the desktop's wallet-bound draft, not client-supplied inputs.
+            _ => return true,
+        };
+        let authority = self.authority.borrow();
+        self.wallet.private_actions_supported
+            && authority.private_actions_supported
+            && self.ui_peers.get(&session) == Some(&peer)
+            && (!self_broadcast
+                || self.wallet.private_self_broadcast_supported
+                    && authority.private_self_broadcast_supported)
     }
 
     /// Connects the popup's tab. The request has no page to receive its response, so a failure

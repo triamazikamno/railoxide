@@ -578,6 +578,8 @@ pub(in crate::root) mod review {
         with_wallet(cx, false, |root, cx, _| {
             let (key, granted) = root.update_in(cx, |root, window, cx| {
                 let key = root.install_test_send("account-1", window, cx);
+                // A missing picker entry must not let the payer grant bypass the device.
+                root.wallet_options.clear();
                 (key, remember(root))
             });
             let dialog = review(root, cx, send(key));

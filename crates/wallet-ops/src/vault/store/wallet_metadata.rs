@@ -1,3 +1,5 @@
+mod repair;
+
 use crate::{DesktopWalletVaultDbExt as _, WalletDeletionBatch};
 
 static WALLET_METADATA_UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -10,14 +12,14 @@ pub(super) fn wallet_metadata_update_guard() -> std::sync::MutexGuard<'static, (
 
 use super::{
     BTreeSet, DesktopVaultStore, DesktopViewSession, EncryptedRecord, HardwareDerivationDescriptor,
-    HardwareRailgunAccountMetadata, HardwareWalletSyncIntent, LoadedWalletMetadata,
-    PublicAccountScope, StoredWalletContextRecord, VaultError, ViewUnlock,
-    WALLET_CHAIN_INDEX_COMPLETE_VERSION, WALLET_CHAIN_INDEX_PREFIX, WALLET_CHAIN_METADATA_PREFIX,
-    WalletCacheKey, WalletMetadataBundle, WalletPrivateNamespaceId, WalletSoftwareContext,
-    WalletSoftwareContextKind, WalletSource, WalletSpendSource, WalletStatus, WalletViewBundle,
-    assign_missing_display_orders, default_wallet_label_for_metadata, generate_opaque_id,
+    HardwareRailgunAccountMetadata, HardwareWalletSyncIntent, PublicAccountScope,
+    StoredWalletContextRecord, VaultError, ViewUnlock, WALLET_CHAIN_INDEX_COMPLETE_VERSION,
+    WALLET_CHAIN_INDEX_PREFIX, WALLET_CHAIN_METADATA_PREFIX, WalletCacheKey, WalletMetadataBundle,
+    WalletPrivateNamespaceId, WalletSoftwareContext, WalletSoftwareContextKind, WalletSource,
+    WalletStatus, WalletViewBundle, default_wallet_label_for_metadata, generate_opaque_id,
     hardware_wallet_account_index_record_entry, next_wallet_display_order,
-    public_account_metadata_record_key, public_account_secret_record_key, sort_wallet_metadata,
+    public_account_metadata_record_key, public_account_secret_record_key,
+    software_context::passphrase_context_metadata, sort_wallet_metadata,
     tron_account_metadata_record_key, tron_account_secret_record_key, validate_wallet_label,
     wallet_chain_index_complete_record_key, wallet_chain_index_prefix,
     wallet_chain_index_record_key, wallet_chain_metadata_record_key, wallet_metadata_record_entry,
@@ -61,20 +63,7 @@ impl DesktopVaultStore {
         }
         let label = validate_wallet_label(label, &existing, None)?;
         let display_order = next_wallet_display_order(&existing)?;
-        let metadata = WalletMetadataBundle {
-            wallet_uuid: wallet_uuid.to_owned(),
-            label,
-            derivation_index,
-            source: base.source,
-            status: WalletStatus::Active,
-            display_order,
-            hardware_descriptor: None,
-            hardware_account: None,
-            pending_create_new_chain_ids: BTreeSet::new(),
-            software_context: Some(WalletSoftwareContext::passphrase(base_profile_uuid)),
-        };
-        metadata.validate()?;
-        Ok(metadata)
+        passphrase_context_metadata(base, wallet_uuid, derivation_index, label, display_order)
     }
 
     pub fn store_passphrase_context_with_view_bundle(
@@ -116,7 +105,7 @@ impl DesktopVaultStore {
         };
         if metadata.wallet_uuid != wallet_uuid
             || metadata.derivation_index != view_bundle.derivation_index
-            || metadata.source.is_hardware_derived()
+            || !metadata.source.is_software()
             || context.kind != WalletSoftwareContextKind::Passphrase
             || context.base_profile_uuid != base_profile_uuid
         {
@@ -197,41 +186,48 @@ impl DesktopVaultStore {
         view.decrypt_wallet_metadata(wallet_uuid, &record)
     }
 
-    pub(super) fn load_wallet_metadata_optional_with_view(
-        &self,
-        view: &ViewUnlock,
-        wallet_uuid: &str,
-    ) -> Result<Option<WalletMetadataBundle>, VaultError> {
-        let Some(record) =
-            self.encrypted_record_optional(&wallet_metadata_record_key(wallet_uuid))?
-        else {
-            return Ok(None);
-        };
-        view.decrypt_wallet_metadata(wallet_uuid, &record).map(Some)
-    }
-
     pub(super) fn ensure_password_view_allowed(
         &self,
         view: &ViewUnlock,
         wallet_uuid: &str,
-    ) -> Result<(), VaultError> {
-        let Some(metadata) = self.load_wallet_metadata_optional_with_view(view, wallet_uuid)?
-        else {
-            return Ok(());
+    ) -> Result<(WalletSource, bool), VaultError> {
+        let Some(decoded) = self.available_wallet_metadata(view, wallet_uuid)? else {
+            // Metadata-less legacy software profile with a matching spend record.
+            return Ok((WalletSource::Imported, false));
         };
-        if let Some(account) = metadata.hardware_account {
-            if account.custody_backend.is_supported() {
-                Err(VaultError::HardwareWalletViewRequiresDevice)
-            } else {
-                Err(VaultError::UnsupportedHardwareCustodyBackend(
-                    account.custody_backend.as_str().to_owned(),
-                ))
-            }
-        } else if metadata.hardware_descriptor.is_some() {
-            Err(VaultError::HardwareWalletViewRequiresDevice)
-        } else {
-            Ok(())
+        let metadata = decoded.metadata;
+        if let Some(account) = metadata.hardware_account.as_ref() {
+            Self::ensure_supported_hardware_account(account)?;
         }
+        if metadata.hardware_derivation_descriptor().is_some()
+            || metadata.source.is_hardware_derived()
+        {
+            return Err(VaultError::HardwareWalletViewRequiresDevice);
+        }
+        Ok((metadata.source, metadata.proof_maintenance))
+    }
+
+    /// Call after draining private sync and before admitting new starts. Publish
+    /// the saved policy to this unlock without replacing its Public authority.
+    pub fn set_view_only_proof_maintenance(
+        &self,
+        session: &DesktopViewSession,
+        enabled: bool,
+    ) -> Result<(), VaultError> {
+        if !session.source().is_view_only() {
+            return Err(VaultError::InvalidWalletMetadata);
+        }
+        let _guard = wallet_metadata_update_guard();
+        let mut metadata = self.load_wallet_metadata_for_session(session)?;
+        if metadata.source != session.source() || metadata.wallet_uuid != session.wallet_id() {
+            return Err(VaultError::InvalidWalletMetadata);
+        }
+        metadata.proof_maintenance = enabled;
+        self.store_wallet_metadata_with_view(&session.view, &metadata)?;
+        session
+            .proof_maintenance
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     pub(super) fn ensure_supported_hardware_account(
@@ -280,22 +276,6 @@ impl DesktopVaultStore {
         Ok(metadata)
     }
 
-    pub fn wallet_spend_source_for_session(
-        &self,
-        view_session: &DesktopViewSession,
-        wallet_uuid: &str,
-    ) -> Result<WalletSpendSource, VaultError> {
-        let metadata = self.load_wallet_metadata_with_view(&view_session.view, wallet_uuid)?;
-        if let Some(account) = metadata.hardware_account {
-            Self::ensure_supported_hardware_account(&account)?;
-            return Ok(WalletSpendSource::HardwareDerived(account.descriptor));
-        }
-        if let Some(descriptor) = metadata.hardware_descriptor {
-            return Ok(WalletSpendSource::HardwareDerived(descriptor));
-        }
-        Ok(WalletSpendSource::Software)
-    }
-
     pub(super) fn list_wallet_metadata_with_view(
         &self,
         view: &ViewUnlock,
@@ -304,80 +284,21 @@ impl DesktopVaultStore {
         self.list_wallet_metadata_with_view_unlocked(view)
     }
 
-    fn list_wallet_metadata_with_view_unlocked(
+    pub(super) fn list_wallet_metadata_with_view_unlocked(
         &self,
         view: &ViewUnlock,
     ) -> Result<Vec<WalletMetadataBundle>, VaultError> {
-        let mut wallet_ids = self.list_wallet_ids()?;
-        wallet_ids.sort();
+        self.collect_wallet_metadata(view)
+            .map(|(wallets, _)| wallets)
+    }
 
-        let mut loaded = Vec::with_capacity(wallet_ids.len());
-        let mut missing_wallets = Vec::new();
-        for wallet_id in wallet_ids {
-            let Some(record) =
-                self.encrypted_record_optional(&wallet_metadata_record_key(&wallet_id))?
-            else {
-                let view_record = self.encrypted_record(&wallet_view_record_key(&wallet_id))?;
-                let view_bundle = view.decrypt_view_bundle(&wallet_id, &view_record)?;
-                missing_wallets.push((wallet_id, view_bundle.derivation_index));
-                continue;
-            };
-
-            let mut decoded = view.decrypt_wallet_metadata_record(&wallet_id, &record)?;
-            if decoded.metadata.wallet_uuid != wallet_id {
-                decoded.metadata.wallet_uuid.clone_from(&wallet_id);
-                decoded.missing_lifecycle_fields = true;
-            }
-            if decoded.missing_software_context {
-                decoded.metadata.software_context =
-                    Some(WalletSoftwareContext::standard(wallet_id.clone()));
-            }
-            loaded.push(LoadedWalletMetadata {
-                metadata: decoded.metadata,
-                needs_persist: decoded.missing_lifecycle_fields || decoded.missing_software_context,
-                missing_display_order: decoded.missing_display_order,
-            });
-        }
-
-        for (wallet_id, derivation_index) in missing_wallets {
-            let existing = loaded
-                .iter()
-                .map(|loaded| loaded.metadata.clone())
-                .collect::<Vec<_>>();
-            let label = default_wallet_label_for_metadata(&existing);
-            loaded.push(LoadedWalletMetadata {
-                metadata: WalletMetadataBundle {
-                    wallet_uuid: wallet_id.clone(),
-                    label,
-                    derivation_index,
-                    source: WalletSource::Imported,
-                    status: WalletStatus::Active,
-                    display_order: 0,
-                    hardware_descriptor: None,
-                    hardware_account: None,
-                    pending_create_new_chain_ids: BTreeSet::new(),
-                    software_context: Some(WalletSoftwareContext::standard(wallet_id)),
-                },
-                needs_persist: true,
-                missing_display_order: true,
-            });
-        }
-
-        assign_missing_display_orders(&mut loaded)?;
-        if loaded.iter().any(|loaded| loaded.needs_persist) {
-            let mut records = Vec::new();
-            for loaded in loaded.iter().filter(|loaded| loaded.needs_persist) {
-                records.push(wallet_metadata_record_entry(view, &loaded.metadata)?);
-            }
-            self.db.put_desktop_wallet_vault_records(&records)?;
-        }
-
-        let mut metadata = loaded
-            .into_iter()
-            .map(|loaded| loaded.metadata)
-            .collect::<Vec<_>>();
-        sort_wallet_metadata(&mut metadata);
-        Ok(metadata)
+    /// All available wallets in display order, and whether any could not be opened.
+    pub fn wallet_metadata_for_unlock(
+        &self,
+        view: &ViewUnlock,
+    ) -> Result<(Vec<WalletMetadataBundle>, bool), VaultError> {
+        let _guard = wallet_metadata_update_guard();
+        self.collect_wallet_metadata(view)
     }
 
     pub fn active_wallet_metadata(
@@ -442,6 +363,9 @@ impl DesktopVaultStore {
         label: &str,
         pending_create_new_chain_ids: BTreeSet<u64>,
     ) -> Result<WalletMetadataBundle, VaultError> {
+        if !source.is_software() {
+            return Err(VaultError::InvalidWalletMetadata);
+        }
         let (label, display_order) = self.new_wallet_label_and_order(password, label)?;
         let pending_create_new_chain_ids = if source == WalletSource::Generated {
             pending_create_new_chain_ids
@@ -459,6 +383,7 @@ impl DesktopVaultStore {
             hardware_account: None,
             pending_create_new_chain_ids,
             software_context: Some(WalletSoftwareContext::standard(wallet_uuid)),
+            proof_maintenance: false,
         })
     }
 
@@ -561,6 +486,7 @@ impl DesktopVaultStore {
             hardware_account: None,
             pending_create_new_chain_ids,
             software_context: None,
+            proof_maintenance: false,
         })
     }
 
@@ -663,11 +589,7 @@ impl DesktopVaultStore {
         let _guard = wallet_metadata_update_guard();
         let mut metadata = self.list_wallet_metadata_with_view_unlocked(view)?;
         let Some(target) = metadata.iter_mut().find(|metadata| {
-            metadata.wallet_uuid == base_profile_uuid
-                && metadata.software_context.as_ref().is_some_and(|context| {
-                    context.kind == WalletSoftwareContextKind::Standard
-                        && context.base_profile_uuid == base_profile_uuid
-                })
+            metadata.wallet_uuid == base_profile_uuid && metadata.is_standard_base_profile()
         }) else {
             return Err(VaultError::WalletNotFound);
         };
@@ -1134,13 +1056,7 @@ fn standard_base_profile<'a>(
     else {
         return Err(VaultError::WalletNotFound);
     };
-    let Some(context) = base.software_context.as_ref() else {
-        return Err(VaultError::InvalidWalletMetadata);
-    };
-    if base.source.is_hardware_derived()
-        || context.kind != WalletSoftwareContextKind::Standard
-        || context.base_profile_uuid != base.wallet_uuid
-    {
+    if !base.is_standard_base_profile() {
         return Err(VaultError::InvalidWalletMetadata);
     }
     Ok(base)

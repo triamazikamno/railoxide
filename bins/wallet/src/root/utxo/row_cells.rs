@@ -102,14 +102,24 @@ pub(in crate::root) fn local_pending_spent_card(
         })
 }
 
-pub(super) fn poi_status_indicator(row: &UtxoDisplayRow, row_ix: usize) -> gpui::AnyElement {
+pub(super) fn poi_status_indicator(
+    row: &UtxoDisplayRow,
+    row_ix: usize,
+    maintenance: bool,
+    spending: bool,
+) -> gpui::AnyElement {
     if is_shield_blocked_poi_status(&row.poi_status) {
+        let detail = if spending {
+            "Blocked Shield."
+        } else {
+            "Blocked Shield. A spending wallet is required to request a refund."
+        };
         return div()
             .id(SharedString::from(format!(
                 "wallet-poi-shield-blocked-{row_ix}"
             )))
             .flex_none()
-            .tooltip(|window, cx| Tooltip::new("ShieldBlocked").build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(detail).build(window, cx))
             .child(
                 Icon::empty()
                     .path(icons::ban_icon_path())
@@ -131,6 +141,7 @@ pub(super) fn poi_status_indicator(row: &UtxoDisplayRow, row_ix: usize) -> gpui:
                 row.ppoi_state,
                 row.is_spent,
                 row.ppoi_last_submission_at,
+                maintenance,
             ),
             false,
         ),
@@ -250,7 +261,6 @@ pub(super) fn ppoi_retry_action(
     row_ix: usize,
     root: WeakEntity<WalletRoot>,
     refreshing: bool,
-    session_available: bool,
 ) -> gpui::AnyElement {
     let tooltip = ppoi_retry_tooltip(row.ppoi_state);
     div()
@@ -258,7 +268,6 @@ pub(super) fn ppoi_retry_action(
             app_button_base(SharedString::from(format!("wallet-retry-poi-{row_ix}")))
                 .xsmall()
                 .debug_selector(move || format!("wallet-retry-poi-{row_ix}"))
-                .disabled(!session_available)
                 .tooltip(tooltip)
                 .child(ppoi_row_retry_label(refreshing))
                 .on_click(move |_event, window, cx| {

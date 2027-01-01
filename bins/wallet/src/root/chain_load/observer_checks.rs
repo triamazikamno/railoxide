@@ -68,8 +68,8 @@ impl WalletRoot {
         ppoi_workflow_status: Option<WalletPpoiWorkflowStatus>,
         message: Arc<str>,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Arc<wallet_ops::WalletSession>> {
-        let terminal = installed_observer_terminal_transition(
+    ) -> bool {
+        let Some(terminal) = installed_observer_terminal_transition(
             self.selected_wallet_id.as_deref(),
             self.active_wallet_generation,
             wallet_id,
@@ -100,27 +100,14 @@ impl WalletRoot {
                 }),
             observer_token,
             message,
-        )?;
-        self.http.rpc_broker().invalidate_block(chain_id);
-        let state = self.chain_states.remove(&chain_id)?;
-        let (session, previous_ppoi_workflow_status) = match state {
-            ChainUtxoState::Syncing {
-                session,
-                ppoi_workflow_status,
-                ..
-            }
-            | ChainUtxoState::Ready {
-                session,
-                ppoi_workflow_status,
-                ..
-            } => (session, ppoi_workflow_status),
-            state @ (ChainUtxoState::Idle
-            | ChainUtxoState::Loading { .. }
-            | ChainUtxoState::Error { .. }) => {
-                self.chain_states.insert(chain_id, state);
-                return None;
-            }
+        ) else {
+            return false;
         };
+        self.http.rpc_broker().invalidate_block(chain_id);
+        let Some(state) = self.chain_states.get(&chain_id) else {
+            return false;
+        };
+        let previous_ppoi_workflow_status = state.ppoi_workflow_status();
         self.finish_chain_load_startup(chain_id, lifecycle_generation, task_id);
         self.handle_initial_sync_observation(
             active_wallet_generation,
@@ -140,7 +127,7 @@ impl WalletRoot {
             self.sync_utxo_table(cx);
         }
         cx.notify();
-        Some(session)
+        true
     }
 
     pub(super) fn finish_chain_load_startup(

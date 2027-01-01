@@ -134,7 +134,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.manage_wallets.deleting_wallet_id.is_some() {
+        if !self.manage_wallets.root_replacement_is_allowed() {
             self.sync_wallet_select(window, cx);
             return;
         }
@@ -186,8 +186,7 @@ impl WalletRoot {
         self.wallet_switch_delayed = false;
         self.wallet_setup_mode = WalletSetupMode::Choose;
         self.focus_vault_input_on_render = false;
-        self.setup_password = None;
-        self.generated_seed = None;
+        self.clear_wallet_setup_secrets(window, cx);
         self.clear_key_export_dialog_state(window, cx);
         #[cfg(feature = "hardware")]
         {
@@ -387,33 +386,27 @@ impl WalletRoot {
             .wallet_metadata
             .iter()
             .find(|metadata| metadata.wallet_uuid == wallet_id.as_ref());
-        if selected_metadata.is_some_and(|metadata| metadata.source.is_hardware_derived())
-            || session.hardware_profile_session().is_some()
-        {
-            self.ui_state.last_wallet_id = Some(wallet_id.as_ref().to_owned());
-            self.ui_state.last_wallet_kind = RememberedWalletKind::HardwareWallet;
+        self.ui_state.last_wallet_id = Some(
+            selected_metadata
+                .filter(|_| session.source().is_software())
+                .and_then(|wallet| wallet.software_context.as_ref())
+                .map_or_else(
+                    || session.wallet_id().to_owned(),
+                    |context| context.base_profile_uuid.clone(),
+                ),
+        );
+        self.ui_state.last_wallet_kind = if session.source().is_view_only() {
+            RememberedWalletKind::ViewOnlyWallet
+        } else if session.source().is_hardware_derived() {
+            RememberedWalletKind::HardwareWallet
         } else {
-            self.ui_state.last_wallet_id = Some(
-                selected_metadata
-                    .and_then(|metadata| metadata.software_context.as_ref())
-                    .map_or_else(
-                        || wallet_id.as_ref().to_owned(),
-                        |context| context.base_profile_uuid.clone(),
-                    ),
-            );
-            self.ui_state.last_wallet_kind = RememberedWalletKind::SoftwareProfile;
-        }
+            RememberedWalletKind::SoftwareProfile
+        };
         self.save_ui_state();
         #[cfg(feature = "hardware")]
         {
-            self.hardware_profile.active = if selected_metadata
-                .is_some_and(|metadata| metadata.source.is_hardware_derived())
-                || session.hardware_profile_session().is_some()
-            {
-                active_hardware_profile
-            } else {
-                None
-            };
+            self.hardware_profile.active =
+                active_hardware_profile.filter(|_| session.source().is_hardware_derived());
         }
         self.sync_wallet_select(window, cx);
         self.reset_wallet_scoped_state(cx);
@@ -431,8 +424,7 @@ impl WalletRoot {
                 }
             }
         }
-        self.setup_password = None;
-        self.generated_seed = None;
+        self.clear_wallet_setup_secrets(window, cx);
         #[cfg(feature = "hardware")]
         {
             self.hardware_profile_unlock = HardwareProfileUnlockState::default();
@@ -443,10 +435,6 @@ impl WalletRoot {
             self.hardware_wallet_creation.generation.wrapping_add(1);
         self.hardware_wallet_creation.intent = None;
         self.clear_hardware_wallet_restore_account_index(window, cx);
-        self.clear_add_wallet_password(window, cx);
-        self.vault_inputs
-            .import_mnemonic_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
         self.clear_key_export_dialog_state(window, cx);
         self.vault_error = None;
         self.complete_gateway_unlock(gateway_unlock);
@@ -489,8 +477,7 @@ impl WalletRoot {
         self.vault_view_unlock = None;
         self.clear_address_books();
         self.reset_wallet_scoped_state(cx);
-        self.setup_password = None;
-        self.generated_seed = None;
+        self.clear_wallet_setup_secrets(window, cx);
         self.clear_key_export_dialog_state(window, cx);
         #[cfg(feature = "hardware")]
         {
@@ -501,6 +488,7 @@ impl WalletRoot {
         self.wallet_switch_delayed = false;
         self.vault_error = Some(Arc::from(WALLET_REPLACEMENT_TIMEOUT_MESSAGE));
         self.vault_state = VaultState::UnlockVault;
+        self.has_unavailable_wallets = false;
         self.auto_lock.lock_requested = false;
         self.publish_gateway_desktop_state();
         self.wallet_setup_mode = WalletSetupMode::Choose;

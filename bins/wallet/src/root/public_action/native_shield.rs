@@ -134,6 +134,7 @@ impl WalletRoot {
     }
 
     fn selected_native_shield_payer(&self) -> Option<(Address, NativeShieldPayer)> {
+        let wallet = self.public_shield_session().ok()?;
         let account = self.selected_public_account();
         // A staged form needs no account; nothing is prepared or sent from it.
         #[cfg(debug_assertions)]
@@ -148,10 +149,7 @@ impl WalletRoot {
         let account = account?;
         Some((
             account.address,
-            native_shield_payer(
-                account.source,
-                self.selected_wallet_source().is_hardware_derived(),
-            ),
+            native_shield_payer(account.source, wallet.source().is_hardware_derived()),
         ))
     }
 

@@ -144,6 +144,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.has_spending_wallet() {
+            return;
+        }
         window.close_all_dialogs(cx);
         let key = UnshieldAssetKey::from_asset(&asset);
         self.initialize_unshield_form(asset, window, cx);

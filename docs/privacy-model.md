@@ -169,6 +169,14 @@ Turning off all-sites visibility releases broad browser access and requests acce
 
 Hiding RailOxide stops wallet updates, but open tabs can still detect it until you reload or close them. A previously approved account can reconnect as soon as the wallet is visible again. To revoke approval, choose **Disconnect from DApp** in [Sites](browser-extension.md#manage-site-access).
 
+## Viewing Access and Proof Maintenance
+
+A shareable viewing key reveals past and future private activity to anyone who holds a copy. Access cannot be revoked by deleting a wallet, changing a vault password or moving funds. Keep the key and all backups protected. The key cannot authorize spending or replace your recovery phrase or signing device. A paired browser with Private access can still see the unlocked wallet's activity. It receives no viewing key.
+
+Each import has its own encrypted cache and maintenance setting, even when two wallets share a receive address. With maintenance off, RailOxide still downloads chain data and checks POI status using your configured [POI source](#poi-sources). A proxy can observe wallet-related queries. The wallet retains encrypted evidence for possible later recovery. Unchecked history does not mean a proof failed.
+
+Turning on **Maintain proofs of innocence** permits proof-specific requests, circuit downloads, generation and publication for eligible past and future transactions. This may reveal timing and wallet-related activity to services handling those requests. Proof recovery depends on the available evidence and your configured sources. Other installations keep their own settings, so we recommend enabling maintenance on just one.
+
 ## Wallet Storage
 
 The encrypted wallet vault protects wallet secrets and decrypted-wallet cache material. Wallet UTXO payloads, pending-output POI contexts, and output POI recovery records are encrypted with wallet view capability before they enter the local database. Their workflow-row keys are opaque, domain-separated HMAC identifiers rather than transaction hashes, commitments, NPKs, or output roles. Authentication binds each encrypted payload to its record kind, wallet-chain namespace, and opaque row ID.

@@ -11,6 +11,12 @@ impl WalletRoot {
         let Some(wallet) = self.view_session.clone() else {
             return;
         };
+        if let GatewayDraftCommand::Create { input, .. } | GatewayDraftCommand::Update { input, .. } =
+            &command
+            && !self.gateway_draft_allowed(input)
+        {
+            return;
+        }
         match command {
             GatewayDraftCommand::Create { request_id, input } => {
                 if !self.gateway.drafts.borrow_mut().create(
@@ -100,28 +106,12 @@ impl WalletRoot {
                     record.view.draft_id == draft_id
                         && record.view.revision == revision
                         && record.execution.is_none()
+                        && record.accepts_action(self)
                         && matches!(&record.view.input, GatewayDraftPayload::Private(input) if input.delivery.broadcaster().is_some())
                 }) else {
                     return;
                 };
-                if open {
-                    let query = query.trim().to_ascii_lowercase();
-                    if let Some(picker) = record
-                        .picker
-                        .as_mut()
-                        .filter(|picker| picker.view_id == view_id)
-                    {
-                        picker.query = query;
-                    } else {
-                        record.picker = Some(private::PrivateDraftPicker::new(view_id, query));
-                    }
-                } else if record
-                    .picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.view_id == view_id)
-                {
-                    record.picker = None;
-                }
+                record.set_private_picker(view_id, open, &query);
             }
             GatewayDraftCommand::PrivateControl {
                 draft_id,
@@ -135,12 +125,7 @@ impl WalletRoot {
                     .records
                     .get(peer_id)
                     .filter(|record| {
-                        record.view.draft_id == draft_id
-                            && record.wallet_generation == self.active_wallet_generation
-                            && self
-                                .view_session
-                                .as_ref()
-                                .is_some_and(|wallet| Arc::ptr_eq(wallet, &record.wallet))
+                        record.view.draft_id == draft_id && record.accepts_action(self)
                     })
                     .and_then(|record| record.execution.clone());
                 if let Some(execution) = execution {
@@ -160,25 +145,7 @@ impl WalletRoot {
         &self,
         input: &GatewayDraftInput,
     ) -> Result<EstimationContext, String> {
-        let wallet = self
-            .view_session
-            .clone()
-            .ok_or("Unlock the desktop wallet")?;
-        if self.last_evm_chain != input.chain_id
-            || self.public_form.selected_account_uuid.as_deref() != Some(input.account.as_str())
-        {
-            return Err("Account or network changed. Open a new draft.".into());
-        }
-        let account = self
-            .public_accounts
-            .iter()
-            .find(|account| {
-                account.public_account_uuid == input.account
-                    && account.is_active_for_wallet(wallet.wallet_id())
-                    && account.is_available_on_chain(input.chain_id)
-            })
-            .cloned()
-            .ok_or("This public account is unavailable")?;
+        let (wallet, account) = self.gateway_draft_account(input)?;
         let asset = if input.asset == "native" {
             PublicAssetId::Native
         } else {
@@ -238,7 +205,7 @@ impl WalletRoot {
             input: input.clone(),
             native_payer: native_shield_payer(
                 account.source,
-                self.selected_wallet_source().is_hardware_derived(),
+                wallet.source().is_hardware_derived(),
             ),
             account,
             asset,
@@ -402,11 +369,7 @@ impl WalletRoot {
                 && record.view.revision == revision
                 && record.execution.is_none()
                 && record.view.status == GatewayDraftStatus::Ready
-                && self
-                    .view_session
-                    .as_ref()
-                    .is_some_and(|wallet| Arc::ptr_eq(wallet, &record.wallet))
-                && self.active_wallet_generation == record.wallet_generation
+                && record.accepts_action(self)
         }) else {
             return;
         };

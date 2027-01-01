@@ -8,6 +8,7 @@ use wallet_ops::vault::{
 use zeroize::Zeroizing;
 
 use super::super::{DesktopViewSession, VaultState, WalletRoot};
+use super::passphrase_open_action_is_eligible;
 use super::passphrase_ui::{creation_chain_baseline, validate_pending_context_label};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,10 +48,7 @@ impl PendingSoftwareProfileOpen {
         vault_session_id: VaultSessionId,
         operation_generation: u64,
     ) -> Option<Self> {
-        let context = base_metadata.software_context.as_ref()?;
-        if context.kind != WalletSoftwareContextKind::Standard
-            || context.base_profile_uuid != base_metadata.wallet_uuid
-        {
+        if !base_metadata.is_standard_base_profile() {
             return None;
         }
         Some(Self {
@@ -481,19 +479,7 @@ impl WalletRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(metadata) = self
-            .wallet_metadata
-            .iter()
-            .find(|metadata| metadata.wallet_uuid == target_base_profile_uuid.as_ref())
-        else {
-            return;
-        };
-        let Some(context) = metadata.software_context.as_ref() else {
-            return;
-        };
-        if context.kind != WalletSoftwareContextKind::Standard
-            || context.base_profile_uuid != target_base_profile_uuid.as_ref()
-        {
+        if self.passphrase_target(&target_base_profile_uuid).is_none() {
             return;
         }
         let Some(store) = self.vault_store.clone() else {
@@ -507,13 +493,7 @@ impl WalletRoot {
             );
             return;
         };
-        let Some(active_wallet_id) = self
-            .view_session
-            .as_ref()
-            .map(|session| Arc::<str>::from(session.wallet_id().to_owned()))
-        else {
-            return;
-        };
+        let active_wallet_id = Arc::clone(&target_base_profile_uuid);
         let active_wallet_generation = self.active_wallet_generation;
         let selected_chain = self.last_evm_chain;
         let task_base_profile_uuid = target_base_profile_uuid;
@@ -530,12 +510,7 @@ impl WalletRoot {
                 .iter()
                 .find(|metadata| {
                     metadata.wallet_uuid == task_base_profile_uuid.as_ref()
-                        && metadata.status == wallet_ops::vault::WalletStatus::Active
-                        && !metadata.source.is_hardware_derived()
-                        && metadata.software_context.as_ref().is_some_and(|context| {
-                            context.kind == WalletSoftwareContextKind::Standard
-                                && context.base_profile_uuid == task_base_profile_uuid.as_ref()
-                        })
+                        && passphrase_open_action_is_eligible(Some(metadata))
                 })
                 .cloned()
                 .ok_or(wallet_ops::vault::VaultError::WalletNotFound)?;
@@ -828,6 +803,7 @@ mod tests {
         )
         .expect("create test vault");
         let metadata = WalletMetadataBundle {
+            proof_maintenance: false,
             wallet_uuid: "base-profile".to_owned(),
             label: "Base".to_owned(),
             derivation_index: 0,

@@ -30,6 +30,8 @@ pub struct WalletSession {
     pub observation_rx: watch::Receiver<WalletSessionObservation>,
     pub sync_tip_rx: watch::Receiver<WalletSyncTip>,
     pub poi_refreshing_rx: watch::Receiver<bool>,
+    /// Current actor submissions and handoffs, independent of status-only refreshes.
+    pub ppoi_submissions_rx: watch::Receiver<usize>,
     pub poi_artifact_cache_progress_rx:
         Option<watch::Receiver<BTreeMap<u64, PoiArtifactCacheProgress>>>,
     pub(crate) db: Arc<DbStore>,
@@ -489,6 +491,38 @@ impl WalletSessionStore {
             .wrap_err("reset public sync caches")
     }
 
+    /// Retire the selected wallet through its pre-supersession generation. The
+    /// desktop holds back the next generation until it reloads the saved policy.
+    /// Chain services and their submission queues stay live.
+    pub async fn retire_wallet_scope(&self, wallet_id: &str, generation: u64) -> Result<()> {
+        let mut active_scope = self.active_wallet_scope.lock().await;
+        active_scope.requires_replacement(generation, wallet_id)?;
+        let next_generation = generation
+            .checked_add(1)
+            .ok_or_else(|| eyre!("wallet session generation exhausted"))?;
+        self.drain_wallet_scope(&mut active_scope, next_generation)
+            .await
+    }
+
+    async fn drain_wallet_scope(
+        &self,
+        active_scope: &mut ActiveWalletScope,
+        next_generation: u64,
+    ) -> Result<()> {
+        // Fence late requests even if the drain fails or its caller is cancelled.
+        active_scope.generation = next_generation;
+        active_scope.wallet_id = None;
+        // Already admitted startups can still register actors until this point.
+        let _exclusive_startups = self.wallet_startups.write().await;
+        self.invalidate_executor_owners(next_generation);
+        self.shutdown_superseded_executor_owners(next_generation)
+            .await;
+        self.sync_manager
+            .remove_all_wallets()
+            .await
+            .wrap_err("retire wallet workers across chains")
+    }
+
     async fn start_view_wallet_session_with_wait(
         &self,
         request: ViewWalletChainSessionRequest,
@@ -502,12 +536,8 @@ impl WalletSessionStore {
         let wallet_id = request.view_session.wallet_id().to_owned();
         let mut active_scope = self.active_wallet_scope.lock().await;
         if active_scope.requires_replacement(request.wallet_scope_generation, &wallet_id)? {
-            // Replacement must not remove actors while an admitted startup still creates them.
-            let _exclusive_startups = self.wallet_startups.write().await;
-            self.invalidate_executor_owners(request.wallet_scope_generation);
-            self.shutdown_superseded_executor_owners(request.wallet_scope_generation)
-                .await;
-            self.sync_manager.remove_all_wallets().await;
+            self.drain_wallet_scope(&mut active_scope, request.wallet_scope_generation)
+                .await?;
             active_scope.replace(request.wallet_scope_generation, wallet_id);
         }
         // Admit this startup while the scope is locked, then let other chains in the same
@@ -545,6 +575,9 @@ impl WalletSessionStore {
             return Err(eyre!(
                 "executor configuration does not match the wallet chain"
             ));
+        }
+        if !executor_view.source().supports_spending() {
+            return Ok(session);
         }
         let owner =
             self.create_executor_owner(executor_generation, executor_view, chain, http.clone());
@@ -710,6 +743,7 @@ async fn wallet_session_from_view_synced(
         observation_rx,
         sync_tip_rx,
         poi_refreshing_rx,
+        ppoi_submissions_rx: synced.handle.subscribe_ppoi_submissions(),
         poi_artifact_cache_progress_rx,
         db: synced.db,
         sync_manager: synced.sync_manager,

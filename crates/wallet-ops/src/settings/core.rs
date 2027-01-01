@@ -123,6 +123,7 @@ pub enum RememberedWalletKind {
     Unknown,
     SoftwareProfile,
     HardwareWallet,
+    ViewOnlyWallet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

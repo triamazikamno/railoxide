@@ -133,11 +133,7 @@ async fn sponsored_exact_transaction(
             executor_payload: None,
         });
     };
-    let inputs = plan
-        .inputs
-        .iter()
-        .map(|input| input.utxo.clone())
-        .collect::<Vec<_>>();
+    let inputs = input_utxos(&plan.inputs);
     let issued = executor
         .owner
         .issue_operation_retrying(
@@ -823,6 +819,9 @@ pub async fn submit_prepared_desktop_sponsored_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<SponsoredSelfBroadcastSessionOutcome> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let (sensitive_route, query_rpc_pool) =
         sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
     submit_prepared_sponsored_self_broadcast(
@@ -836,14 +835,29 @@ pub async fn submit_prepared_desktop_sponsored_self_broadcast(
     .await
 }
 
+impl WalletSession {
+    /// Check both wallet roles before opening the sponsored route for a new action.
+    fn admit_sponsored_spend(
+        &self,
+        vault: &vault::DesktopVaultStore,
+        view: &Arc<vault::DesktopViewSession>,
+        payer: &vault::PublicAccountMetadata,
+        chain_id: u64,
+        gateway_origin: Option<&str>,
+        signer: Address,
+    ) -> Result<()> {
+        self.require_private_spend(view)?;
+        validate_sponsored_payer(vault, view, payer, chain_id, gateway_origin, signer)?;
+        Ok(())
+    }
+}
+
 pub async fn submit_desktop_sponsored_send_self_broadcast(
     request: DesktopSponsoredSendSelfBroadcastRequest,
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
-    let (sensitive_route, query_rpc_pool) =
-        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
-    validate_sponsored_payer(
+    request.session.admit_sponsored_spend(
         &request.vault_store,
         &request.view_session,
         &request.payer,
@@ -851,6 +865,8 @@ pub async fn submit_desktop_sponsored_send_self_broadcast(
         request.gateway_origin.as_deref(),
         request.authorization_limit.signer,
     )?;
+    let (sensitive_route, query_rpc_pool) =
+        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
     let calldata_request = DesktopSponsoredSendCalldataRequest {
         chain_id: request.chain_id,
         effective_chain: request.effective_chain.clone(),
@@ -971,9 +987,7 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSponsoredSelfBroadcastResult> {
-    let (sensitive_route, query_rpc_pool) =
-        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
-    validate_sponsored_payer(
+    request.session.admit_sponsored_spend(
         &request.vault_store,
         &request.view_session,
         &request.payer,
@@ -981,6 +995,8 @@ pub async fn submit_desktop_sponsored_unshield_self_broadcast(
         request.gateway_origin.as_deref(),
         request.authorization_limit.signer,
     )?;
+    let (sensitive_route, query_rpc_pool) =
+        sponsored_sensitive_route(request.chain_id, &request.effective_chain, http, client).await?;
     let calldata_request = DesktopSponsoredUnshieldCalldataRequest {
         chain_id: request.chain_id,
         effective_chain: request.effective_chain.clone(),

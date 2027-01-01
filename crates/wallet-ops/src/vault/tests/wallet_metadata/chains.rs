@@ -93,32 +93,18 @@ fn duplicate_seed_imports_keep_distinct_wallet_and_chain_ids() {
 }
 #[test]
 fn opaque_wallet_metadata_keeps_chain_details_encrypted() {
-    let root_dir = temp_db_root();
-    let db = Arc::new(
-        DbStore::open(DbConfig {
-            root_dir: root_dir.clone(),
-        })
-        .expect("open db"),
-    );
-    let store = DesktopVaultStore::from_db(Arc::clone(&db));
-    let created = create_with_params(TEST_PASSWORD, test_kdf()).expect("create vault");
-    store
-        .put_metadata(&created.metadata)
-        .expect("persist metadata");
+    let (root_dir, db, store) = desktop_store_with_vault();
     let wallet_uuid = generate_opaque_id().expect("wallet uuid");
     let wallet_chain_uuid = generate_opaque_id().expect("wallet chain uuid");
-    let wallet_metadata = WalletMetadataBundle {
-        wallet_uuid: wallet_uuid.clone(),
-        label: "primary wallet".to_string(),
-        derivation_index: 0,
-        source: WalletSource::Imported,
-        status: WalletStatus::Active,
-        display_order: 0,
-        hardware_descriptor: None,
-        hardware_account: None,
-        pending_create_new_chain_ids: BTreeSet::new(),
-        software_context: Some(WalletSoftwareContext::standard(wallet_uuid.clone())),
-    };
+    let wallet_metadata = store
+        .new_wallet_metadata(
+            TEST_PASSWORD,
+            &wallet_uuid,
+            0,
+            WalletSource::Imported,
+            "primary wallet",
+        )
+        .expect("wallet metadata");
     let chain_metadata = WalletChainMetadataBundle {
         wallet_chain_uuid: wallet_chain_uuid.clone(),
         wallet_uuid: wallet_uuid.clone(),

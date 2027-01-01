@@ -56,6 +56,7 @@ impl DesktopVaultStore {
         &self,
         view_session: &DesktopViewSession,
     ) -> Result<u32, VaultError> {
+        view_session.require_spending_wallet()?;
         let accounts = self.list_public_account_metadata_with_view(&view_session.view)?;
         next_derived_public_account_index(&accounts, view_session.wallet_id())
     }
@@ -76,6 +77,7 @@ impl DesktopVaultStore {
         label: Option<&str>,
         protected_seed_session: Option<&ProtectedSoftwareSeedSession>,
     ) -> Result<PublicAccountMetadata, VaultError> {
+        view_session.require_spending_wallet()?;
         let vault_metadata = self.metadata()?;
         let view = unlock_view(&vault_metadata, password)?;
         let mut grant = SpendGrant::one_use(unlock_spend(&vault_metadata, password)?);
@@ -125,6 +127,7 @@ impl DesktopVaultStore {
         view_session: &DesktopViewSession,
         protected_seed_session: Option<&ProtectedSoftwareSeedSession>,
     ) -> Result<DerivedPublicAccountPreview, VaultError> {
+        view_session.require_spending_wallet()?;
         let vault_metadata = self.metadata()?;
         let view = unlock_view(&vault_metadata, password)?;
         let mut grant = SpendGrant::one_use(unlock_spend(&vault_metadata, password)?);
@@ -156,6 +159,7 @@ impl DesktopVaultStore {
         preview: &DerivedPublicAccountPreview,
         indexes: &[u32],
     ) -> Result<PreviewedPublicAccountsAdded, VaultError> {
+        view_session.require_spending_wallet()?;
         let wallet_id = view_session.wallet_id();
         if preview.wallet_uuid != wallet_id {
             return Err(VaultError::PublicAccountPreviewWalletMismatch);
@@ -217,6 +221,7 @@ impl DesktopVaultStore {
         preview: &DerivedPublicAccountPreview,
         index: u32,
     ) -> Result<Option<PreviewedPublicAccountSkip>, VaultError> {
+        view_session.require_spending_wallet()?;
         let wallet_id = view_session.wallet_id();
         if preview.wallet_uuid != wallet_id {
             return Err(VaultError::PublicAccountPreviewWalletMismatch);
@@ -243,6 +248,7 @@ impl DesktopVaultStore {
         confirmed_account: &ConfirmedHardwarePublicAccount,
         label: Option<&str>,
     ) -> Result<PublicAccountMetadata, VaultError> {
+        view_session.require_spending_wallet()?;
         let descriptor = confirmed_account.descriptor().clone();
         let address = confirmed_account.address();
         descriptor
@@ -301,6 +307,7 @@ impl DesktopVaultStore {
         label: Option<&str>,
         global: bool,
     ) -> Result<PublicAccountMetadata, VaultError> {
+        view_session.require_spending_wallet()?;
         let vault_metadata = self.metadata()?;
         let view = unlock_view(&vault_metadata, password)?;
         let spend = unlock_spend(&vault_metadata, password)?;

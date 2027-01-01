@@ -34,15 +34,16 @@ pub(in crate::root) fn should_refresh_utxo_ages(
 }
 
 pub(in crate::root) fn recoverable_poi_candidate_count(snapshot: &ListUtxosOutput) -> usize {
+    recoverable_poi_candidates(snapshot).count()
+}
+
+pub(in crate::root) fn recoverable_poi_candidates(
+    snapshot: &ListUtxosOutput,
+) -> impl Iterator<Item = &UtxoOutput> {
     snapshot
         .utxos
         .iter()
-        .filter(|row| is_recoverable_poi_candidate(row))
-        .count()
-}
-
-fn is_recoverable_poi_candidate(row: &UtxoOutput) -> bool {
-    row.is_ppoi_retry_eligible()
+        .filter(|row| row.is_ppoi_retry_eligible())
 }
 
 pub(in crate::root) fn should_show_ppoi_retry_action(row: &UtxoDisplayRow) -> bool {
@@ -94,10 +95,22 @@ pub(in crate::root) const fn ppoi_state_detail(state: UtxoPpoiState) -> &'static
     }
 }
 
+pub(in crate::root) const fn ppoi_output_detail(
+    state: UtxoPpoiState,
+    maintenance: bool,
+) -> &'static str {
+    if !maintenance && matches!(state, UtxoPpoiState::Missing) {
+        "No proof found. The sending wallet may need to supply one."
+    } else {
+        ppoi_state_detail(state)
+    }
+}
+
 pub(in crate::root) fn ppoi_row_state_detail_with_submission(
     state: UtxoPpoiState,
     is_spent: bool,
     last_submission_at: Option<u64>,
+    maintenance: bool,
 ) -> &'static str {
     if is_spent && matches!(state, UtxoPpoiState::Valid) {
         return "Verified — already spent.";
@@ -113,20 +126,115 @@ pub(in crate::root) fn ppoi_row_state_detail_with_submission(
     {
         return "Submission acknowledged; verification is pending.";
     }
-    ppoi_state_detail(state)
+    ppoi_output_detail(state, maintenance)
+}
+
+/// The worker's refresh flag covers both reads and proof maintenance. A read alone
+/// must never look like a proof submission, even over the POI proxy.
+#[derive(Clone, Copy)]
+pub(in crate::root) struct PpoiActivity {
+    pub(in crate::root) workflow: WalletPpoiWorkflowStatus,
+    pub(in crate::root) maintenance: bool,
+    pub(in crate::root) refreshing: bool,
+    pub(in crate::root) in_flight: usize,
+}
+
+impl WalletRoot {
+    pub(in crate::root) fn ppoi_activity(&self, state: Option<&ChainUtxoState>) -> PpoiActivity {
+        PpoiActivity {
+            workflow: state.map_or_else(
+                WalletPpoiWorkflowStatus::default,
+                ChainUtxoState::ppoi_workflow_status,
+            ),
+            maintenance: self.proof_maintenance_enabled(),
+            refreshing: state.is_some_and(ChainUtxoState::poi_refreshing),
+            in_flight: state
+                .and_then(ChainUtxoState::poi_refresh_session)
+                .map_or(0, |session| *session.ppoi_submissions_rx.borrow()),
+        }
+    }
+}
+
+impl PpoiActivity {
+    pub(in crate::root) const fn submitting(self) -> bool {
+        self.maintenance && self.in_flight > 0
+    }
+
+    pub(in crate::root) const fn has_outstanding(self) -> bool {
+        self.maintenance && self.workflow.has_outstanding()
+    }
+
+    const MONITORING_TITLE: &'static str = "Monitoring PPOI status";
+
+    pub(in crate::root) const fn refresh_title(self) -> Option<&'static str> {
+        if self.submitting() {
+            Some("Submitting PPOIs…")
+        } else if self.refreshing {
+            Some("Checking PPOI status…")
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::root) fn title(self) -> Option<&'static str> {
+        self.refresh_title().or_else(|| {
+            if self.maintenance {
+                ppoi_workflow_status_title(self.workflow)
+            } else {
+                Some(Self::MONITORING_TITLE)
+            }
+        })
+    }
+
+    pub(in crate::root) const fn short_title(self) -> &'static str {
+        if self.submitting() {
+            "PPOI · Sending"
+        } else if self.refreshing {
+            "PPOI · Checking"
+        } else if !self.maintenance {
+            "PPOI · Monitoring"
+        } else {
+            "PPOI"
+        }
+    }
+
+    pub(in crate::root) const fn monitoring_detail(self) -> Option<&'static str> {
+        if self.maintenance {
+            None
+        } else {
+            Some("Proof maintenance is off.")
+        }
+    }
+
+    pub(in crate::root) const fn detail(self) -> Option<&'static str> {
+        if self.submitting() {
+            Some("Verification follows submission and can take longer.")
+        } else if self.refreshing {
+            Some("Refreshing the status of this wallet's private outputs.")
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::root) fn expanded_detail(self) -> Option<String> {
+        if let Some(detail) = self.monitoring_detail() {
+            return Some(detail.to_owned());
+        }
+        if !self.has_outstanding() {
+            return self.detail().map(str::to_owned);
+        }
+        let workflow = ppoi_workflow_status_detail(self.workflow);
+        if self.submitting() {
+            return Some(format!("{} {workflow}", self.detail()?));
+        }
+        Some(workflow)
+    }
 }
 
 pub(in crate::root) const fn ppoi_workflow_status_title(
     status: WalletPpoiWorkflowStatus,
-    refreshing: bool,
 ) -> Option<&'static str> {
-    let has_work = status.awaiting_submission > 0
-        || status.awaiting_recovery > 0
-        || status.awaiting_validation > 0
-        || status.needs_attention > 0;
-    if refreshing && has_work {
-        Some("Recovering outgoing proofs…")
-    } else if status.needs_attention > 0 || status.recovery_needs_attention > 0 {
+    if status.needs_attention > 0 || status.recovery_needs_attention > 0 {
         Some("PPOI submission needs attention")
     } else if status.awaiting_public_txid_data > 0 {
         Some("Waiting for public transaction proof data")

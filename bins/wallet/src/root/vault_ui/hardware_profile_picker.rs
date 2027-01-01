@@ -241,20 +241,15 @@ impl WalletRoot {
                                     ),
                             ),
                     )
-                    .child(
-                        app_button(
-                            "hardware-profile-default-choice-back",
-                            "Back",
-                        )
-                            .ghost()
-                            .w_full()
+                    .child(DialogFooter::new().child(
+                        app_button("hardware-profile-default-choice-back", "Back")
                             .disabled(self.hardware_profile_unlock.in_progress)
                             .on_click(move |_event, _window, cx| {
                                 default_choice_back_root.update(cx, |root, cx| {
                                     root.show_hardware_profile_summary(cx);
                                 });
                             }),
-                    ),
+                    )),
             )
         } else {
             let continue_button = app_button("hardware-profile-default-continue", "Continue")

@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_component::alert::Alert;
 use gpui_component::checkbox::Checkbox;
+use gpui_component::dialog::DialogFooter;
 use gpui_component::progress::Progress as UiProgress;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
@@ -87,9 +88,13 @@ const fn pending_software_profile_open_title(
     }
 }
 
+fn vault_dialog_column() -> gpui::Div {
+    div().w_full().flex().flex_col().gap_3()
+}
+
 pub(in crate::root) fn vault_dialog_body(subtitle: impl Into<SharedString>) -> gpui::Div {
     let subtitle = subtitle.into();
-    div().w_full().flex().flex_col().gap_3().child(
+    vault_dialog_column().child(
         app_muted_text(subtitle)
             .whitespace_normal()
             .line_height(px(18.0)),
@@ -114,15 +119,24 @@ pub(in crate::root) const fn hardware_recover_button_id(
     }
 }
 
-fn setup_button_label(icon: gpui::AnyElement, label: &'static str) -> gpui::Div {
-    div()
+fn setup_choice_button(id: &'static str, icon: gpui::AnyElement, label: &'static str) -> Button {
+    let content = div()
         .w_full()
         .flex()
         .items_center()
-        .justify_center()
         .gap_2()
         .child(setup_icon_slot(icon))
-        .child(app_button_label(label))
+        .child(div().flex_1().child(app_button_label(label)))
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .size_4()
+                .text_color(rgb(theme::TEXT_MUTED)),
+        );
+    app_button_base(id)
+        .outline()
+        .w_full()
+        .accessibility_label(label)
+        .child(content)
 }
 
 fn setup_icon_slot(icon: gpui::AnyElement) -> gpui::Div {
@@ -136,9 +150,9 @@ fn setup_icon_slot(icon: gpui::AnyElement) -> gpui::Div {
 }
 
 fn setup_component_icon(icon: IconName) -> gpui::AnyElement {
-    Icon::new(icon).size(px(22.0)).into_any_element()
+    Icon::new(icon).size_4().into_any_element()
 }
 
 fn setup_embedded_icon(path: &'static str) -> gpui::AnyElement {
-    Icon::empty().path(path).size(px(22.0)).into_any_element()
+    Icon::empty().path(path).size_4().into_any_element()
 }

@@ -2,6 +2,13 @@
 use super::*;
 
 impl WalletRoot {
+    fn can_authorize_public_account_setup(&self) -> bool {
+        self.has_spending_wallet()
+            && !self.device_auth.in_progress
+            && !self.public_form.importing_account
+            && !self.public_form.derive_preview.authorizing
+    }
+
     /// Runs the add or import form with the vault password from device authentication.
     fn submit_public_account_with_device_auth(
         &mut self,
@@ -11,9 +18,7 @@ impl WalletRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.device_auth.in_progress
-            || self.public_form.importing_account
-            || self.public_form.derive_preview.authorizing
+        if !self.can_authorize_public_account_setup()
             || !lease.upgrade().is_some_and(|open| open.get())
         {
             return;

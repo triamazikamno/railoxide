@@ -2198,6 +2198,7 @@ impl WalletRoot {
             .flex()
             .flex_col()
             .child(toolbar)
+            .children(self.render_activity_ppoi_status(root))
             .child(body)
             .into_any_element()
     }

@@ -125,6 +125,33 @@ fn ppoi_retry_controls_replace_the_window_notice_during_refresh(cx: &mut TestApp
     let (root, cx) = wallet_view_root(path.path(), &runtime, cx);
     cx.simulate_resize(gpui::size(px(1320.), px(900.)));
     let (store, session) = start_ready_session(&root, path.path(), &runtime, cx);
+    show_unverified_output(&root, cx);
+    let click_retry = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        notice(cx).expect("retry acknowledges in this window")
+    };
+    let row = click_retry(cx, "wallet-retry-poi-0");
+    let toolbar = click_retry(cx, "wallet-retry-poi-recovery");
+    assert_ne!(row, toolbar);
+    root.update_in(cx, |root, window, cx| {
+        root.select_wallet_tab(WalletTab::Private, cx);
+        root.open_private_pending_status_dialog(window, cx);
+    });
+    let dialog = click_retry(cx, "wallet-private-pending-dialog-retry-poi");
+    assert_ne!(toolbar, dialog);
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+
+    cx.update(|window, _| window.remove_window());
+    runtime.block_on(async {
+        session.stop().await.unwrap();
+        store.shutdown().await;
+    });
+}
+
+fn show_unverified_output(root: &Entity<WalletRoot>, cx: &mut VisualTestContext) {
     root.update(cx, |root, cx| {
         let Some(ChainUtxoState::Ready {
             snapshot,
@@ -145,24 +172,47 @@ fn ppoi_retry_controls_replace_the_window_notice_during_refresh(cx: &mut TestApp
         root.sync_utxo_table(cx);
         root.select_wallet_tab(WalletTab::UTXOs, cx);
     });
-    let click_retry = |cx: &mut VisualTestContext, selector: &'static str| {
+}
+
+#[gpui::test]
+fn view_only_proxy_refresh_keeps_output_details_without_retry(cx: &mut TestAppContext) {
+    let path = tempfile::tempdir().unwrap();
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (root, cx) = wallet_view_root(path.path(), &runtime, cx);
+    cx.simulate_resize(gpui::size(px(1320.), px(900.)));
+    root.update_in(cx, crate::root::tests::public_accounts::select_observer);
+    let (store, session) = start_ready_session(&root, path.path(), &runtime, cx);
+    show_unverified_output(&root, cx);
+    let draw = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let button = cx.debug_bounds(selector).expect(selector);
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        notice(cx).expect("retry acknowledges in this window")
     };
-    let row = click_retry(cx, "wallet-retry-poi-0");
-    let toolbar = click_retry(cx, "wallet-retry-poi-recovery");
-    assert_ne!(row, toolbar);
-    root.update_in(cx, |root, window, cx| {
-        root.select_wallet_tab(WalletTab::Private, cx);
-        root.open_private_pending_status_dialog(window, cx);
+    draw(cx);
+    assert!(cx.debug_bounds("wallet-retry-poi-0").is_none());
+    assert!(cx.debug_bounds("wallet-retry-poi-recovery").is_none());
+    root.update(cx, |root, cx| {
+        root.install_wallet_activity_stand_in(
+            crate::root::wallet_activity::ActivityStandIn {
+                chain_id: 1,
+                ..Default::default()
+            },
+            cx,
+        );
+        root.select_wallet_tab(WalletTab::Activity, cx);
     });
-    let dialog = click_retry(cx, "wallet-private-pending-dialog-retry-poi");
-    assert_ne!(toolbar, dialog);
+    draw(cx);
+    assert!(cx.debug_bounds("wallet-retry-poi-recovery").is_none());
+    let details = cx
+        .debug_bounds("wallet-activity-ppoi-details")
+        .expect("owned output status");
+    cx.simulate_click(details.center(), gpui::Modifiers::none());
+    draw(cx);
     assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
-
+    assert!(
+        cx.debug_bounds("wallet-private-pending-dialog-retry-poi")
+            .is_none()
+    );
     cx.update(|window, _| window.remove_window());
     runtime.block_on(async {
         session.stop().await.unwrap();

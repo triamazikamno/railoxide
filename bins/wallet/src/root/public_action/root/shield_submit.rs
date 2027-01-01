@@ -39,18 +39,16 @@ impl WalletRoot {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) -> Option<PublicShieldDraft> {
+        let view_session = match self.public_shield_session() {
+            Ok(wallet) => Arc::clone(wallet),
+            Err(reason) => {
+                self.public_form.shield_error = Some(Arc::from(reason));
+                cx.notify();
+                return None;
+            }
+        };
         let Some(asset) = self.public_form.selected_asset else {
             self.public_form.shield_error = Some(Arc::from("Select an asset to shield"));
-            cx.notify();
-            return None;
-        };
-        let Some(public_account_uuid) = self.public_form.selected_account_uuid.clone() else {
-            self.public_form.shield_error = Some(Arc::from("Select a public account first"));
-            cx.notify();
-            return None;
-        };
-        let Some(view_session) = self.view_session.clone() else {
-            self.public_form.shield_error = Some(Arc::from("Wallet vault is locked"));
             cx.notify();
             return None;
         };
@@ -72,13 +70,12 @@ impl WalletRoot {
         );
         let asset_icon_path =
             public_asset_icon_path(chain_id, asset, Some(&self.effective_token_registry));
-        let Some(public_account) = self.public_account_for_uuid(Some(public_account_uuid.as_ref()))
-        else {
-            self.public_form.shield_error =
-                Some(Arc::from("Selected public account was not found"));
+        let Some(public_account) = self.selected_public_account() else {
+            self.public_form.shield_error = Some(Arc::from("Select a public account first"));
             cx.notify();
             return None;
         };
+        let public_account_uuid = Arc::from(public_account.public_account_uuid.as_str());
         let public_account_label = public_account_display_label(public_account)
             .unwrap_or_else(|| short_address(&public_account.address));
         let public_account_address = public_account.address;
@@ -222,6 +219,37 @@ impl WalletRoot {
         })
     }
 
+    fn start_public_shield(
+        &self,
+        draft: &PublicShieldDraft,
+    ) -> Option<wallet_ops::settings::EffectiveChainConfig> {
+        // The extension stays on the last EVM chain while the desktop shows Tron.
+        let current = self
+            .shield_wallet_session()
+            .is_ok_and(|wallet| wallet.is_same_wallet_session(&draft.view_session))
+            && self.last_evm_chain == draft.chain_id
+            && (draft.gateway_execution.is_some()
+                || self.selected_evm_chain() == Some(draft.chain_id))
+            && self.public_form.selected_account_uuid.as_deref()
+                == Some(draft.public_account_uuid.as_ref());
+        let Some(chain) = self
+            .effective_chain_configs
+            .railgun(draft.chain_id)
+            .ok()
+            .filter(|_| current && !self.public_action_in_flight())
+        else {
+            if let Some(execution) = &draft.gateway_execution {
+                execution.finish(false);
+            }
+            return None;
+        };
+        draft
+            .gateway_execution
+            .as_ref()
+            .is_none_or(wallet_ops::gateway::GatewayDraftExecution::start)
+            .then(|| chain.clone())
+    }
+
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(in crate::root) fn submit_public_shield_authorized(
         &mut self,
@@ -230,35 +258,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Ok(resolved_chain) = self
-            .effective_chain_configs
-            .railgun(self.last_evm_chain)
-            .cloned()
-        else {
+        let Some(resolved_chain) = self.start_public_shield(&draft) else {
             return;
         };
-        if self.public_action_in_flight() {
-            if let Some(execution) = &draft.gateway_execution {
-                execution.finish(false);
-            }
-            return;
-        }
-        if let Some(execution) = &draft.gateway_execution {
-            if self.last_evm_chain != draft.chain_id
-                || self.public_form.selected_account_uuid.as_deref()
-                    != Some(draft.public_account_uuid.as_ref())
-                || !self
-                    .view_session
-                    .as_ref()
-                    .is_some_and(|wallet| wallet.is_same_wallet_session(&draft.view_session))
-            {
-                execution.finish(false);
-                return;
-            }
-            if !execution.start() {
-                return;
-            }
-        }
         let PublicShieldDraft {
             gateway_execution,
             chain_id,

@@ -36,6 +36,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.has_spending_wallet() {
+            return;
+        }
         window.close_all_dialogs(cx);
         // Debug UI fixture: a `broadcaster-progress:` or `sponsored-progress:` mode opens its
         // progress dialog in place of the form, and `broadcaster-review` its review.

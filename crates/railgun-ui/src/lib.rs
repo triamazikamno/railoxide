@@ -4,6 +4,9 @@ pub mod chains;
 pub mod governance;
 pub mod tokens;
 
+pub const VIEW_ONLY_SHIELD_UNAVAILABLE: &str =
+    "Select a spending wallet to Shield. A view-only wallet cannot refund a blocked Shield.";
+
 pub use chains::{
     DEFAULT_CHAINS, NativeCurrency, PUBLIC_CHAINS, TRON_CHAIN_ID, TRON_ICON_ASSET_PATH, TRON_NAME,
     built_in_chain_ids, chain_icon_asset_path, chain_icon_path, chain_name, is_built_in_chain,

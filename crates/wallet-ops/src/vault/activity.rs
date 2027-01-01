@@ -556,7 +556,7 @@ impl ActivityJournal {
                 {
                     return Err(ActivityStoreError::Unavailable);
                 }
-                DesktopVaultStore::from_db(self.db.clone()).validate_executor_source(&self.view)?;
+                DesktopVaultStore::from_db(self.db.clone()).validate_view_source(&self.view)?;
             }
             ActivityOwner::Account(account_id) => {
                 if self

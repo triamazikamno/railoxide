@@ -11,6 +11,7 @@ pub(in crate::root) struct VaultInputs {
     pub(in crate::root) confirm_password_input: Entity<InputState>,
     pub(in crate::root) wallet_name_input: Entity<InputState>,
     pub(in crate::root) add_wallet_password_input: Entity<InputState>,
+    pub(in crate::root) viewing_key_import: Option<super::viewing_key_import::ViewingKeyImport>,
     pub(in crate::root) import_mnemonic_input: Entity<TextareaState>,
 }
 
@@ -28,6 +29,29 @@ pub(in crate::root) const fn should_focus_vault_input(
 }
 
 impl WalletRoot {
+    pub(super) fn clear_wallet_setup_secrets(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.setup_password = None;
+        self.clear_wallet_setup_form(window, cx);
+    }
+
+    /// Back and dialog dismissal end the form, but first-wallet setup still needs its password.
+    pub(super) fn clear_wallet_setup_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.generated_seed = None;
+        self.clear_viewing_key_import(window, cx);
+        self.clear_add_wallet_password(window, cx);
+        self.vault_inputs
+            .import_mnemonic_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     pub(in crate::root) fn set_wallet_name_input(
         &self,
         value: &str,

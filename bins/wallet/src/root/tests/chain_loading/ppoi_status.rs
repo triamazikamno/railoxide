@@ -1,4 +1,14 @@
 use super::*;
+use crate::root::utxo::PpoiActivity;
+
+fn artifact_activity() -> PpoiActivity {
+    PpoiActivity {
+        workflow: WalletPpoiWorkflowStatus::default(),
+        maintenance: false,
+        refreshing: true,
+        in_flight: 0,
+    }
+}
 
 #[test]
 fn wallet_status_presence_classifies_sync_and_ppoi_health() {
@@ -154,7 +164,7 @@ fn cold_ppoi_download_reports_chunk_and_byte_progress_without_readiness() {
     };
 
     assert_eq!(
-        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), false),
+        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), artifact_activity()),
         "Downloading POI chunks"
     );
     assert_eq!(
@@ -173,11 +183,11 @@ fn warm_ppoi_refresh_keeps_local_corpus_readiness_visible() {
     );
 
     assert_eq!(
-        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), false),
+        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), artifact_activity()),
         "Refreshing PPOI data"
     );
     assert_eq!(
-        ppoi_hover_detail(PresenceStatus::Active, Some(&progress), false),
+        ppoi_hover_detail(PresenceStatus::Active, Some(&progress), artifact_activity()),
         Some(
             "Refreshing in the background while wallet checks use verified PPOI data saved on this device."
         )
@@ -204,7 +214,7 @@ fn retained_bridge_replay_reports_authenticated_event_range() {
         Some("Events 32768-33023 · 128/256 replayed")
     );
     assert_eq!(
-        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), false),
+        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), artifact_activity()),
         "Refreshing PPOI data"
     );
 }
@@ -229,11 +239,11 @@ fn failed_ppoi_refresh_keeps_serving_corpus_available() {
         PresenceStatus::Active
     );
     assert_eq!(
-        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), false),
+        ppoi_hover_heading(PresenceStatus::Active, Some(&progress), artifact_activity()),
         "Artifact cache refresh failed"
     );
     assert_eq!(
-        ppoi_hover_detail(PresenceStatus::Active, Some(&progress), false),
+        ppoi_hover_detail(PresenceStatus::Active, Some(&progress), artifact_activity()),
         Some(
             "Refresh failed; wallet checks continue using verified PPOI data saved on this device."
         )

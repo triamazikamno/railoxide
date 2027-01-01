@@ -30,7 +30,7 @@ use super::key_export::WALLET_EXPORT_MENU_LABEL;
 use super::utxo::short_hash;
 use super::vault::{
     HardwareWalletDisplayInfo, hardware_device_kind_from_wallet_select_value,
-    hardware_wallet_display_info, passphrase_open_action_is_eligible,
+    hardware_wallet_display_info,
 };
 use super::{
     APP_TEXT_SIZE, ChainUtxoState, WalletRoot, chain_load_overrides, dialog_max_height,
@@ -164,10 +164,11 @@ impl WalletRoot {
         overrides.init_block_number = rewind_from;
         overrides.sync_to_block = None;
         overrides.rewind_wallet_cache = true;
-        self.repair_cache_error = None;
-        self.start_chain_load(self.last_evm_chain, &overrides, true, cx);
+        let started = self.start_chain_load(self.last_evm_chain, &overrides, true, cx);
+        self.repair_cache_error = (!started)
+            .then(|| Arc::from("Wallet sync is unavailable. Try repairing the cache again later."));
         cx.notify();
-        true
+        started
     }
 
     fn open_repair_cache_dialog(window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -248,10 +249,12 @@ impl WalletRoot {
     }
 
     fn render_wallet_actions_menu(&self, root: Entity<Self>) -> impl IntoElement {
-        let disabled = matches!(
-            self.chain_states.get(&self.last_evm_chain),
-            Some(state) if state.is_syncing()
-        ) || self.view_session.is_none();
+        let repair_disabled = self.manage_wallets.changing_proof_maintenance
+            || self.view_session.is_none()
+            || self
+                .chain_states
+                .get(&self.last_evm_chain)
+                .is_some_and(ChainUtxoState::is_syncing);
         let add_root = root.clone();
         let change_password_root = root.clone();
         let manage_root = root.clone();
@@ -259,14 +262,11 @@ impl WalletRoot {
         let open_passphrase_root = root.clone();
         let repair_root = root;
         let open_passphrase_wallet_id = self.selected_wallet_id.clone();
+        let add_disabled = !self.root_replacement_is_allowed();
         let export_disabled = self.selected_wallet_id.is_none();
-        let can_open_passphrase_wallet = passphrase_open_action_is_eligible(
-            self.selected_wallet_id.as_deref().and_then(|wallet_id| {
-                self.wallet_metadata
-                    .iter()
-                    .find(|wallet| wallet.wallet_uuid == wallet_id)
-            }),
-        );
+        let can_open_passphrase_wallet = open_passphrase_wallet_id
+            .as_deref()
+            .is_some_and(|wallet_id| self.passphrase_target(wallet_id).is_some());
 
         app_button_base("wallet-actions-menu-trigger")
             .outline()
@@ -288,6 +288,7 @@ impl WalletRoot {
                     .item(
                         PopupMenuItem::new("Add wallet")
                             .icon(IconName::Plus)
+                            .disabled(add_disabled)
                             .on_click(move |_event, window, cx| {
                                 add_root.update(cx, |root, cx| {
                                     root.open_add_wallet_dialog(window, cx);
@@ -342,7 +343,7 @@ impl WalletRoot {
                     .item(
                         PopupMenuItem::new("Repair wallet cache")
                             .icon(RailgunActionIcon::Wrench)
-                            .disabled(disabled)
+                            .disabled(repair_disabled)
                             .on_click(move |_event, window, cx| {
                                 repair_root.update(cx, |_root, cx| {
                                     Self::open_repair_cache_dialog(window, cx);
@@ -362,7 +363,7 @@ impl WalletRoot {
             let value = start_block.to_string();
             let label = match self.selected_wallet_source() {
                 WalletSource::Generated => "generated wallet start block",
-                WalletSource::Imported => "wallet init block",
+                WalletSource::Imported | WalletSource::ViewOnly => "wallet init block",
                 WalletSource::LedgerDerived => "Ledger-derived wallet start block",
                 WalletSource::TrezorDerived => "Trezor-derived wallet start block",
             };

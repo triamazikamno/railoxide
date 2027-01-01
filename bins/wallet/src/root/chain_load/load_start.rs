@@ -18,25 +18,27 @@ impl WalletRoot {
         self.start_chain_load(chain_id, &overrides, false, cx);
     }
 
+    /// Returns whether this request started a load. An existing load won't apply a new rewind.
     pub(in crate::root) fn start_chain_load(
         &mut self,
         chain_id: u64,
         overrides: &ChainLoadOverrides,
         force: bool,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> bool {
         let Ok(resolved_chain) = self.effective_chain_configs.railgun(chain_id).cloned() else {
             self.open_session_store_for_site_lists(chain_id, cx);
-            return;
+            return false;
         };
         if !self.wallet_sync_start_admitted(chain_id) {
-            return;
+            return false;
         }
         let Some(view_session) = self.view_session.clone() else {
-            return;
+            return false;
         };
+        let current = self.chain_states.get(&chain_id);
         if matches!(
-            self.chain_states.get(&chain_id),
+            current,
             Some(
                 ChainUtxoState::Loading { .. }
                     | ChainUtxoState::Syncing { .. }
@@ -44,13 +46,10 @@ impl WalletRoot {
             )
         ) && !force
         {
-            return;
+            return false;
         }
 
-        let previous_start_block = self
-            .chain_states
-            .get(&chain_id)
-            .and_then(ChainUtxoState::start_block);
+        let previous_start_block = current.and_then(ChainUtxoState::start_block);
 
         let previous_session = if force {
             match self.chain_states.remove(&chain_id) {
@@ -165,6 +164,7 @@ impl WalletRoot {
             observer_task.completed_tx,
             cx,
         );
+        true
     }
 
     /// Whether wallet sync may start: the selected wallet is not being deleted, its context is
@@ -184,10 +184,11 @@ impl WalletRoot {
             ),
             self.view_session.is_some(),
             self.selected_wallet_id.is_some(),
-            wallet_sync_maintenance_allows_start(
-                self.public_sync_cache_resetting,
-                self.merkle_forest_cache_resetting,
-            ),
+            !self.manage_wallets.changing_proof_maintenance
+                && wallet_sync_maintenance_allows_start(
+                    self.public_sync_cache_resetting,
+                    self.merkle_forest_cache_resetting,
+                ),
         ) {
             tracing::debug!(target: LOG_TARGET,
                 chain_id,

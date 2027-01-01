@@ -163,7 +163,7 @@ impl GatewayView {
         cx: &mut Context<'_, Self>,
     ) {
         if !self.public_view.drafts_supported
-            || (kind == "shield" && !self.selected_chain_has_railgun())
+            || (kind == "shield" && self.shield_unavailable_reason().is_some())
         {
             return;
         }

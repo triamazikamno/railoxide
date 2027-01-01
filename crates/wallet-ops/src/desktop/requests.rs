@@ -128,6 +128,7 @@ impl DesktopPrivateSpendAuthorization {
         view_session: &vault::DesktopViewSession,
         operation: &'static str,
     ) -> Result<DesktopPrivateSpendSigner<'a>> {
+        view_session.require_spending_wallet()?;
         match self {
             Self::HardwarePublic => Err(eyre!(
                 "native Public approval cannot authorize private spending"
@@ -167,6 +168,7 @@ impl DesktopPrivateSpendAuthorization {
         view_session: &vault::DesktopViewSession,
         operation: &'static str,
     ) -> Result<vault::SoftwareRailgunSpendSigner> {
+        view_session.require_spending_wallet()?;
         match self {
             Self::HardwarePublic => Err(eyre!(
                 "native Public approval cannot authorize private spending"

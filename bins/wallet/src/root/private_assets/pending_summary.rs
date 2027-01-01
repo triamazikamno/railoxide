@@ -112,20 +112,61 @@ pub(in crate::root) fn private_pending_summary(
         assets,
         snapshot,
         blocked_shield_rows,
-        WalletPpoiWorkflowStatus::default(),
-        poi_refreshing,
+        PpoiActivity {
+            workflow: wallet_ops::WalletPpoiWorkflowStatus::default(),
+            maintenance: true,
+            refreshing: poi_refreshing,
+            in_flight: 0,
+        },
+        true,
         poi_refresh_session,
     )
+}
+
+fn affected_asset_count(assets: &[FormattedTokenTotal], snapshot: &ListUtxosOutput) -> usize {
+    assets
+        .iter()
+        .filter(|asset| {
+            should_show_pending_poi_amount(asset.pending_poi_total)
+                || should_show_pending_amount(asset.pending_incoming_total)
+                || should_show_pending_amount(asset.pending_outgoing_total)
+                || asset.token.is_some_and(|token| {
+                    recoverable_poi_candidates(snapshot)
+                        .any(|row| parse_address(&row.token) == Some(token))
+                })
+        })
+        .count()
+}
+
+fn unverified_outputs(snapshot: &ListUtxosOutput) -> (usize, Vec<UtxoPpoiState>) {
+    let mut states = Vec::new();
+    let count = recoverable_poi_candidates(snapshot)
+        .inspect(|row| {
+            if !states.contains(&row.ppoi_state) {
+                states.push(row.ppoi_state);
+            }
+        })
+        .count();
+    (count, states)
 }
 
 pub(in crate::root) fn private_pending_summary_with_workflow(
     assets: &[FormattedTokenTotal],
     snapshot: &ListUtxosOutput,
     blocked_shield_rows: Vec<UtxoDisplayRow>,
-    ppoi_workflow_status: WalletPpoiWorkflowStatus,
-    poi_refreshing: bool,
+    ppoi: PpoiActivity,
+    can_refund: bool,
     poi_refresh_session: Option<Arc<wallet_ops::WalletSession>>,
 ) -> Option<PrivatePendingSummary> {
+    let affected_asset_count = affected_asset_count(assets, snapshot);
+    let (recoverable_poi_outputs, recoverable_ppoi_states) = unverified_outputs(snapshot);
+    if affected_asset_count == 0
+        && blocked_shield_rows.is_empty()
+        && recoverable_poi_outputs == 0
+        && (!ppoi.maintenance || ppoi.title().is_none())
+    {
+        return None;
+    }
     let shield_waits = pending_shield_waits_by_token(snapshot, now_epoch_secs());
     let pending_poi_assets = assets
         .iter()
@@ -157,42 +198,6 @@ pub(in crate::root) fn private_pending_summary_with_workflow(
             shield_wait: None,
         })
         .collect::<Vec<_>>();
-    let affected_asset_count = assets
-        .iter()
-        .filter(|asset| {
-            should_show_pending_poi_amount(asset.pending_poi_total)
-                || should_show_pending_amount(asset.pending_incoming_total)
-                || should_show_pending_amount(asset.pending_outgoing_total)
-                || asset.token.is_some_and(|token| {
-                    snapshot.utxos.iter().any(|row| {
-                        row.is_ppoi_retry_eligible() && parse_address(&row.token) == Some(token)
-                    })
-                })
-        })
-        .count();
-    let recoverable_poi_outputs = recoverable_poi_candidate_count(snapshot);
-    let mut recoverable_ppoi_states = Vec::new();
-    for state in snapshot
-        .utxos
-        .iter()
-        .filter(|row| row.is_ppoi_retry_eligible())
-        .map(|row| row.ppoi_state)
-    {
-        if !recoverable_ppoi_states.contains(&state) {
-            recoverable_ppoi_states.push(state);
-        }
-    }
-
-    if pending_poi_assets.is_empty()
-        && pending_incoming_assets.is_empty()
-        && pending_outgoing_assets.is_empty()
-        && blocked_shield_rows.is_empty()
-        && recoverable_poi_outputs == 0
-        && !ppoi_workflow_status.has_outstanding()
-    {
-        return None;
-    }
-
     Some(PrivatePendingSummary {
         blocked_shield_rows,
         pending_poi_assets,
@@ -201,8 +206,8 @@ pub(in crate::root) fn private_pending_summary_with_workflow(
         affected_asset_count,
         recoverable_poi_outputs,
         recoverable_ppoi_states,
-        ppoi_workflow_status,
-        poi_refreshing,
+        can_refund,
+        ppoi,
         poi_refresh_session,
     })
 }
@@ -249,7 +254,9 @@ pub(in crate::root) const fn private_pending_summary_detail(
     summary: &PrivatePendingSummary,
 ) -> Option<&'static str> {
     if summary.blocked_shield_rows.is_empty() {
-        None
+        summary.ppoi.monitoring_detail()
+    } else if !summary.can_refund {
+        Some("Only a spending wallet can refund a blocked Shield.")
     } else if summary.blocked_shield_rows.len() == 1 {
         Some("A blocked Shield can be reviewed and refunded.")
     } else {
@@ -268,21 +275,10 @@ pub(in crate::root) fn private_pending_summary_title(summary: &PrivatePendingSum
             "{} not yet spendable",
             pending_asset_count_label(summary.affected_asset_count)
         )
-    } else if summary.ppoi_workflow_status.needs_attention > 0
-        || summary.ppoi_workflow_status.recovery_needs_attention > 0
+    } else if summary.ppoi.maintenance
+        && let Some(title) = summary.ppoi.title()
     {
-        "Outgoing proof recovery needs attention".to_string()
-    } else if summary.ppoi_workflow_status.awaiting_public_txid_data > 0 {
-        "Waiting for public transaction proof data".to_string()
-    } else if summary.ppoi_workflow_status.awaiting_poi_data > 0 {
-        "Waiting for PPOI data".to_string()
-    } else if summary.ppoi_workflow_status.awaiting_validation > 0
-        && summary.ppoi_workflow_status.awaiting_recovery == 0
-        && summary.ppoi_workflow_status.awaiting_submission == 0
-    {
-        "Awaiting outgoing proof verification".to_string()
-    } else if summary.ppoi_workflow_status.has_outstanding() {
-        "Outgoing proof recovery pending".to_string()
+        title.to_string()
     } else {
         format!(
             "{} awaiting confirmation",

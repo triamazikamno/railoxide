@@ -85,6 +85,21 @@ pub(super) fn import_wallet_with_metadata(
         .expect("load view session")
 }
 
+pub(super) fn import_observer(
+    store: &DesktopVaultStore,
+    label: &str,
+    proof_maintenance: bool,
+) -> Arc<DesktopViewSession> {
+    let id = generate_opaque_id().unwrap();
+    let key = store
+        .export_wallet_shareable_viewing_key(TEST_PASSWORD, TEST_WALLET_ID)
+        .unwrap();
+    store
+        .import_viewing_key(TEST_PASSWORD, &id, label, &key, proof_maintenance)
+        .unwrap();
+    Arc::new(store.load_view_session(TEST_PASSWORD, &id).unwrap())
+}
+
 pub(super) fn test_hardware_descriptor(account_index: u32) -> HardwareDerivationDescriptor {
     HardwareDerivationDescriptor::ledger_eip1024_v1(
         crate::hardware::parse_bip32_path("m/44'/60'/0'/0/0").expect("valid path"),

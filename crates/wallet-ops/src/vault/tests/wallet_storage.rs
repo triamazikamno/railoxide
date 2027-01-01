@@ -280,6 +280,7 @@ fn wallet_with_metadata_stores_records_in_one_batch() {
         hardware_account: None,
         pending_create_new_chain_ids: BTreeSet::new(),
         software_context: Some(WalletSoftwareContext::standard(wallet_id)),
+        proof_maintenance: false,
     };
 
     let stored = store

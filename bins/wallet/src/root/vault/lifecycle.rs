@@ -10,7 +10,7 @@ use super::super::chain_load::{
 #[cfg(not(feature = "hardware"))]
 use super::hardware_device_wallet_select_label;
 use super::{
-    Arc, BroadcasterActivityTab, ChainUtxoState, Context, DesktopViewSession, ParentElement,
+    Arc, BroadcasterActivityTab, Context, DesktopViewSession, ParentElement,
     PendingSoftwareProfileOpen, RememberedWalletKind, SearchableVec, Styled, VaultError,
     VaultState, ViewUnlock, WalletMetadataBundle, WalletOption, WalletRoot, WalletSetupMode,
     Window, WindowExt, Zeroizing, app_strong_text, default_wallet_label_for_metadata,

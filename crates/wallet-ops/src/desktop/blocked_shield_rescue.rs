@@ -124,6 +124,9 @@ pub async fn resolve_blocked_shield_rescue_eligibility(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<BlockedShieldRescueEligibility> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let Some(snapshot) = request.session.handle.current_snapshot() else {
         return Ok(blocked_shield_rescue_disabled(
             "Wallet state is temporarily unavailable while synchronization resets.",
@@ -172,11 +175,17 @@ pub async fn resolve_blocked_shield_rescue_eligibility(
     if eligibility.eligible {
         return Ok(eligibility);
     }
-    let stealth_accounts: Vec<(Address, vault::ExecutorOperationId, u32)> = match request
-        .session
-        .executor_owner()
-        .map(|owner| owner.records())
-    {
+    Ok(blocked_shield_rescue_eligibility_for_resolved_origin(
+        origin,
+        &accounts,
+        &stealth_refund_origins(&request.session),
+    ))
+}
+
+fn stealth_refund_origins(
+    session: &WalletSession,
+) -> Vec<(Address, vault::ExecutorOperationId, u32)> {
+    match session.executor_owner().map(|owner| owner.records()) {
         Some(Ok(records)) => records
             .iter()
             .filter_map(|record| Some((record.address()?, record.operation(), record.index())))
@@ -186,12 +195,7 @@ pub async fn resolve_blocked_shield_rescue_eligibility(
             Vec::new()
         }
         None => Vec::new(),
-    };
-    Ok(blocked_shield_rescue_eligibility_for_resolved_origin(
-        origin,
-        &accounts,
-        &stealth_accounts,
-    ))
+    }
 }
 
 /// Resolve the account that funded a Shield: the refund origin of its blocked UTXO.

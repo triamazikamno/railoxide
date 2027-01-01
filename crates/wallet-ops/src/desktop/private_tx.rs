@@ -15,10 +15,25 @@ pub use sponsored_quote::*;
 pub use sponsored_submit::*;
 pub use submit::*;
 
+impl WalletSession {
+    /// Authorize before route setup or proof work. The owner retains this chain's
+    /// active view identity, including through a hardware profile refresh.
+    pub(super) fn require_private_spend(&self, view: &vault::DesktopViewSession) -> Result<()> {
+        view.require_spending_wallet()?;
+        self.executor_owner
+            .as_ref()
+            .ok_or_else(|| eyre!("the private wallet session is unavailable"))?
+            .require_private_session(view)
+    }
+}
+
 pub async fn prepare_desktop_unshield_calldata(
     request: DesktopUnshieldCalldataRequest,
     http: &HttpContext,
 ) -> Result<PreparedUnshieldCall> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let prepared = prepare_desktop_unshield_plan_without_broadcaster_fee(
         DesktopUnshieldPlanRequest {
             executor: None,
@@ -74,6 +89,9 @@ pub async fn prepare_desktop_send_calldata(
     request: DesktopSendCalldataRequest,
     http: &HttpContext,
 ) -> Result<PreparedSendCall> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let recipient = request.recipient.trim().to_string();
     let prepared = prepare_desktop_send_plan_without_broadcaster_fee(
         DesktopSendPlanRequest {

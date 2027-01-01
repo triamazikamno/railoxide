@@ -166,6 +166,9 @@ impl Drop for StealthAccountsView {
 
 impl WalletRoot {
     pub(super) fn stealth_session(&self) -> Option<Arc<WalletSession>> {
+        if !self.has_spending_wallet() {
+            return None;
+        }
         match self.chain_states.get(&self.last_evm_chain) {
             Some(
                 ChainUtxoState::Ready { session, .. } | ChainUtxoState::Syncing { session, .. },
@@ -341,10 +344,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(session) = self
-            .stealth_session()
-            .filter(|_| self.view_session.is_some())
-        else {
+        let Some(session) = self.stealth_session() else {
             self.clear_stealth_accounts(cx);
             return;
         };

@@ -383,6 +383,22 @@ fn received_rows_turn_unread_after_the_first_catch_up_until_activity_opens() {
     journal.advance_last_seen(network, 100).unwrap();
     assert_eq!(journal.markers().unwrap().last_seen[&network], 200);
 
+    // A viewing-key import catches up independently, even for the same address.
+    let observer = import_observer(&vault, "Observer", true);
+    ActivityJournal::new(db.clone(), observer.clone())
+        .unwrap()
+        .init_last_seen(network, 250)
+        .unwrap();
+    let open_observer = || {
+        let session = vault
+            .load_view_session(TEST_PASSWORD, observer.wallet_id())
+            .unwrap();
+        ActivityJournal::new(db.clone(), Arc::new(session)).unwrap()
+    };
+    open_observer().init_last_seen(network, 300).unwrap();
+    assert_eq!(open_observer().markers().unwrap().last_seen[&network], 250);
+    assert_eq!(journal.markers().unwrap().last_seen[&network], 200);
+
     drop((journal, view, vault, db));
     std::fs::remove_dir_all(root).unwrap();
 }

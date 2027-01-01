@@ -92,13 +92,6 @@ pub(super) fn hardware_profile_awaiting_approval(steps: &[HardwareProfileStepSta
     })
 }
 
-pub(super) fn hardware_wallet_setup_button_label(
-    device_kind: HardwareDeviceKind,
-    label: &'static str,
-) -> gpui::Div {
-    setup_button_label(hardware_device_symbol(device_kind), label)
-}
-
 pub(super) fn hardware_device_symbol(device_kind: HardwareDeviceKind) -> gpui::AnyElement {
     match device_kind {
         HardwareDeviceKind::Ledger => img(LEDGER_LOGO_SHORT_WHITE_ICON_PATH)

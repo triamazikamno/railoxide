@@ -79,6 +79,7 @@ fn pending_context_cleanup_clears_visible_state() {
     let mut selected_wallet_id = Some(Arc::from("child"));
     let mut revealed = Some(Arc::from("child"));
     let mut metadata = vec![WalletMetadataBundle {
+        proof_maintenance: false,
         wallet_uuid: "child".to_owned(),
         label: "Child".to_owned(),
         derivation_index: 0,

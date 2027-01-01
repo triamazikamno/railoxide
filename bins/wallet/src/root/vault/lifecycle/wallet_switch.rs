@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::root::ui_helpers::dialog_lifetime;
 
 impl WalletRoot {
     pub(in crate::root) fn select_wallet(
@@ -8,7 +9,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.manage_wallets.deleting_wallet_id.is_some() {
+        if !self.manage_wallets.root_replacement_is_allowed() {
             self.sync_wallet_select(window, cx);
             return;
         }
@@ -57,8 +58,11 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.root_replacement_is_allowed() {
+            return;
+        }
         window.close_all_dialogs(cx);
-        self.generated_seed = None;
+        self.clear_wallet_setup_form(window, cx);
         self.vault_error = None;
         self.wallet_setup_mode = initial_mode;
         let label = default_wallet_label_for_metadata(&self.wallet_metadata);
@@ -68,39 +72,35 @@ impl WalletRoot {
         let content_width = secondary_dialog_content_width(dialog_width);
         let lease = Rc::new(Cell::new(true));
         self.add_wallet_dialog_lease = Rc::downgrade(&lease);
+        let owner = cx.weak_entity();
+        let identity = self.add_wallet_dialog_lease.clone();
+        let lifetime = dialog_lifetime(window, cx, move |window, cx| {
+            let _ = owner.update(cx, |root, cx| {
+                if root.add_wallet_dialog_lease.ptr_eq(&identity) {
+                    root.clear_wallet_setup_form(window, cx);
+                }
+            });
+        });
         window.open_wallet_dialog(cx, move |dialog, _window, cx| {
+            let _ = &lifetime;
             // Builder ownership also invalidates programmatically closed dialogs.
             let identity = Rc::downgrade(&lease);
-            let content_root = root.clone();
-            let close_root = root.clone();
             dialog
                 .w(dialog_width)
                 .on_ok(crate::root::ui_helpers::confirm_focused_control)
                 .max_h(dialog_max_height)
-                .title(app_strong_text("Add wallet"))
-                .on_close(move |_, window, cx| {
+                .title(app_strong_text(root.read(cx).wallet_setup_title()))
+                .on_close(move |_, _, _| {
                     if let Some(lease) = identity.upgrade() {
                         lease.set(false);
                     }
-                    close_root.update(cx, |root, cx| {
-                        root.vault_inputs
-                            .import_mnemonic_input
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    });
                 })
                 .child(
-                    content_root
-                        .read(cx)
-                        .render_add_wallet_dialog_content(content_root.clone(), content_width),
+                    root.read(cx)
+                        .render_add_wallet_dialog_content(root.clone(), content_width),
                 )
         });
-        cx.defer_in(window, move |root, window, cx| {
-            root.set_wallet_name_input(&label, window, cx);
-            root.clear_add_wallet_password(window, cx);
-            root.vault_inputs
-                .import_mnemonic_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        });
+        Self::defer_wallet_name_input(label, window, cx);
     }
 
     #[cfg_attr(not(feature = "hardware"), allow(clippy::needless_pass_by_ref_mut))]
@@ -110,7 +110,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.manage_wallets.deleting_wallet_id.is_some() {
+        if !self.manage_wallets.root_replacement_is_allowed() {
             self.sync_wallet_select(window, cx);
             return;
         }

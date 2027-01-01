@@ -584,16 +584,17 @@ impl PrivateSwapsView {
         side: SetupSide,
         cx: &mut Context<'_, Self>,
     ) -> Result<ExecutorOperationId, String> {
-        let hardware = self
-            .root
-            .upgrade()
-            .is_some_and(|root| root.read(cx).selected_wallet_source().is_hardware_derived());
+        let ended = || "The wallet session ended.".to_owned();
+        let root = self.root.upgrade().ok_or_else(ended)?;
+        let view = root.read(cx).selected_view_session().ok_or_else(ended)?;
+        view.require_spending_wallet()
+            .map_err(|error| error.to_string())?;
+        let hardware = view.source().is_hardware_derived();
         // Debug UI fixture: no owner holds its synthesized record.
         if !hardware || ui_fixture::holds_swaps() || !self.retries_with_new_account(operation, side)
         {
             return Ok(operation);
         }
-        let ended = || "The wallet session ended.".to_owned();
         let swap_use = self
             .setup_retry_account(operation, side)
             .ok_or_else(|| SETUP_RETRY_UNAVAILABLE.to_owned())?

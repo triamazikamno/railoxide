@@ -492,6 +492,65 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 
+    #[gpui::test]
+    fn closing_a_picker_on_another_chain_prevents_retries_on_return(cx: &mut gpui::TestAppContext) {
+        crate::root::spend_authorization::tests::with_payer_session(cx, |root, window, cx| {
+            let _gateway = root.gateway.take_shutdown_handle();
+            let ethereum = root.effective_chain_configs.get(1).unwrap().clone();
+            let mut other = ethereum.clone();
+            other.chain_id = 137;
+            root.effective_chain_configs = [ethereum, other].into_iter().collect();
+
+            let wallet = root.view_session.clone().unwrap();
+            let mut input = GatewayPrivateDraftInput::default();
+            input.wallet = wallet.wallet_id().into();
+            input.chain_id = 1;
+            assert!(root.gateway.drafts.borrow_mut().create(
+                "peer",
+                "empty-send".into(),
+                GatewayDraftPayload::Private(input),
+                wallet,
+                root.active_wallet_generation,
+            ));
+            let draft_id = root.gateway.drafts.borrow().records["peer"]
+                .view
+                .draft_id
+                .clone();
+            let picker = |open| GatewayDraftCommand::PrivatePicker {
+                draft_id: draft_id.clone(),
+                revision: 0,
+                view_id: "panel".into(),
+                open,
+                query: String::new(),
+            };
+            root.apply_gateway_draft_command("peer", picker(true), window, cx);
+            root.refresh_gateway_private_drafts(cx);
+            assert!(
+                root.gateway.drafts.borrow().records["peer"]
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.retry_at.is_some()),
+                "the open picker retries even with an empty form"
+            );
+
+            root.last_evm_chain = 137;
+            assert!(root.gateway_private_actions_available());
+            root.publish_gateway_desktop_state();
+            root.apply_gateway_draft_command("peer", picker(false), window, cx);
+            // A late query from the old view cannot reopen it on a different chain.
+            root.apply_gateway_draft_command("peer", picker(true), window, cx);
+            root.last_evm_chain = 1;
+            root.refresh_gateway_private_drafts(cx);
+            let book = root.gateway.drafts.borrow();
+            let record = &book.records["peer"];
+            assert!(
+                record.picker.is_none(),
+                "closed picker resumed on the empty draft"
+            );
+            assert!(record.estimation.is_none());
+        });
+    }
+
     #[tokio::test]
     async fn retiring_a_picker_aborts_its_pending_estimate() {
         let picker_job = tokio::spawn(std::future::pending::<()>());

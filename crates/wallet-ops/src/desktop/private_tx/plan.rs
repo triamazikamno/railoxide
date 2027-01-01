@@ -426,6 +426,9 @@ pub async fn prepare_blocked_shield_rescue_preview(
     request: BlockedShieldRescuePreviewRequest,
     http: &HttpContext,
 ) -> Result<BlockedShieldRescuePreview> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let utxo = selected_blocked_shield_rescue_utxo(&request.session, &request.utxo_id)?;
     let eligibility = resolve_blocked_shield_rescue_eligibility(
         BlockedShieldRescueEligibilityRequest {

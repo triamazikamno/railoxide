@@ -1,16 +1,17 @@
 #[cfg(not(feature = "hardware"))]
 use super::HardwareWalletSyncIntent;
 use super::{
-    Arc, Context, DesktopViewSession, Focusable, HardwareDeviceKind, PRIMARY_WALLET_LABEL,
-    PendingSoftwareProfileOpen, SpendUnlock, VaultError, VaultSessionId, VaultState, ViewUnlock,
-    WalletRoot, WalletSetupMode, WalletSoftwareContextKind, WalletSource, Window, Zeroizing,
-    default_hardware_wallet_setup_intent, generate_opaque_id, generate_seed_material,
-    remembered_wallet_id_for_restore,
+    Arc, Context, DesktopViewSession, Entity, Focusable, HardwareDeviceKind, InputState,
+    PRIMARY_WALLET_LABEL, PendingSoftwareProfileOpen, RememberedWalletKind, SpendUnlock,
+    VaultError, VaultSessionId, VaultState, ViewUnlock, WalletRoot, WalletSetupMode, WalletSource,
+    Window, Zeroizing, default_hardware_wallet_setup_intent, generate_opaque_id,
+    generate_seed_material, passphrase_open_action_is_eligible, remembered_wallet_id_for_restore,
 };
 #[cfg(feature = "hardware")]
 use super::{HardwareProfileUnlockPurpose, parse_hardware_wallet_restore_account_index};
 
 struct VaultUnlockResult {
+    has_unavailable_wallets: bool,
     session: Option<DesktopViewSession>,
     metadata: Vec<wallet_ops::vault::WalletMetadataBundle>,
     vault_view_unlock: Arc<ViewUnlock>,
@@ -36,41 +37,6 @@ pub(in crate::root) const fn software_profile_restore_action(
     }
 }
 
-impl VaultUnlockResult {
-    const fn new(
-        session: Option<DesktopViewSession>,
-        metadata: Vec<wallet_ops::vault::WalletMetadataBundle>,
-        vault_view_unlock: Arc<ViewUnlock>,
-        setup_password: Option<Zeroizing<String>>,
-    ) -> Self {
-        Self {
-            session,
-            metadata,
-            vault_view_unlock,
-            setup_password,
-            pending_software_profile_open: None,
-            #[cfg(feature = "hardware")]
-            remembered_hardware_wallet_id: None,
-        }
-    }
-
-    #[cfg(feature = "hardware")]
-    const fn remembered_hardware(
-        wallet_id: Arc<str>,
-        metadata: Vec<wallet_ops::vault::WalletMetadataBundle>,
-        vault_view_unlock: Arc<ViewUnlock>,
-    ) -> Self {
-        Self {
-            session: None,
-            metadata,
-            vault_view_unlock,
-            setup_password: None,
-            pending_software_profile_open: None,
-            remembered_hardware_wallet_id: Some(wallet_id),
-        }
-    }
-}
-
 fn new_pending_software_profile_open(
     vault_view_unlock: &Arc<ViewUnlock>,
     metadata: Vec<wallet_ops::vault::WalletMetadataBundle>,
@@ -89,91 +55,103 @@ fn new_pending_software_profile_open(
     .ok_or(VaultError::InvalidWalletMetadata)
 }
 
-fn load_software_profile_unlock_target(
+fn load_password_unlock_target(
     store: &wallet_ops::vault::DesktopVaultStore,
-    vault_view_unlock: &Arc<ViewUnlock>,
-    metadata: &[wallet_ops::vault::WalletMetadataBundle],
+    view: ViewUnlock,
+    password: Zeroizing<String>,
     remembered_wallet_id: Option<&str>,
-    password: &Zeroizing<String>,
+    remembered_wallet_kind: RememberedWalletKind,
 ) -> Result<VaultUnlockResult, VaultError> {
-    let mut candidates = metadata
+    let (metadata, has_unavailable_wallets) = store.wallet_metadata_for_unlock(&view)?;
+    let remembered =
+        remembered_wallet_id_for_restore(&metadata, remembered_wallet_id, remembered_wallet_kind);
+    let mut result = VaultUnlockResult {
+        has_unavailable_wallets,
+        session: None,
+        metadata,
+        vault_view_unlock: Arc::new(view),
+        setup_password: None,
+        pending_software_profile_open: None,
+        #[cfg(feature = "hardware")]
+        remembered_hardware_wallet_id: None,
+    };
+    let mut candidates = result
+        .metadata
         .iter()
-        .filter(|metadata| {
-            metadata.status == wallet_ops::vault::WalletStatus::Active
-                && !metadata.source.is_hardware_derived()
-                && metadata.software_context.as_ref().is_some_and(|context| {
-                    context.kind == WalletSoftwareContextKind::Standard
-                        && context.base_profile_uuid == metadata.wallet_uuid
-                })
-        })
+        .filter(|wallet| wallet.status == wallet_ops::vault::WalletStatus::Active)
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|metadata| {
-        u8::from(remembered_wallet_id != Some(metadata.wallet_uuid.as_str()))
-    });
-
-    for base_metadata in candidates {
-        let session = match store.load_view_session_with_view_unlock(
-            vault_view_unlock.as_ref(),
-            &base_metadata.wallet_uuid,
-        ) {
+    if candidates.is_empty() {
+        result.setup_password = Some(password);
+        return Ok(result);
+    }
+    // Preserve display order among fallback candidates.
+    candidates.sort_by_key(|wallet| Some(wallet.wallet_uuid.as_str()) != remembered.as_deref());
+    for wallet in candidates {
+        if wallet.source.is_hardware_derived() {
+            #[cfg(feature = "hardware")]
+            if wallet
+                .hardware_account
+                .as_ref()
+                .is_some_and(|account| account.custody_backend.is_supported())
+            {
+                result.remembered_hardware_wallet_id = Some(Arc::from(wallet.wallet_uuid.as_str()));
+                break;
+            }
+            continue;
+        }
+        if !wallet.source.is_view_only() && !passphrase_open_action_is_eligible(Some(wallet)) {
+            continue;
+        }
+        let session = match store
+            .load_view_session_with_view_unlock(&result.vault_view_unlock, &wallet.wallet_uuid)
+        {
             Ok(session) => session,
             Err(error) => {
                 tracing::warn!(
-                    %error,
-                    wallet_id = base_metadata.wallet_uuid,
-                    "software profile could not be restored; falling back"
+                    error_kind = super::vault_error_kind(&error),
+                    "wallet could not be restored; falling back"
                 );
                 continue;
             }
         };
-        let auto_open = base_metadata
+        if session.source().is_view_only() {
+            result.session = Some(session);
+            break;
+        }
+        let auto_open = wallet
             .software_context
             .as_ref()
             .is_some_and(|context| context.auto_open_standard_context);
         let mut grant = store.create_spend_grant(password.as_str())?;
         let spend_unlock = grant.take_spend_unlock()?;
         if software_profile_restore_action(auto_open) == SoftwareProfileRestoreAction::Standard {
-            drop(spend_unlock);
-            return Ok(VaultUnlockResult::new(
-                Some(session),
-                metadata.to_vec(),
-                Arc::clone(vault_view_unlock),
-                None,
-            ));
+            result.session = Some(session);
+        } else {
+            result.pending_software_profile_open = Some(new_pending_software_profile_open(
+                &result.vault_view_unlock,
+                result.metadata.clone(),
+                wallet.clone(),
+                spend_unlock,
+            )?);
         }
-        let pending = new_pending_software_profile_open(
-            vault_view_unlock,
-            metadata.to_vec(),
-            base_metadata.clone(),
-            spend_unlock,
-        )?;
-        return Ok(VaultUnlockResult {
-            session: None,
-            metadata: metadata.to_vec(),
-            vault_view_unlock: Arc::clone(vault_view_unlock),
-            setup_password: None,
-            pending_software_profile_open: Some(pending),
-            #[cfg(feature = "hardware")]
-            remembered_hardware_wallet_id: None,
-        });
+        break;
     }
-
-    Ok(VaultUnlockResult::new(
-        None,
-        metadata.to_vec(),
-        Arc::clone(vault_view_unlock),
-        None,
-    ))
+    Ok(result)
 }
 
 impl WalletRoot {
     pub(in crate::root) fn submit_wallet_setup_from_input(
         &mut self,
+        input: &Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match self.wallet_setup_mode {
             WalletSetupMode::Import => self.store_imported_wallet(window, cx),
+            WalletSetupMode::ViewOnly if input == &self.vault_inputs.add_wallet_password_input => {
+                self.confirm_viewing_key_import(window, cx);
+            }
+            WalletSetupMode::ViewOnly => self.preview_viewing_key(window, cx),
             WalletSetupMode::Hardware(_) => self.submit_default_hardware_wallet_setup(window, cx),
             WalletSetupMode::Choose | WalletSetupMode::GeneratedReview => {}
         }
@@ -269,51 +247,12 @@ impl WalletRoot {
         let join = self.runtime.spawn_blocking(move || {
             let view = store.unlock_view(password.as_str())?;
             Self::renew_device_auth(&store, password.as_str());
-            let metadata = store.list_wallet_metadata_with_view_unlock(&view, true)?;
-            let remembered_wallet_id = remembered_wallet_id_for_restore(
-                &metadata,
+            load_password_unlock_target(
+                &store,
+                view,
+                password,
                 remembered_wallet_id.as_deref(),
                 remembered_wallet_kind,
-            );
-            let has_active_wallet = metadata
-                .iter()
-                .any(|metadata| metadata.status == wallet_ops::vault::WalletStatus::Active);
-            let vault_view_unlock = Arc::new(view);
-            if !has_active_wallet {
-                return Ok(VaultUnlockResult::new(
-                    None,
-                    metadata,
-                    vault_view_unlock,
-                    Some(password),
-                ));
-            }
-            if let Some(wallet) = metadata.iter().find(|metadata| {
-                metadata.status == wallet_ops::vault::WalletStatus::Active
-                    && Some(metadata.wallet_uuid.as_str()) == remembered_wallet_id.as_deref()
-            }) && wallet.source.is_hardware_derived()
-            {
-                #[cfg(feature = "hardware")]
-                {
-                    return Ok(VaultUnlockResult::remembered_hardware(
-                        Arc::from(wallet.wallet_uuid.as_str()),
-                        metadata,
-                        vault_view_unlock,
-                    ));
-                }
-                #[cfg(not(feature = "hardware"))]
-                {
-                    tracing::warn!(
-                        wallet_id = wallet.wallet_uuid.as_str(),
-                        "remembered hardware wallet cannot be opened in this build; falling back"
-                    );
-                }
-            }
-            load_software_profile_unlock_target(
-                &store,
-                &vault_view_unlock,
-                &metadata,
-                remembered_wallet_id.as_deref(),
-                &password,
             )
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -335,6 +274,7 @@ impl WalletRoot {
                         if remote.is_none() {
                             root.install_vault_view_unlock(unlock.vault_view_unlock);
                         }
+                        root.has_unavailable_wallets = unlock.has_unavailable_wallets;
                         root.install_view_session_for_gateway_unlock(
                             unlock.session.expect("checked above"),
                             &unlock.metadata,
@@ -357,6 +297,7 @@ impl WalletRoot {
                                 root.set_remote_unlock_attempt(None);
                             }
                         }
+                        root.has_unavailable_wallets = unlock.has_unavailable_wallets;
                         root.enter_password_metadata_unlocked(
                             &unlock.metadata,
                             unlock.vault_view_unlock,
@@ -505,15 +446,20 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.generated_seed = None;
-        self.vault_inputs
-            .import_mnemonic_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.clear_wallet_setup_form(window, cx);
         self.vault_error = None;
         self.wallet_setup_mode = WalletSetupMode::Choose;
         self.hardware_wallet_creation.intent = None;
         self.clear_hardware_wallet_restore_account_index(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn check_wallet_creation_allowed(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if self.root_replacement_is_allowed() {
+            return true;
+        }
+        self.set_vault_error("Wait for the current wallet update to finish.", cx);
+        false
     }
 
     pub(super) fn wallet_creation_password(
@@ -607,6 +553,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.check_wallet_creation_allowed(cx) {
+            return;
+        }
         let wallet_id = match generate_opaque_id() {
             Ok(wallet_id) => wallet_id,
             Err(error) => {
@@ -669,6 +618,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.check_wallet_creation_allowed(cx) {
+            return;
+        }
         let mnemonic = Zeroizing::new(
             self.vault_inputs
                 .import_mnemonic_input
@@ -746,5 +698,86 @@ impl WalletRoot {
             "Hardware wallet support is not enabled in this build. Rebuild the wallet with the hardware feature to use Ledger-derived or Trezor-derived wallets.",
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wallet_ops::DesktopWalletVaultDbExt;
+    use wallet_ops::vault::{DesktopVaultStore, KdfParams};
+
+    #[test]
+    fn password_restore_prefers_the_remembered_view_only_copy_without_a_spend_grant() {
+        const PASSWORD: &str = "test vault password";
+        let directory = tempfile::tempdir().unwrap();
+        let store = DesktopVaultStore::open(directory.path().to_owned()).unwrap();
+        store
+            .create_vault_with_params(PASSWORD, KdfParams::new(1024, 1, 1))
+            .unwrap();
+        store
+            .store_generated_wallet(
+                PASSWORD,
+                "base",
+                0,
+                "english",
+                &generate_seed_material().unwrap(),
+            )
+            .unwrap();
+        let key = store
+            .export_wallet_shareable_viewing_key(PASSWORD, "base")
+            .unwrap();
+        store
+            .import_viewing_key(PASSWORD, "viewer", "Monitor", &key, true)
+            .unwrap();
+
+        // The view is already unlocked. A wrong password would fail any spend grant.
+        let restore = |id, kind, password: &str| {
+            load_password_unlock_target(
+                &store,
+                store.unlock_view(PASSWORD).unwrap(),
+                Zeroizing::new(password.to_owned()),
+                id,
+                kind,
+            )
+            .unwrap()
+        };
+        let viewer = RememberedWalletKind::ViewOnlyWallet;
+        let result = restore(Some("viewer"), viewer, "unusable");
+        assert!(result.pending_software_profile_open.is_none());
+        let session = result.session.unwrap();
+        assert_eq!(session.wallet_id(), "viewer");
+        assert!(session.source().is_view_only() && session.proof_maintenance_enabled());
+
+        // A stale type or hidden UUID must fall back to the earlier software profile's chooser.
+        let stale = restore(
+            Some("viewer"),
+            RememberedWalletKind::SoftwareProfile,
+            PASSWORD,
+        );
+        assert!(stale.pending_software_profile_open.is_some());
+        store.deactivate_wallet(PASSWORD, "viewer").unwrap();
+        let hidden = restore(Some("viewer"), viewer, PASSWORD);
+        assert!(hidden.pending_software_profile_open.is_some());
+
+        let view = store.unlock_view(PASSWORD).unwrap();
+        store
+            .set_wallet_active_with_view_unlock(&view, "viewer", true)
+            .unwrap();
+        store.delete_wallet_with_view_unlock(&view, "base").unwrap();
+        let sole = restore(
+            Some("base"),
+            RememberedWalletKind::SoftwareProfile,
+            "unusable",
+        );
+        assert_eq!(sole.session.unwrap().wallet_id(), "viewer");
+
+        store
+            .db()
+            .delete_desktop_wallet_vault_record("wallet-meta|viewer")
+            .unwrap();
+        let unavailable = restore(Some("viewer"), viewer, PASSWORD);
+        assert!(unavailable.has_unavailable_wallets);
+        assert!(unavailable.session.is_none() && unavailable.setup_password.is_some());
     }
 }

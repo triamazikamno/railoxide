@@ -24,9 +24,7 @@ use ui::dialog::WalletDialogExt as _;
 use wallet_ops::{
     PublicAssetId, PublicBalanceEntry,
     hardware::HardwareDeviceKind,
-    vault::{
-        PublicAccountMetadata, PublicAccountStatus, WalletSource, public_account_default_label,
-    },
+    vault::{PublicAccountMetadata, PublicAccountStatus, public_account_default_label},
 };
 use zeroize::Zeroizing;
 

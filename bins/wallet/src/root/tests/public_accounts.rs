@@ -202,6 +202,24 @@ pub(in crate::root) fn fixture_root(
     })
 }
 
+/// Monitor the existing wallet under a new UUID, with one independent payer per network.
+pub(in crate::root) fn select_observer(
+    root: &mut WalletRoot,
+    window: &mut Window,
+    cx: &mut Context<'_, WalletRoot>,
+) {
+    let store = root.vault_store.as_ref().unwrap();
+    let session = root.view_session.as_ref().unwrap();
+    store
+        .import_public_account(TRON_TEST_PASSWORD, session, TRON_TEST_KEY, None, true)
+        .unwrap();
+    store
+        .import_tron_account(TRON_TEST_PASSWORD, session, TRON_TEST_KEY, None, true)
+        .unwrap();
+    crate::root::spend_authorization::tests::switch_to_view_only_copy(root, TRON_TEST_PASSWORD);
+    root.reload_public_accounts(window, cx);
+}
+
 pub(in crate::root) fn use_offline_payer_chain(root: &mut WalletRoot) {
     let mut chain = root.effective_chain_configs.get(1).unwrap().clone();
     chain.rpc_route =
@@ -251,7 +269,7 @@ pub(in crate::root) fn add_payer_wallet(
 
 /// Chains 10 and 20 without Railgun, each with an unreachable RPC so a balance scope exists.
 /// Started reads never complete: the fixture's runtime is not driven.
-fn use_public_only_test_chains(root: &mut WalletRoot) {
+pub(in crate::root) fn use_public_only_test_chains(root: &mut WalletRoot) {
     let template = root.effective_chain_configs.get(1).unwrap().clone();
     root.effective_chain_configs = [10, 20]
         .into_iter()
@@ -297,7 +315,9 @@ fn trx_balance(sun: u64) -> PublicBalanceEntry {
     }
 }
 
-fn observed_native_balance(account: &PublicAccountMetadata) -> PublicAccountBalance {
+pub(in crate::root) fn observed_native_balance(
+    account: &PublicAccountMetadata,
+) -> PublicAccountBalance {
     PublicAccountBalance {
         account: account.clone(),
         observed_at: Some(std::time::Instant::now()),

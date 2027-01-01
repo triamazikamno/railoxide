@@ -163,6 +163,51 @@ impl WalletRoot {
             )
     }
 
+    pub(in crate::root) fn render_activity_ppoi_status(
+        &self,
+        root: &Entity<Self>,
+    ) -> Option<gpui::Div> {
+        let state = self.chain_states.get(&self.selected_evm_chain()?)?;
+        let snapshot = state.snapshot()?;
+        let activity = self.ppoi_activity(Some(state));
+        let owned = recoverable_poi_candidate_count(snapshot);
+        let title = activity
+            .title()
+            .or_else(|| (owned > 0).then_some("PPOI status"))?;
+        let detail = activity.expanded_detail().map(Into::into);
+        let retry = self.utxo_retry_button_for(root, activity.workflow, owned);
+        let has_actions = owned > 0 || retry.is_some();
+        let card = if !has_actions && !activity.has_outstanding() {
+            ui::private_assets::private_monitoring_status(title, detail)
+        } else {
+            let details_root = root.clone();
+            let actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(owned > 0, |this| {
+                    this.child(
+                        app_button(
+                            "wallet-activity-ppoi-details",
+                            format!("Unverified outputs ({owned})"),
+                        )
+                        .debug_selector(|| "wallet-activity-ppoi-details".to_string())
+                        .ghost()
+                        .small()
+                        .on_click(move |_, window, cx| {
+                            details_root.update(cx, |root, cx| {
+                                root.open_private_pending_status_dialog(window, cx);
+                            });
+                        }),
+                    )
+                })
+                .children(retry);
+            ui::private_assets::private_pending_status(title, detail, actions)
+        };
+        Some(div().px_3().pb_2().child(card))
+    }
+
     fn utxo_retry_button(&self, root: &Entity<Self>) -> Option<gpui_component::button::Button> {
         let state = self.chain_states.get(&self.last_evm_chain);
         let snapshot = state.and_then(ChainUtxoState::snapshot);
@@ -173,6 +218,15 @@ impl WalletRoot {
         let owned_ppoi_retry_candidates = snapshot.map_or(0, |snapshot| {
             recoverable_poi_candidate_count(snapshot.as_ref())
         });
+        self.utxo_retry_button_for(root, ppoi_workflow_status, owned_ppoi_retry_candidates)
+    }
+
+    fn utxo_retry_button_for(
+        &self,
+        root: &Entity<Self>,
+        ppoi_workflow_status: WalletPpoiWorkflowStatus,
+        owned_ppoi_retry_candidates: usize,
+    ) -> Option<gpui_component::button::Button> {
         let (poi_refreshing, session_available) = self.poi_retry_controls();
         #[cfg(debug_assertions)]
         let owned_ppoi_retry_candidates = if crate::root::private_swap::ui_fixture_ppoi() {
@@ -183,7 +237,9 @@ impl WalletRoot {
         if !global_poi_retry_available(
             session_available,
             poi_refreshing,
-            ppoi_workflow_status.needs_attention,
+            ppoi_workflow_status
+                .needs_attention
+                .saturating_add(ppoi_workflow_status.recovery_needs_attention),
             owned_ppoi_retry_candidates,
         ) {
             return None;

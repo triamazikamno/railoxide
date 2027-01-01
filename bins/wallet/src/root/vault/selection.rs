@@ -1,6 +1,6 @@
 use super::{
     Arc, HardwareDeviceKind, HardwareProfileMetadata, HardwareRailgunAccountMetadata,
-    RememberedWalletKind, WalletMetadataBundle, WalletOption, WalletSelectItem,
+    RememberedWalletKind, WalletMetadataBundle, WalletOption, WalletRoot, WalletSelectItem,
     WalletSoftwareContextKind, WalletSource, sort_wallet_metadata,
 };
 
@@ -38,16 +38,25 @@ pub(in crate::root) fn visible_wallet_metadata(
 pub(in crate::root) fn passphrase_open_action_is_eligible(
     metadata: Option<&WalletMetadataBundle>,
 ) -> bool {
-    let Some(metadata) = metadata else {
-        return false;
-    };
-    let Some(context) = metadata.software_context.as_ref() else {
-        return false;
-    };
-    metadata.status == wallet_ops::vault::WalletStatus::Active
-        && !metadata.source.is_hardware_derived()
-        && context.kind == WalletSoftwareContextKind::Standard
-        && context.base_profile_uuid == metadata.wallet_uuid
+    metadata.is_some_and(|metadata| {
+        metadata.status == wallet_ops::vault::WalletStatus::Active
+            && metadata.is_standard_base_profile()
+    })
+}
+
+impl WalletRoot {
+    pub(in crate::root) fn passphrase_target(
+        &self,
+        wallet_id: &str,
+    ) -> Option<&WalletMetadataBundle> {
+        let session = self.selected_view_session()?;
+        if session.wallet_id() != wallet_id || !session.source().is_software() {
+            return None;
+        }
+        self.wallet_metadata.iter().find(|wallet| {
+            wallet.wallet_uuid == wallet_id && passphrase_open_action_is_eligible(Some(wallet))
+        })
+    }
 }
 
 pub(in crate::root) fn remembered_wallet_id_for_restore(
@@ -56,47 +65,32 @@ pub(in crate::root) fn remembered_wallet_id_for_restore(
     remembered_wallet_kind: RememberedWalletKind,
 ) -> Option<Arc<str>> {
     let remembered_wallet_id = remembered_wallet_id?;
-    let standard_context_for_base = |base_profile_uuid: &str| {
-        metadata.iter().find_map(|metadata| {
-            let context = metadata.software_context.as_ref()?;
-            (context.base_profile_uuid == base_profile_uuid
-                && context.kind == WalletSoftwareContextKind::Standard)
-                .then(|| Arc::from(metadata.wallet_uuid.clone()))
-        })
-    };
-
+    let remembered = metadata.iter().find(|wallet| {
+        wallet.wallet_uuid == remembered_wallet_id
+            && wallet.status == wallet_ops::vault::WalletStatus::Active
+    })?;
     match remembered_wallet_kind {
-        RememberedWalletKind::SoftwareProfile => {
-            let base_profile_uuid = metadata
-                .iter()
-                .find(|metadata| metadata.wallet_uuid == remembered_wallet_id)
-                .and_then(|metadata| metadata.software_context.as_ref())
-                .filter(|context| context.kind == WalletSoftwareContextKind::Passphrase)
-                .map_or(remembered_wallet_id, |context| {
-                    context.base_profile_uuid.as_str()
-                });
-            standard_context_for_base(base_profile_uuid)
+        RememberedWalletKind::ViewOnlyWallet => remembered
+            .source
+            .is_view_only()
+            .then(|| Arc::from(remembered_wallet_id)),
+        RememberedWalletKind::HardwareWallet | RememberedWalletKind::Unknown
+            if remembered.source.is_hardware_derived() =>
+        {
+            Some(Arc::from(remembered_wallet_id))
         }
-        RememberedWalletKind::HardwareWallet => metadata
-            .iter()
-            .find(|metadata| {
-                metadata.wallet_uuid == remembered_wallet_id
-                    && metadata.source.is_hardware_derived()
-            })
-            .map(|metadata| Arc::from(metadata.wallet_uuid.clone())),
-        RememberedWalletKind::Unknown => {
-            let remembered = metadata
+        RememberedWalletKind::SoftwareProfile | RememberedWalletKind::Unknown
+            if remembered.source.is_software() =>
+        {
+            let base = &remembered.software_context.as_ref()?.base_profile_uuid;
+            metadata
                 .iter()
-                .find(|metadata| metadata.wallet_uuid == remembered_wallet_id)?;
-            if let Some(context) = remembered
-                .software_context
-                .as_ref()
-                .filter(|context| context.kind == WalletSoftwareContextKind::Passphrase)
-            {
-                return standard_context_for_base(&context.base_profile_uuid);
-            }
-            Some(Arc::from(remembered.wallet_uuid.clone()))
+                .find(|wallet| {
+                    wallet.wallet_uuid == *base && passphrase_open_action_is_eligible(Some(wallet))
+                })
+                .map(|wallet| Arc::from(wallet.wallet_uuid.as_str()))
         }
+        _ => None,
     }
 }
 
@@ -143,7 +137,11 @@ pub(in crate::root) fn wallet_select_items_from_metadata(
         let Some(device_kind) = hardware_device_kind_from_source(metadata.source) else {
             items.push(WalletSelectItem {
                 wallet_id: Arc::from(metadata.wallet_uuid),
-                label: Arc::from(metadata.label),
+                label: if metadata.source.is_view_only() {
+                    Arc::from(format!("View only · {}", metadata.label))
+                } else {
+                    Arc::from(metadata.label)
+                },
             });
             continue;
         };
@@ -299,13 +297,13 @@ pub(in crate::root) fn wallet_select_value_for_selected_wallet(
         .unwrap_or_else(|| Arc::clone(wallet_id))
 }
 
-pub(in crate::root::vault) const fn hardware_device_kind_from_source(
+pub(in crate::root) const fn hardware_device_kind_from_source(
     source: WalletSource,
 ) -> Option<HardwareDeviceKind> {
     match source {
         WalletSource::LedgerDerived => Some(HardwareDeviceKind::Ledger),
         WalletSource::TrezorDerived => Some(HardwareDeviceKind::Trezor),
-        WalletSource::Generated | WalletSource::Imported => None,
+        WalletSource::Generated | WalletSource::Imported | WalletSource::ViewOnly => None,
     }
 }
 
@@ -316,6 +314,7 @@ mod tests {
 
     fn metadata(wallet_uuid: &str, context: Option<WalletSoftwareContext>) -> WalletMetadataBundle {
         WalletMetadataBundle {
+            proof_maintenance: false,
             wallet_uuid: wallet_uuid.to_owned(),
             label: wallet_uuid.to_owned(),
             derivation_index: 0,

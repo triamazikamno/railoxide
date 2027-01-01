@@ -466,8 +466,8 @@ fn waited_startup_failure_removes_only_the_failed_actor() {
                         anchor_interval: 1000,
                         anchor_retention: 5,
                     },
-                    rpcs: Arc::new(QueryRpcPool::new(
-                        vec![rpc_url.clone()],
+                    rpcs: Arc::new(QueryRpcPool::with_http_clients(
+                        vec![(rpc_url.clone(), reqwest::Client::new())],
                         Duration::from_millis(1),
                     )),
                     archive_rpc_url: None,
@@ -497,6 +497,7 @@ fn waited_startup_failure_removes_only_the_failed_actor() {
                 spending_public_key: None,
                 progress_tx: None,
                 cache_store: None,
+                proof_maintenance: true,
                 poi_recovery_prover: None,
                 use_indexed_wallet_catch_up: false,
             };

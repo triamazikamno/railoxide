@@ -7,7 +7,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.confirm_private_input_pin_admission(DeliveryFormKind::Send, key, window, cx) {
+        if !self.admit_private_generation(DeliveryFormKind::Send, key, window, cx) {
             return;
         }
         let Some(draft) = self.send_spend_draft(key, cx) else {
@@ -83,6 +83,7 @@ impl WalletRoot {
         key: UnshieldAssetKey,
         cx: &mut Context<'_, Self>,
     ) -> Option<SendSpendDraft> {
+        let view_session = self.private_draft_view(DeliveryFormKind::Send, key, cx)?;
         let delivery_mode = {
             let form = self.send_forms.get(&key)?;
             if form.generating {
@@ -202,10 +203,6 @@ impl WalletRoot {
             return None;
         }
 
-        let Some(view_session) = self.view_session.clone() else {
-            self.set_send_form_error(key, "Unlock the wallet vault before sending", cx);
-            return None;
-        };
         let Some(vault_store) = self.vault_store.clone() else {
             self.set_send_form_error(key, "Wallet vault storage is unavailable", cx);
             return None;

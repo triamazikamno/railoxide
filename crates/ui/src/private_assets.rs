@@ -226,9 +226,25 @@ pub fn private_pending_status(
 ) -> gpui::Div {
     pending_status_card(
         Icon::empty().path("railgun/icons/clock.svg"),
+        theme::WARNING,
         title,
         detail,
         action,
+    )
+}
+
+/// Informational status with no pending work that needs the user's attention.
+#[must_use]
+pub fn private_monitoring_status(
+    title: impl Into<SharedString>,
+    detail: Option<SharedString>,
+) -> gpui::Div {
+    pending_status_card(
+        Icon::new(gpui_component::IconName::Info),
+        theme::TEXT_MUTED,
+        title,
+        detail,
+        gpui::Empty,
     )
 }
 
@@ -242,6 +258,7 @@ pub fn private_attention_status(
 ) -> gpui::Div {
     pending_status_card(
         Icon::new(gpui_component::IconName::TriangleAlert),
+        theme::WARNING,
         title,
         detail,
         action,
@@ -250,11 +267,12 @@ pub fn private_attention_status(
 
 fn pending_status_card(
     icon: Icon,
+    color: u32,
     title: impl Into<SharedString>,
     detail: Option<SharedString>,
     action: impl IntoElement,
 ) -> gpui::Div {
-    let mut background = rgb(theme::WARNING);
+    let mut background = rgb(color);
     background.a = 0.08;
     div()
         .w_full()
@@ -266,7 +284,7 @@ fn pending_status_card(
         .border_color(rgb(theme::BORDER))
         .bg(background)
         .p_3()
-        .child(icon.small().text_color(rgb(theme::WARNING)))
+        .child(icon.small().text_color(rgb(color)))
         .child(
             div()
                 .flex_1()

@@ -15,7 +15,7 @@ use ui::controls::{app_button, app_muted_shimmer_text, app_muted_text, app_stron
 use ui::dialog::WalletDialogExt as _;
 use ui::theme::{self};
 use wallet_ops::{
-    ListUtxosOutput, TokenAnchorRateCache, TokenTotal, UtxoPpoiState, WalletPpoiWorkflowStatus,
+    ListUtxosOutput, TokenAnchorRateCache, TokenTotal, UtxoPpoiState,
     max_send_amount_from_outputs as planner_max_send_amount_from_outputs,
     max_unshield_amount_from_outputs as planner_max_unshield_amount_from_outputs,
     settings::EffectiveTokenRegistry,
@@ -27,10 +27,10 @@ use super::chain_load::loading_summary;
 use super::private_swap::swap_entry_availability;
 use super::public_account::render_public_address_qr_dialog_content;
 use super::utxo::{
-    UtxoDisplayRow, blocked_shield_refund_action_available, blocked_shield_refund_origin_resolving,
-    blocked_shield_rescue_display_rows, display_rows_from_output, now_epoch_secs,
-    ppoi_workflow_status_detail, ppoi_workflow_status_title, recoverable_poi_candidate_count,
-    shield_poi_wait_display, shield_poi_wait_time_display, short_hash,
+    PpoiActivity, UtxoDisplayRow, blocked_shield_refund_action_available,
+    blocked_shield_refund_origin_resolving, blocked_shield_rescue_display_rows,
+    display_rows_from_output, now_epoch_secs, recoverable_poi_candidates, shield_poi_wait_display,
+    shield_poi_wait_time_display, short_hash,
 };
 use super::{
     ChainUtxoState, PUBLIC_ADDRESS_QR_DIALOG_WIDTH, UnshieldAsset, WalletRoot, count_label,
@@ -118,8 +118,8 @@ pub(super) struct PrivatePendingSummary {
     affected_asset_count: usize,
     recoverable_poi_outputs: usize,
     recoverable_ppoi_states: Vec<UtxoPpoiState>,
-    ppoi_workflow_status: WalletPpoiWorkflowStatus,
-    poi_refreshing: bool,
+    pub(in crate::root) can_refund: bool,
+    ppoi: PpoiActivity,
     poi_refresh_session: Option<Arc<wallet_ops::WalletSession>>,
 }
 

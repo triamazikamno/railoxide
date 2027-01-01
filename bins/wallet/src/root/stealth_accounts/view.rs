@@ -645,10 +645,11 @@ impl StealthAccountsView {
         let public_view = view.clone();
         let recover_view = view.clone();
         let export_view = view.clone();
-        let export_available = this
-            .root
-            .upgrade()
-            .is_some_and(|root| !root.read(cx).selected_wallet_source().is_hardware_derived());
+        let export_available = this.root.upgrade().is_some_and(|root| {
+            root.read(cx)
+                .selected_view_session()
+                .is_some_and(|session| session.source().is_software())
+        });
         let hide_view = view.clone();
         let hide_disabled = this.job.is_some();
         let hide_label = if record.is_hidden() {

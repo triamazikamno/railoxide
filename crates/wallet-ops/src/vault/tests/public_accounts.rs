@@ -782,3 +782,59 @@ fn public_account_signing_key_resolves_derived_and_imported_accounts() {
     drop(db);
     fs::remove_dir_all(root_dir).expect("remove temp db dir");
 }
+
+#[test]
+fn view_only_wallet_refuses_account_creation_even_for_global_imports() {
+    let (root_dir, db, store) = desktop_store_with_vault();
+    import_wallet_with_metadata(&store, TEST_WALLET_ID, "Spender");
+    let observer = import_observer(&store, "Observer", false);
+
+    for global in [false, true] {
+        assert!(matches!(
+            store.import_public_account(
+                TEST_PASSWORD,
+                &observer,
+                IMPORT_PRIVATE_KEY_ONE,
+                None,
+                global
+            ),
+            Err(VaultError::ViewOnly)
+        ));
+        assert!(matches!(
+            store.import_tron_account(
+                TEST_PASSWORD,
+                &observer,
+                IMPORT_PRIVATE_KEY_ONE,
+                None,
+                global
+            ),
+            Err(VaultError::ViewOnly)
+        ));
+    }
+    assert!(matches!(
+        store.derived_public_account_preview(TEST_PASSWORD, &observer, None),
+        Err(VaultError::ViewOnly)
+    ));
+    assert!(matches!(
+        store.add_derived_public_account(TEST_PASSWORD, &observer, None),
+        Err(VaultError::ViewOnly)
+    ));
+    assert!(matches!(
+        store.add_derived_tron_account(TEST_PASSWORD, &observer, None, None),
+        Err(VaultError::ViewOnly)
+    ));
+    assert_eq!(
+        store
+            .list_public_accounts_for_session(&observer, true)
+            .unwrap(),
+        Vec::<PublicAccountMetadata>::new()
+    );
+    assert_eq!(
+        store
+            .list_tron_accounts_for_session(&observer, true)
+            .unwrap(),
+        Vec::<TronAccountMetadata>::new()
+    );
+    drop(db);
+    fs::remove_dir_all(root_dir).unwrap();
+}

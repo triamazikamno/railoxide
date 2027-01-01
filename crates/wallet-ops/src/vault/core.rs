@@ -1,7 +1,7 @@
 use super::{
     Arc, CacheKeys, DbStore, Deserialize, Error, HardwareProfileSession, Hmac, KeyError, Mutex,
     RailgunSpendSigner, Serialize, Sha256, SpendUnlock, U256, ViewUnlock, ViewingKeyData,
-    WalletChainMetadataBundle, WalletKeys, Zeroize, Zeroizing, fill,
+    WalletChainMetadataBundle, WalletKeys, WalletSource, Zeroize, Zeroizing, fill,
 };
 use crate::bridge::NonEvmReceiverError;
 
@@ -117,6 +117,10 @@ pub enum VaultError {
     DuplicateSoftwareContextChainInput,
     #[error("wallet not found")]
     WalletNotFound,
+    #[error("Invalid RAILGUN viewing key")]
+    InvalidViewingKey,
+    #[error("This action is unavailable for a view-only wallet")]
+    ViewOnly,
     #[error("invalid wallet metadata")]
     InvalidWalletMetadata,
     #[error("wallet label cannot be empty")]
@@ -401,6 +405,8 @@ pub struct GeneratedSeedMaterial {
 pub struct DesktopViewSession {
     pub(super) session_identity: Arc<()>,
     pub(super) wallet_id: String,
+    pub(super) source: WalletSource,
+    pub(super) proof_maintenance: std::sync::atomic::AtomicBool,
     pub(super) derivation_index: u32,
     pub(super) spending_public_key: [U256; 2],
     pub(super) scan_keys: ViewingKeyData,

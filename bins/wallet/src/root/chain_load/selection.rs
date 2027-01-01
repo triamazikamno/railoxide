@@ -2,6 +2,31 @@
 use super::*;
 
 impl WalletRoot {
+    pub(in crate::root) fn selected_view_session(
+        &self,
+    ) -> Option<&Arc<wallet_ops::vault::DesktopViewSession>> {
+        let wallet_id = self.selected_wallet_id.as_deref()?;
+        self.view_session
+            .as_ref()
+            .filter(|session| session.wallet_id() == wallet_id)
+    }
+
+    pub(in crate::root) fn has_spending_wallet(&self) -> bool {
+        self.selected_view_session()
+            .is_some_and(|session| session.source().supports_spending())
+    }
+
+    pub(in crate::root) fn is_view_only_wallet(&self) -> bool {
+        self.selected_view_session()
+            .is_some_and(|session| session.source().is_view_only())
+    }
+
+    pub(in crate::root) fn proof_maintenance_enabled(&self) -> bool {
+        self.selected_view_session()
+            .is_some_and(|session| session.proof_maintenance_enabled())
+    }
+
+    /// Display fallback only. Authorization must use the selected session.
     pub(in crate::root) fn selected_wallet_source(&self) -> WalletSource {
         let Some(selected_wallet_id) = self.selected_wallet_id.as_ref() else {
             return WalletSource::Imported;

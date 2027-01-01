@@ -209,6 +209,7 @@ fn passphrase_input_preserves_case_and_whitespace() {
 #[test]
 fn labels_are_trimmed_and_duplicate_errors_are_generic() {
     let metadata = WalletMetadataBundle {
+        proof_maintenance: false,
         wallet_uuid: "concealed".to_owned(),
         label: "Hidden child".to_owned(),
         derivation_index: 0,

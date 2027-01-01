@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use gpui_component::alert::Alert;
 
 impl WalletRoot {
     pub(in crate::root) fn render_workspace(
@@ -127,6 +128,7 @@ impl WalletRoot {
             .flex_col()
             .bg(rgb(theme::SURFACE_ELEVATED))
             .child(self.render_wallet_header(root))
+            .children(self.unavailable_wallets_warning().map(Alert::banner))
             .child(self.render_wallet_tabs(root, window, cx))
             .child(
                 div()

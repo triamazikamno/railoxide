@@ -57,8 +57,13 @@ impl WalletRoot {
             affected_asset_count: 1,
             recoverable_poi_outputs: 1,
             recoverable_ppoi_states: vec![UtxoPpoiState::Missing],
-            ppoi_workflow_status: WalletPpoiWorkflowStatus::default(),
-            poi_refreshing: true,
+            ppoi: PpoiActivity {
+                workflow: wallet_ops::WalletPpoiWorkflowStatus::default(),
+                maintenance: true,
+                refreshing: true,
+                in_flight: 0,
+            },
+            can_refund: true,
             poi_refresh_session: None,
         })
     }
@@ -88,11 +93,8 @@ impl WalletRoot {
             assets,
             snapshot,
             blocked_shield_rows,
-            chain_state.map_or_else(
-                WalletPpoiWorkflowStatus::default,
-                ChainUtxoState::ppoi_workflow_status,
-            ),
-            chain_state.is_some_and(ChainUtxoState::poi_refreshing),
+            self.ppoi_activity(chain_state),
+            self.has_spending_wallet(),
             chain_state.and_then(ChainUtxoState::poi_refresh_session),
         )
     }
@@ -156,14 +158,10 @@ impl WalletRoot {
                 this.child(private_blocked_shield_detail_section(
                     root,
                     &summary.blocked_shield_rows,
+                    summary.can_refund,
                 ))
             })
-            .when(summary.ppoi_workflow_status.has_outstanding(), |this| {
-                this.child(private_ppoi_workflow_section(
-                    summary.ppoi_workflow_status,
-                    summary.poi_refreshing,
-                ))
-            })
+            .children(private_ppoi_workflow_section(summary.ppoi))
             .child(ui::private_assets::private_pending_details(
                 private_pending_presentation(summary)
                     .categories
@@ -188,6 +186,7 @@ impl WalletRoot {
                 this.child(private_pending_retry_section(
                     recoverable,
                     &summary.recoverable_ppoi_states,
+                    summary.ppoi.maintenance,
                 ))
             })
             .child(
@@ -216,7 +215,10 @@ impl WalletRoot {
         root: &Entity<Self>,
         summary: &PrivatePendingSummary,
     ) -> Option<gpui_component::button::Button> {
-        let workflow = summary.ppoi_workflow_status;
+        if !summary.ppoi.maintenance {
+            return None;
+        }
+        let workflow = summary.ppoi.workflow;
         let outstanding = workflow
             .needs_attention
             .saturating_add(workflow.awaiting_recovery);
@@ -232,7 +234,7 @@ impl WalletRoot {
         let root = root.clone();
         let id = "wallet-private-pending-dialog-retry-poi";
         Some(
-            app_button(id, retry_poi_label(count, summary.poi_refreshing))
+            app_button(id, retry_poi_label(count, summary.ppoi.refreshing))
                 .primary()
                 .small()
                 .debug_selector(|| id.to_owned())
@@ -263,14 +265,27 @@ fn private_pending_status_empty(content_width: Pixels) -> gpui::Div {
         .child("Nothing needs attention right now.")
 }
 
-fn private_ppoi_workflow_section(status: WalletPpoiWorkflowStatus, refreshing: bool) -> gpui::Div {
+fn private_ppoi_workflow_section(activity: PpoiActivity) -> Option<gpui::Div> {
+    let status = activity.workflow;
+    let title = activity.title()?;
+    let detail = activity.expanded_detail()?;
+    if !activity.has_outstanding() {
+        return Some(private_pending_section_card(
+            theme::TEXT_MUTED,
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(app_strong_text(title))
+                .child(app_muted_text(detail).whitespace_normal()),
+        ));
+    }
     let count = usize::try_from(status.outstanding_count()).unwrap_or(usize::MAX);
     let color = if status.needs_attention > 0 || status.recovery_needs_attention > 0 {
         theme::DANGER
     } else {
         theme::WARNING
     };
-    let title = ppoi_workflow_status_title(status, refreshing).unwrap_or("Outgoing proof recovery");
     let content = div()
         .flex()
         .flex_col()
@@ -282,7 +297,7 @@ fn private_ppoi_workflow_section(status: WalletPpoiWorkflowStatus, refreshing: b
             RailgunActionIcon::Clock,
         ))
         .child(
-            app_muted_text(ppoi_workflow_status_detail(status))
+            app_muted_text(detail)
                 .text_size(px(12.0))
                 .line_height(px(17.0))
                 .whitespace_normal(),
@@ -295,7 +310,7 @@ fn private_ppoi_workflow_section(status: WalletPpoiWorkflowStatus, refreshing: b
             .line_height(px(17.0))
             .whitespace_normal(),
         );
-    private_pending_section_card(color, content)
+    Some(private_pending_section_card(color, content))
 }
 
 fn private_pending_section_card(accent_color: u32, content: gpui::Div) -> gpui::Div {
@@ -344,6 +359,7 @@ fn private_pending_section_header(
 fn private_blocked_shield_detail_section(
     root: &Entity<WalletRoot>,
     rows: &[UtxoDisplayRow],
+    can_refund: bool,
 ) -> gpui::Div {
     let content = div()
         .flex()
@@ -356,7 +372,11 @@ fn private_blocked_shield_detail_section(
             RailgunActionIcon::Shield,
         ))
         .child(
-            app_muted_text("These can't be spent privately. When the original account is known, you can refund them to it.")
+            app_muted_text(if can_refund {
+                "These can't be spent privately. When the original account is known, you can refund them to it."
+            } else {
+                "These can't be spent privately. Open the spending wallet to request a refund."
+            })
                 .text_size(px(12.0))
                 .line_height(px(17.0))
                 .whitespace_normal(),
@@ -364,7 +384,7 @@ fn private_blocked_shield_detail_section(
         .children(
             rows.iter()
                 .enumerate()
-                .map(|(ix, row)| private_blocked_shield_row(root, ix, row)),
+                .map(|(ix, row)| private_blocked_shield_row(root, ix, row, can_refund)),
         );
     private_pending_section_card(theme::DANGER, content)
 }
@@ -373,8 +393,47 @@ fn private_blocked_shield_row(
     root: &Entity<WalletRoot>,
     ix: usize,
     row: &UtxoDisplayRow,
+    can_refund: bool,
 ) -> gpui::Div {
-    let status = blocked_shield_status_label(row);
+    let status = if can_refund {
+        blocked_shield_status_label(row)
+    } else {
+        "Blocked Shield".to_owned()
+    };
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_size(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(rgb(theme::TEXT))
+                        .child(SharedString::from(format!("{} {}", row.amount, row.token))),
+                )
+                .child(
+                    app_muted_text(format!("{} · {}", status, short_hash(&row.source_tx_hash)))
+                        .text_size(px(12.0))
+                        .whitespace_normal(),
+                ),
+        )
+        .when(can_refund, |this| {
+            this.child(private_blocked_shield_action(root, ix, row))
+        })
+}
+
+fn private_blocked_shield_action(
+    root: &Entity<WalletRoot>,
+    ix: usize,
+    row: &UtxoDisplayRow,
+) -> impl IntoElement {
     let action_available = blocked_shield_refund_action_available(row);
     let resolving = blocked_shield_refund_origin_resolving(row);
     let action_label = blocked_shield_action_label(row);
@@ -406,31 +465,7 @@ fn private_blocked_shield_row(
         action = action.disabled(true);
     }
 
-    div()
-        .w_full()
-        .flex()
-        .items_center()
-        .gap_3()
-        .text_size(px(12.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(rgb(theme::TEXT))
-                        .child(SharedString::from(format!("{} {}", row.amount, row.token))),
-                )
-                .child(
-                    app_muted_text(format!("{} · {}", status, short_hash(&row.source_tx_hash)))
-                        .text_size(px(12.0))
-                        .whitespace_normal(),
-                ),
-        )
-        .child(action)
+    action
 }
 
 fn blocked_shield_action_label(row: &UtxoDisplayRow) -> &'static str {
@@ -502,7 +537,11 @@ pub(in crate::root) fn private_pending_presentation(
         ),
         (
             "Not yet spendable",
-            "These need Private Proof of Innocence (PPOI) verification before they can be spent. It usually completes on its own.",
+            if summary.ppoi.maintenance {
+                "These need Private Proof of Innocence (PPOI) verification before they can be spent. It usually completes on its own."
+            } else {
+                "These outputs are waiting for Private Proof of Innocence (PPOI) verification."
+            },
             &summary.pending_poi_assets,
             "",
         ),
@@ -529,25 +568,33 @@ pub(in crate::root) fn private_pending_presentation(
     pending
 }
 
-fn private_pending_retry_section(recoverable: usize, states: &[UtxoPpoiState]) -> gpui::Div {
+fn private_pending_retry_section(
+    recoverable: usize,
+    states: &[UtxoPpoiState],
+    maintenance: bool,
+) -> gpui::Div {
     let content = div()
         .flex()
         .flex_col()
         .gap_2()
         .child(private_pending_section_header(
-            "Retry PPOI",
+            if maintenance { "Retry PPOI" } else { "Unverified outputs" },
             pending_output_count_label(recoverable),
             theme::DANGER,
             RailgunActionIcon::Clock,
         ))
         .child(
-            app_muted_text("Submission is normally automatic. Retrying re-checks these and any related outputs from this wallet.")
+            app_muted_text(if maintenance {
+                "Submission is normally automatic. If a sender proof is missing, open and sync the sending wallet, then retry there if maintenance is on."
+            } else {
+                "The sending wallet may need to supply a proof."
+            })
                 .text_size(px(12.0))
                 .line_height(px(17.0))
                 .whitespace_normal(),
         )
         .children(states.iter().map(|state| {
-            app_muted_text(crate::root::utxo::ppoi_state_detail(*state))
+            app_muted_text(crate::root::utxo::ppoi_output_detail(*state, maintenance))
                 .text_size(px(12.0))
                 .line_height(px(17.0))
                 .whitespace_normal()

@@ -401,6 +401,7 @@ pub(crate) struct WalletRoot {
     mimic_railway_shields_by_default: bool,
     unwrap_unshields_by_default: bool,
     vault_state: VaultState,
+    has_unavailable_wallets: bool,
     wallet_setup_mode: WalletSetupMode,
     vault_error: Option<Arc<str>>,
     unlock_in_progress: bool,
@@ -684,10 +685,6 @@ impl WalletRoot {
             shell::initial_wallet_tab(&effective_chain_configs, initial_chain_id);
         let chain_select_items =
             wallet_header::chain_select_items(&effective_chain_configs, &chain_ids);
-        let mut chain_states = BTreeMap::new();
-        for chain_id in &chain_ids {
-            chain_states.insert(*chain_id, ChainUtxoState::Idle);
-        }
         let maintenance_controller = dependencies.maintenance_controller;
         maintenance::attach_active_root(maintenance_controller, cx);
         let reset = maintenance_controller.read(cx).reset();
@@ -768,6 +765,7 @@ impl WalletRoot {
             mimic_railway_shields_by_default,
             unwrap_unshields_by_default,
             vault_state: vault_startup.state,
+            has_unavailable_wallets: false,
             wallet_setup_mode: WalletSetupMode::Choose,
             vault_error: vault_startup.error,
             unlock_in_progress: false,
@@ -832,7 +830,10 @@ impl WalletRoot {
             ui_state,
             chain_select,
             window_handle: window.window_handle(),
-            chain_states,
+            chain_states: chain_ids
+                .into_iter()
+                .map(|id| (id, ChainUtxoState::Idle))
+                .collect(),
             poi_retry_notice: None,
             pending_ppoi_validation_toast: None,
             activity_journal_failures: subscribe_activity_journal_failures(),

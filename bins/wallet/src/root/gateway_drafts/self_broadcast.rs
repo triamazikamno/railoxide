@@ -675,11 +675,7 @@ impl WalletRoot {
                     record.view.draft_id == draft_id
                         && record.view.revision == revision
                         && record.execution.is_none()
-                        && record.wallet_generation == root.active_wallet_generation
-                        && root
-                            .view_session
-                            .as_ref()
-                            .is_some_and(|wallet| Arc::ptr_eq(wallet, &record.wallet))
+                        && record.matches_wallet(root)
                 }) else {
                     return;
                 };

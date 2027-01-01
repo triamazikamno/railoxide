@@ -160,6 +160,7 @@ fn derive_dialog_stays_in_authorize_on_failure(cx: &mut TestAppContext) {
                 &metadata,
             )
             .unwrap();
+        root.selected_wallet_id = Some(Arc::from(context));
         root.view_session = Some(Arc::new(
             store.load_view_session(PASSWORD, context).unwrap(),
         ));

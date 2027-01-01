@@ -1,3 +1,5 @@
+mod view_only;
+
 use super::super::*;
 use super::helpers::*;
 use crate::DesktopWalletVaultDbExt as _;

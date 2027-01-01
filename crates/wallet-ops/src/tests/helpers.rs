@@ -119,6 +119,7 @@ pub(super) fn hardware_wallet_metadata(
         sync_intent,
     );
     vault::WalletMetadataBundle {
+        proof_maintenance: false,
         wallet_uuid: "hardware-wallet".to_string(),
         label: "Hardware wallet".to_string(),
         derivation_index: descriptor.account_index,

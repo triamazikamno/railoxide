@@ -1435,6 +1435,15 @@ test('draft commands are UI-only, scoped to current desktop selection, and never
   const sent = () => session.socket.sent.map(bytes => { try { return JSON.parse(new TextDecoder().decode(Uint8Array.from(bytes))); } catch { return null; } }).filter(Boolean);
   const command = draft => ui.request({ type: 'public_view', generation: 1, command: { type: 'draft', command: draft } });
   const before = sent().length;
+  const shield = { ...input, kind: 'shield', recipient: '' };
+  await session.send({ ...snapshot, private_view_supported: true, private_actions_supported: false,
+    private_view: { selected_wallet: 'observer', selected_chain: 1, receive_address: 'private-address' },
+    public_view: { ...snapshot.public_view, drafts: [...snapshot.public_view.drafts,
+      { draft_id: 'old-shield', revision: 1, input: shield, status: 'ready' }] } });
+  assert.equal(ui.port.messages.at(-1).private_view.receive_address, 'private-address');
+  command({ action: 'create', request_id: 'shield', input: shield });
+  command({ action: 'update', draft_id: 'draft', revision: 4, input: shield });
+  command({ action: 'submit', draft_id: 'old-shield', revision: 1 });
   for (const altered of [{ ...input, account: 'other' }, { ...input, chain_id: 10 }, { ...input, amount: '1'.repeat(101) }]) {
     command({ action: 'create', request_id: 'new', input: altered });
   }

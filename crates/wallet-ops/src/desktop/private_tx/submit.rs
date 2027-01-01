@@ -4,11 +4,16 @@ pub async fn submit_desktop_unshield_public_broadcaster(
     mut request: DesktopUnshieldPublicBroadcasterRequest,
     http: &HttpContext,
 ) -> Result<PublicBroadcasterSubmissionResult> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let waku = request.waku.clone();
-    let timeout = request.response_timeout;
-    let republish_interval = request.republish_interval;
-    let progress_tx = request.progress_tx.clone();
-    let route_tx = request.route_tx.clone();
+    let delivery = PublicBroadcasterDelivery {
+        timeout: request.response_timeout,
+        republish_interval: request.republish_interval,
+        progress_tx: request.progress_tx.clone(),
+        route_tx: request.route_tx.clone(),
+    };
     let payload_inputs_tx = request.payload_inputs_tx.take();
     let session = Arc::clone(&request.session);
     let (vault_store, view_session) = (
@@ -70,19 +75,9 @@ pub async fn submit_desktop_unshield_public_broadcaster(
         let _ = tx.send(inputs.clone());
     }
     activity.begin();
-    let result = submit_public_broadcaster_plan(
-        &waku,
-        transaction,
-        prepared,
-        payload_inputs,
-        PublicBroadcasterDelivery {
-            progress_tx,
-            route_tx,
-            timeout,
-            republish_interval,
-        },
-    )
-    .await;
+    let result =
+        submit_public_broadcaster_plan(&waku, transaction, prepared, payload_inputs, delivery)
+            .await;
     activity.finish_relay(result.as_ref().ok().map(|result| &result.result));
     let result = result?;
     if let Some((owner, identity)) = &executor
@@ -100,11 +95,16 @@ pub async fn submit_desktop_send_public_broadcaster(
     mut request: DesktopSendPublicBroadcasterRequest,
     http: &HttpContext,
 ) -> Result<PublicBroadcasterSubmissionResult> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let waku = request.waku.clone();
-    let timeout = request.response_timeout;
-    let republish_interval = request.republish_interval;
-    let progress_tx = request.progress_tx.clone();
-    let route_tx = request.route_tx.clone();
+    let delivery = PublicBroadcasterDelivery {
+        timeout: request.response_timeout,
+        republish_interval: request.republish_interval,
+        progress_tx: request.progress_tx.clone(),
+        route_tx: request.route_tx.clone(),
+    };
     let payload_inputs_tx = request.payload_inputs_tx.take();
     let session = Arc::clone(&request.session);
     let (vault_store, view_session) = (
@@ -115,12 +115,7 @@ pub async fn submit_desktop_send_public_broadcaster(
     let recipient = request.recipient.trim().to_owned();
     let gateway_origin = request.gateway_origin.clone();
     let mut prepared = prepare_desktop_send_public_broadcaster(request, http).await?;
-    let pending_spent_inputs = prepared
-        .plan
-        .inputs
-        .iter()
-        .map(|input| input.utxo.clone())
-        .collect::<Vec<_>>();
+    let pending_spent_inputs = input_utxos(&prepared.plan.inputs);
     let payload_inputs = single_payload_inputs(
         prepared
             .plan
@@ -157,37 +152,16 @@ pub async fn submit_desktop_send_public_broadcaster(
             .to(prepared.plan.call.to)
             .input(prepared.plan.call.data.clone().into())
     });
-    let result = submit_public_broadcaster_plan(
-        &waku,
-        transaction,
-        prepared,
-        payload_inputs,
-        PublicBroadcasterDelivery {
-            progress_tx,
-            route_tx,
-            timeout,
-            republish_interval,
-        },
-    )
-    .await;
+    let result =
+        submit_public_broadcaster_plan(&waku, transaction, prepared, payload_inputs, delivery)
+            .await;
     activity.finish_relay(result.as_ref().ok().map(|result| &result.result));
     let result = result?;
     mark_submitted_inputs_pending_spent(&session, &pending_spent_inputs, &result).await;
     Ok(result)
 }
 
-pub async fn submit_desktop_unshield_self_broadcast(
-    request: DesktopUnshieldSelfBroadcastRequest,
-    http: &HttpContext,
-    client: &OperationHttpClient,
-) -> Result<DesktopSelfBroadcastResult> {
-    let payer = SelfBroadcastPayer::for_action(
-        &request.vault_store,
-        &request.view_session,
-        &request.payer,
-        request.chain_id,
-        request.gateway_origin.as_deref(),
-    )?;
+fn validate_self_broadcast_executor(request: &DesktopUnshieldSelfBroadcastRequest) -> Result<()> {
     if let Some(prepared) = &request.executor {
         if request.executor_maximum_gas.is_none_or(|gas| gas == 0)
             || matches!(request.gas_fee, SelfBroadcastGasFeeSelection::Auto)
@@ -203,6 +177,25 @@ pub async fn submit_desktop_unshield_self_broadcast(
             ));
         }
     }
+    Ok(())
+}
+
+pub async fn submit_desktop_unshield_self_broadcast(
+    request: DesktopUnshieldSelfBroadcastRequest,
+    http: &HttpContext,
+    client: &OperationHttpClient,
+) -> Result<DesktopSelfBroadcastResult> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
+    let payer = SelfBroadcastPayer::for_action(
+        &request.vault_store,
+        &request.view_session,
+        &request.payer,
+        request.chain_id,
+        request.gateway_origin.as_deref(),
+    )?;
+    validate_self_broadcast_executor(&request)?;
     let rpc =
         SelfBroadcastRpc::open(request.chain_id, &request.effective_chain, http, client).await?;
     let prepared = prepare_desktop_unshield_plan_without_broadcaster_fee(
@@ -310,6 +303,9 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let rpc =
         SelfBroadcastRpc::open(request.chain_id, &request.effective_chain, http, client).await?;
     let prepared = prepare_blocked_shield_rescue_plan(&request, http, client).await?;
@@ -338,12 +334,7 @@ pub async fn submit_blocked_shield_rescue_self_broadcast(
             "blocked Shield refund plan unexpectedly requires private output POI proofs"
         ));
     }
-    let pending_spent_inputs = prepared
-        .plan
-        .inputs
-        .iter()
-        .map(|input| input.utxo.clone())
-        .collect::<Vec<_>>();
+    let pending_spent_inputs = input_utxos(&prepared.plan.inputs);
     let activity = payer.private_activity(
         vault::ActivityKind::Refund,
         prepared.token,
@@ -383,6 +374,9 @@ pub async fn submit_desktop_send_self_broadcast(
     http: &HttpContext,
     client: &OperationHttpClient,
 ) -> Result<DesktopSelfBroadcastResult> {
+    request
+        .session
+        .require_private_spend(&request.view_session)?;
     let payer = SelfBroadcastPayer::for_action(
         &request.vault_store,
         &request.view_session,
@@ -425,12 +419,7 @@ pub async fn submit_desktop_send_self_broadcast(
         "generate self-broadcast send pending output pre-transaction POI",
     )
     .await?;
-    let pending_spent_inputs = prepared
-        .plan
-        .inputs
-        .iter()
-        .map(|input| input.utxo.clone())
-        .collect::<Vec<_>>();
+    let pending_spent_inputs = input_utxos(&prepared.plan.inputs);
     let activity = payer
         .private_activity(
             vault::ActivityKind::PrivateSend,

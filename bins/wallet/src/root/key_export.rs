@@ -1,6 +1,8 @@
 mod imported;
 #[cfg(test)]
 mod public_tests;
+#[cfg(test)]
+mod viewing_key_tests;
 
 pub(super) use imported::ImportedAccountTarget;
 use imported::PublicExport;
@@ -436,13 +438,9 @@ impl WalletRoot {
         let dialog_width =
             (window.viewport_size().width * 0.92).min(KEY_EXPORT_PASSWORD_DIALOG_WIDTH);
         let content_width = secondary_dialog_content_width(dialog_width);
-        // Programmatic dismissal drops the builder without running on_close.
         let input = content.read(cx).password_input.clone();
-        let lifetime = cx.new(|cx| {
-            cx.on_release_in(window, move |(), window, cx| {
-                input.update(cx, |input, cx| input.set_value("", window, cx));
-            })
-            .detach();
+        let lifetime = super::ui_helpers::dialog_lifetime(window, cx, move |window, cx| {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
         });
         let id = window.open_wallet_dialog(cx, move |dialog, _window, _cx| {
             let _ = &lifetime;
@@ -497,25 +495,30 @@ impl WalletRoot {
         }
     }
 
+    fn private_export_target(&self) -> Result<(&str, WalletSource), Arc<str>> {
+        self.selected_view_session()
+            .filter(|session| {
+                self.key_export.wallet_id.as_deref() == Some(session.wallet_id())
+                    && self.key_export.wallet_source == Some(session.source())
+            })
+            .map(|session| (session.wallet_id(), session.source()))
+            .ok_or_else(|| Arc::from("Reopen Export keys for the selected wallet."))
+    }
+
     fn reveal_key_export_mnemonic(
         &self,
         password: &Zeroizing<String>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), Arc<str>> {
-        if matches!(self.key_export.wallet_source, Some(source) if !key_export_mnemonic_available(source))
-        {
-            return Err(Arc::from(
-                "Mnemonic seed export is unavailable for hardware-derived wallets.",
-            ));
+        let (wallet_id, source) = self.private_export_target()?;
+        if !key_export_mnemonic_available(source) {
+            return Err(Arc::from("This wallet has no mnemonic to export."));
         }
-        let Some(wallet_id) = self.key_export.wallet_id.clone() else {
-            return Err(Arc::from("Selected wallet is unavailable."));
-        };
         let Some(store) = self.vault_store.clone() else {
             return Err(Arc::from("Wallet vault storage is unavailable."));
         };
 
-        match store.export_wallet_mnemonic_for_context(password, wallet_id.as_ref()) {
+        match store.export_wallet_mnemonic_for_context(password, wallet_id) {
             Ok(mnemonic) => {
                 self.key_export
                     .store(|secrets| secrets.mnemonic = Some(mnemonic));
@@ -541,23 +544,21 @@ impl WalletRoot {
         password: &Zeroizing<String>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), Arc<str>> {
-        let Some(wallet_id) = self.key_export.wallet_id.clone() else {
-            return Err(Arc::from("Selected wallet is unavailable."));
-        };
+        let (wallet_id, source) = self.private_export_target()?;
         let Some(store) = self.vault_store.clone() else {
             return Err(Arc::from("Wallet vault storage is unavailable."));
         };
 
-        let result = match self.key_export.wallet_source {
-            Some(source) if source.is_hardware_derived() => store
-                .export_hardware_wallet_shareable_viewing_key(
-                    password,
-                    wallet_id.as_ref(),
-                    self.view_session.as_deref(),
-                ),
-            _ => {
-                store.export_wallet_shareable_viewing_key_for_context(password, wallet_id.as_ref())
-            }
+        let result = if source.is_view_only() {
+            store.export_wallet_shareable_viewing_key(password, wallet_id)
+        } else if source.is_hardware_derived() {
+            store.export_hardware_wallet_shareable_viewing_key(
+                password,
+                wallet_id,
+                self.view_session.as_deref(),
+            )
+        } else {
+            store.export_wallet_shareable_viewing_key_for_context(password, wallet_id)
         };
 
         match result {
@@ -599,7 +600,10 @@ impl WalletRoot {
             .flex()
             .flex_col()
             .gap_4()
-            .child(Alert::warning("wallet-key-export-warning", key_export_warning_copy()).small())
+            .child(
+                Alert::warning("wallet-key-export-warning", key_export_warning_copy(source))
+                    .small(),
+            )
             .children(
                 key_export_context_warning(
                     self.key_export.wallet_context_kind,
@@ -610,11 +614,13 @@ impl WalletRoot {
                 }),
             )
             .child(app_muted_text(format!("Selected wallet: {wallet_label}")).whitespace_normal())
-            .child(Self::render_mnemonic_export_row(
-                root,
-                source,
-                secrets.mnemonic.as_ref(),
-            ))
+            .when(!source.is_view_only(), |body| {
+                body.child(Self::render_mnemonic_export_row(
+                    root,
+                    source,
+                    secrets.mnemonic.as_ref(),
+                ))
+            })
             .child(Self::render_shareable_viewing_key_export_row(
                 root,
                 source,
@@ -771,7 +777,7 @@ fn key_export_field(value: String, revealed: bool) -> gpui::Div {
 }
 
 pub(in crate::root) const fn key_export_mnemonic_available(source: WalletSource) -> bool {
-    !source.is_hardware_derived()
+    source.is_software()
 }
 
 pub(in crate::root) const fn key_export_context_warning(
@@ -878,9 +884,7 @@ pub(in crate::root) fn key_export_error_message(
 ) -> Arc<str> {
     match error {
         VaultError::UnlockFailed => "Password did not unlock the vault. Check it and try again.".into(),
-        VaultError::WalletMnemonicUnavailable => {
-            "Mnemonic seed export is unavailable for hardware-derived wallets.".into()
-        }
+        VaultError::WalletMnemonicUnavailable => super::vault::vault_error_message(error),
         VaultError::HardwareWalletViewRequiresDevice => match kind {
             KeyExportSecretKind::Imported(_) => imported::FAILED.into(),
             KeyExportSecretKind::Mnemonic => {
@@ -900,7 +904,10 @@ pub(in crate::root) fn key_export_error_message(
     }
 }
 
-const fn key_export_warning_copy() -> &'static str {
+const fn key_export_warning_copy(source: WalletSource) -> &'static str {
+    if source.is_view_only() {
+        return "Only reveal this key on a trusted device. Other apps may read copied keys. Close this dialog when finished.";
+    }
     "Revealed keys can compromise wallet funds, balances, and transaction history. Clipboard contents may be visible outside the wallet app after copying. Only reveal keys on a trusted device and close this dialog when finished."
 }
 

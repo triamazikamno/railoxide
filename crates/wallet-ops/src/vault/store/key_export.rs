@@ -113,7 +113,10 @@ impl DesktopVaultStore {
             return Err(VaultError::HardwareWalletIdentityMismatch);
         }
 
-        view_session.shareable_viewing_key()
+        shareable_viewing_key_from_parts(
+            view_session.scan_keys(),
+            view_session.spending_public_key(),
+        )
     }
 }
 
@@ -124,7 +127,7 @@ impl DesktopVaultStore {
         wallet_id: &str,
     ) -> Result<(WalletMetadataBundle, String), VaultError> {
         let selected = self.load_wallet_metadata_with_view(view, wallet_id)?;
-        if selected.source.is_hardware_derived()
+        if !selected.source.is_software()
             || selected.hardware_descriptor.is_some()
             || selected.hardware_account.is_some()
         {
@@ -135,26 +138,13 @@ impl DesktopVaultStore {
         };
         let base_profile_uuid = context.base_profile_uuid.clone();
         let base = self.load_wallet_metadata_with_view(view, &base_profile_uuid)?;
-        let Some(base_context) = base.software_context.as_ref() else {
-            return Err(VaultError::InvalidWalletMetadata);
-        };
-        let base_context_is_standard_profile = base_context.kind
-            == WalletSoftwareContextKind::Standard
-            && base_context.base_profile_uuid == base.wallet_uuid;
-        if base.source.is_hardware_derived()
-            || !base_context_is_standard_profile
+        if !base.is_standard_base_profile()
             || (context.kind == WalletSoftwareContextKind::Standard
                 && selected.wallet_uuid != base.wallet_uuid)
         {
             return Err(VaultError::InvalidWalletMetadata);
         }
         Ok((selected, base_profile_uuid))
-    }
-}
-
-impl DesktopViewSession {
-    pub fn shareable_viewing_key(&self) -> Result<Zeroizing<String>, VaultError> {
-        shareable_viewing_key_from_parts(self.scan_keys(), self.spending_public_key())
     }
 }
 

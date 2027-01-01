@@ -42,7 +42,11 @@ impl WalletRoot {
                     .unwrap()
                     .into(),
                 chain_id: 1,
-                kind: GatewayDraftKind::Shield,
+                kind: if self.is_view_only_wallet() {
+                    GatewayDraftKind::Send
+                } else {
+                    GatewayDraftKind::Shield
+                },
                 asset: "native".into(),
                 amount: "1".into(),
                 recipient: String::new(),
@@ -152,7 +156,7 @@ fn private_drafts_share_bounded_peer_slots_and_reject_duplicate_or_stale_edits()
         wallet.clone(),
         1
     ));
-    book.reconcile_wallet(Some(&wallet), 2);
+    book.reconcile_wallet(Some(&wallet), 2, 1);
     assert!(book.records.is_empty());
     drop(book);
     drop(wallet);
@@ -290,7 +294,7 @@ fn hardware_refresh_carries_approved_public_executions_before_generation() {
         book.records.get_mut(peer).unwrap().execution = Some(execution);
     }
     book.refresh_hardware_session(&wallet, &refreshed, 1);
-    book.reconcile_wallet(Some(&refreshed), 1);
+    book.reconcile_wallet(Some(&refreshed), 1, 1);
     assert!(book.records.contains_key("approved"));
     assert!(!book.records.contains_key("unapproved"));
     drop(book);
@@ -751,6 +755,100 @@ fn a_public_send_draft_refuses_a_recipient_with_a_wrong_checksum(cx: &mut gpui::
     cx.update(|window, _| window.remove_window());
     drop(root);
     cx.run_until_parked();
+}
+
+fn check_view_only_drafts(
+    root: &mut WalletRoot,
+    wallet_id: String,
+    window: &mut Window,
+    cx: &mut Context<'_, WalletRoot>,
+) {
+    use wallet_ops::{gateway::GatewayPrivateDraftInput, vault::PublicAccountScope};
+
+    // A global payer remains available across the switch.
+    let account = &mut root.public_accounts[0];
+    account.source = PublicAccountSource::Imported;
+    account.scope = PublicAccountScope::Global;
+    account.derivation_index = None;
+    root.public_form.selected_account_uuid = Some("account-0".into());
+    read_public_balances(root, U256::from(1_000_000_000_000_000_000_u64), cx);
+    let create = |input| GatewayDraftCommand::Create {
+        request_id: "stale-client".into(),
+        input,
+    };
+    let mut private = GatewayPrivateDraftInput::default();
+    private.wallet = wallet_id;
+    private.chain_id = 1;
+    root.apply_gateway_draft_command(
+        "peer",
+        create(GatewayDraftPayload::Private(private)),
+        window,
+        cx,
+    );
+    let send = native_send_input(Address::repeat_byte(9).to_string());
+    for asset in ["native".to_owned(), Address::repeat_byte(42).to_string()] {
+        let shield = GatewayDraftInput {
+            kind: GatewayDraftKind::Shield,
+            asset,
+            ..send.clone()
+        };
+        root.apply_gateway_draft_command("peer", create(shield.into()), window, cx);
+    }
+    assert!(root.gateway.drafts.borrow().records.is_empty());
+    assert!(!window.has_active_dialog(cx));
+    assert!(root.public_form.native_shield_operation.is_none());
+
+    root.apply_gateway_draft_command("peer", create(send.into()), window, cx);
+    assert_eq!(
+        root.gateway.drafts.borrow().records["peer"].view.status,
+        GatewayDraftStatus::Estimating
+    );
+}
+
+#[gpui::test]
+fn view_only_copy_keeps_receive_and_global_send_but_retires_spending(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::root::spend_authorization::tests::{switch_to_view_only_copy, with_payer_session};
+
+    const PASSWORD: &str = "public list test password";
+    with_payer_session(cx, |root, window, cx| {
+        let spender = root.gateway_private_view();
+        assert!(spender.forms_available && spender.generation_ready);
+        let execution = GatewayDraftExecution::private("pending".into());
+        root.register_test_gateway_execution(&execution);
+        assert!(root.gateway_review_current(&execution));
+
+        switch_to_view_only_copy(root, PASSWORD);
+        assert!(!root.gateway_review_current(&execution));
+        root.publish_gateway_desktop_state();
+        assert!(!execution.approve_review() && !execution.start());
+
+        let observer = root.gateway_private_view();
+        assert_ne!(observer.selected_wallet, spender.selected_wallet);
+        assert!(
+            observer.receive_address.is_some()
+                && observer.receive_address == spender.receive_address
+        );
+        assert!(observer.total == spender.total && observer.assets == spender.assets);
+        assert!(!observer.forms_available && !observer.generation_ready);
+        let key = root
+            .vault_store
+            .as_ref()
+            .unwrap()
+            .export_wallet_shareable_viewing_key(
+                PASSWORD,
+                observer.selected_wallet.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            !serde_json::to_string(&observer)
+                .unwrap()
+                .contains(key.as_str())
+        );
+
+        check_view_only_drafts(root, observer.selected_wallet.unwrap(), window, cx);
+    });
 }
 
 #[gpui::test]

@@ -3,6 +3,8 @@ use super::{Arc, VaultError};
 pub(in crate::root) const fn vault_error_kind(error: &VaultError) -> &'static str {
     match error {
         VaultError::Random => "random",
+        VaultError::InvalidViewingKey => "invalid_viewing_key",
+        VaultError::ViewOnly => "view_only",
         VaultError::InvalidKdfParams => "invalid_kdf_params",
         VaultError::Kdf => "kdf",
         VaultError::KeySeparation => "key_separation",
@@ -93,6 +95,7 @@ pub(in crate::root) const fn vault_error_kind(error: &VaultError) -> &'static st
 
 pub(in crate::root) fn vault_error_message(error: &VaultError) -> Arc<str> {
     match error {
+        VaultError::InvalidViewingKey | VaultError::ViewOnly => error.to_string().into(),
         VaultError::UnlockFailed => "Unlock failed. Check the password and try again.".into(),
         VaultError::Key(_) => "Invalid recovery phrase. Paste it again to retry.".into(),
         VaultError::VaultNotFound => {
@@ -114,9 +117,7 @@ pub(in crate::root) fn vault_error_message(error: &VaultError) -> Arc<str> {
         VaultError::WalletChainMetadataUnavailable => {
             "Wallet sync metadata could not be verified. Open each wallet to finish migration, then retry.".into()
         }
-        VaultError::WalletMnemonicUnavailable => {
-            "Mnemonic seed export is unavailable for hardware-derived wallets.".into()
-        }
+        VaultError::WalletMnemonicUnavailable => "Mnemonic seed export is unavailable.".into(),
         VaultError::SoftwareSeedSessionBindingMismatch => {
             "The protected wallet session is no longer valid. Re-authorize the operation.".into()
         }

@@ -56,6 +56,7 @@ pub async fn submit_public_shield_with_progress(
     client: &OperationHttpClient,
     mut progress: impl FnMut(PublicActionProgressUpdate) + Send,
 ) -> Result<ShieldSendOutput> {
+    request.view_session.require_spending_wallet()?;
     if request.amount.is_zero() {
         return Err(eyre!("amount is required"));
     }
@@ -467,6 +468,7 @@ pub async fn submit_public_shield_with_progress(
 pub fn public_shield_recipient(
     view_session: &DesktopViewSession,
 ) -> Result<broadcaster_core::crypto::railgun::AddressData> {
+    view_session.require_spending_wallet()?;
     let recipient = view_session
         .receive_address()
         .wrap_err("derive selected private wallet receive address")?;

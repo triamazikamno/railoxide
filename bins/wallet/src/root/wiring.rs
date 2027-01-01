@@ -391,26 +391,21 @@ impl WalletRoot {
             },
         )
         .detach();
-        cx.subscribe_in(
+        for input in [
             &self.vault_inputs.wallet_name_input,
-            window,
-            |this, _input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_wallet_setup_from_input(window, cx);
-                }
-            },
-        )
-        .detach();
-        cx.subscribe_in(
             &self.vault_inputs.add_wallet_password_input,
-            window,
-            |this, _input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_wallet_setup_from_input(window, cx);
-                }
-            },
-        )
-        .detach();
+        ] {
+            cx.subscribe_in(
+                input,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_wallet_setup_from_input(input, window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
     }
 
     pub(super) fn subscribe_hardware_wallet_inputs(

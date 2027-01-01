@@ -511,26 +511,26 @@ pub(super) async fn setup_synced_view_wallet_with_store(
         )
         .wrap_err("create encrypted wallet cache")?,
     );
-    let scan_keys = view_session.scan_keys();
-    let prover_artifact_source = artifact_source(http, db.as_ref())?;
     let wasm_module_cache_key = Arc::new(
         view_session
             .wasm_module_cache_key()
             .wrap_err("derive prover module cache key")?,
     );
+    let proof_maintenance = view_session.proof_maintenance_enabled();
     let poi_recovery_prover =
-        ProverService::new_with_db(&prover_artifact_source, &db, Some(&wasm_module_cache_key));
+        recovery_prover(proof_maintenance, http, &db, &wasm_module_cache_key)?;
     let wallet_cfg = WalletConfig {
         chain: chain_key,
         cache_key,
         start_block: Some(start_block),
         sync_to_block,
         quick_sync_endpoint: wallet_quick_sync_endpoint,
-        scan_keys,
+        scan_keys: view_session.scan_keys(),
         spending_public_key: Some(view_session.spending_public_key()),
         progress_tx,
         cache_store: Some(cache_store),
-        poi_recovery_prover: Some(poi_recovery_prover),
+        proof_maintenance,
+        poi_recovery_prover,
         use_indexed_wallet_catch_up: effective_use_indexed_wallet_catch_up,
     };
 
@@ -552,6 +552,24 @@ pub(super) async fn setup_synced_view_wallet_with_store(
         public_data_plane: chain_service.public_data_plane(),
         wasm_module_cache_key,
     })
+}
+
+fn recovery_prover(
+    enabled: bool,
+    http: &HttpContext,
+    db: &Arc<DbStore>,
+    cache_key: &Arc<WasmModuleCacheKey>,
+) -> Result<Option<ProverService>> {
+    // Constructing a prover starts its OS threads, even if no proof is ever requested.
+    if !enabled {
+        return Ok(None);
+    }
+    let source = artifact_source(http, db)?;
+    Ok(Some(ProverService::new_with_db(
+        &source,
+        db,
+        Some(cache_key),
+    )))
 }
 
 async fn finish_waited_wallet_startup(

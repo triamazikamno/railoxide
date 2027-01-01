@@ -189,6 +189,10 @@ impl WalletRoot {
         kind: DeliveryFormKind,
         key: UnshieldAssetKey,
     ) -> Option<PayerForm<'_>> {
+        let source = self.selected_view_session()?.source();
+        if !source.supports_spending() {
+            return None;
+        }
         match kind {
             DeliveryFormKind::Send => {
                 let form = self.send_forms.get(&key)?;
@@ -209,8 +213,7 @@ impl WalletRoot {
                     generating: form.generating,
                     delivery: form.delivery_mode,
                     funding: form.self_broadcast_funding,
-                    executor_wallet: (form.unwrap || form.native_top_up_enabled)
-                        .then(|| self.selected_wallet_source()),
+                    executor_wallet: (form.unwrap || form.native_top_up_enabled).then_some(source),
                 })
             }
         }

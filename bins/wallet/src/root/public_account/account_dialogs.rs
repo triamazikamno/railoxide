@@ -8,6 +8,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Weak<Cell<bool>> {
+        if !matches!(kind, PublicAccountDialogKind::EditLabel) && !self.has_spending_wallet() {
+            return Weak::new();
+        }
         window.close_all_dialogs(cx);
         self.public_form.error = None;
         // Programmatic closure skips on_close, so a replaced Derive dialog's preview ends here.

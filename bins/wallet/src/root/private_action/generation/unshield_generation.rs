@@ -9,7 +9,7 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.confirm_private_input_pin_admission(DeliveryFormKind::Unshield, key, window, cx) {
+        if !self.admit_private_generation(DeliveryFormKind::Unshield, key, window, cx) {
             return;
         }
         let Some(draft) = self.unshield_spend_draft(key, cx) else {
@@ -129,6 +129,7 @@ impl WalletRoot {
         require_current_quote: bool,
         cx: &mut Context<'_, Self>,
     ) -> Option<UnshieldSpendDraft> {
+        let view_session = self.private_draft_view(DeliveryFormKind::Unshield, key, cx)?;
         self.refresh_unshield_native_top_up_state(key, cx);
         let delivery_mode = {
             let form = self.unshield_forms.get(&key)?;
@@ -256,10 +257,6 @@ impl WalletRoot {
             return None;
         }
 
-        let Some(view_session) = self.view_session.clone() else {
-            self.set_unshield_form_error(key, "Unlock the wallet vault before unshielding", cx);
-            return None;
-        };
         let Some(vault_store) = self.vault_store.clone() else {
             self.set_unshield_form_error(key, "Wallet vault storage is unavailable", cx);
             return None;

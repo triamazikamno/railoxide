@@ -99,6 +99,31 @@ impl UtxoDelegate {
             column.width = width;
         }
     }
+
+    fn poi_controls(&self, row: &UtxoDisplayRow, row_ix: usize, cx: &App) -> gpui::Div {
+        let root = self.root.upgrade();
+        let wallet = root.as_ref().map(|root| root.read(cx));
+        let spending = wallet.is_some_and(WalletRoot::has_spending_wallet);
+        let maintenance = wallet.is_some_and(WalletRoot::proof_maintenance_enabled);
+        let can_refund = spending && should_show_blocked_shield_refund_action(row);
+        let can_retry = self.poi_retry_session_available && should_show_ppoi_retry_action(row);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(poi_status_indicator(row, row_ix, maintenance, spending))
+            .when(can_refund, |this| {
+                this.child(blocked_shield_refund_action(row, row_ix, self.root.clone()))
+            })
+            .when(can_retry, |this| {
+                this.child(ppoi_retry_action(
+                    row,
+                    row_ix,
+                    self.root.clone(),
+                    self.poi_refreshing,
+                ))
+            })
+    }
 }
 
 impl TableDelegate for UtxoDelegate {
@@ -148,7 +173,7 @@ impl TableDelegate for UtxoDelegate {
         row_ix: usize,
         col_ix: usize,
         _window: &mut Window,
-        _cx: &mut Context<'_, TableState<Self>>,
+        cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         let row = &self.rows[row_ix];
         utxo_cell(match col_ix {
@@ -245,25 +270,7 @@ impl TableDelegate for UtxoDelegate {
                 .justify_center()
                 .gap(px(2.0))
                 .opacity(if row.is_spent { 0.6 } else { 1.0 })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(poi_status_indicator(row, row_ix))
-                        .when(should_show_blocked_shield_refund_action(row), |this| {
-                            this.child(blocked_shield_refund_action(row, row_ix, self.root.clone()))
-                        })
-                        .when(should_show_ppoi_retry_action(row), |this| {
-                            this.child(ppoi_retry_action(
-                                row,
-                                row_ix,
-                                self.root.clone(),
-                                self.poi_refreshing,
-                                self.poi_retry_session_available,
-                            ))
-                        }),
-                )
+                .child(self.poi_controls(row, row_ix, cx))
                 .when_some(
                     row.ppoi_last_submission_at
                         .filter(|_| should_show_ppoi_submission_age(row)),

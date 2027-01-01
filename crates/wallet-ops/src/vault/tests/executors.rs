@@ -94,6 +94,36 @@ fn executor_records_saved_before_display_metadata_remain_readable() {
     );
 }
 
+#[test]
+fn view_only_copy_refuses_the_original_signer_and_executor_derivation() {
+    use crate::DesktopPrivateSpendAuthorization;
+
+    let (root, db, vault) = desktop_store_with_vault();
+    let original = import_wallet_with_metadata(&vault, TEST_WALLET_ID, "Original");
+    let observer = import_observer(&vault, "Observer", true);
+    let mut grant = vault.create_spend_grant(TEST_PASSWORD).unwrap();
+    let signer = vault
+        .railgun_spend_signer_for_session(&mut grant, &original, None)
+        .unwrap();
+    let signed = DesktopPrivateSpendAuthorization::PreauthorizedSigner(signer);
+    let denied = |error: eyre::Report| {
+        assert!(matches!(
+            error.downcast_ref::<VaultError>(),
+            Some(VaultError::ViewOnly)
+        ));
+    };
+    denied(signed.signer(&vault, &observer, "unshield").err().unwrap());
+    denied(signed.into_signer(&vault, &observer, "send").err().unwrap());
+
+    assert!(matches!(
+        ExecutorStore::new(db.clone(), observer, 1),
+        Err(ExecutorStoreError::Vault(VaultError::ViewOnly))
+    ));
+    drop(vault);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn executor_discovery_restores_unknown_high_indices_without_lowering_the_allocation_floor() {
     use crate::{ExecutorOwner, HttpContext};

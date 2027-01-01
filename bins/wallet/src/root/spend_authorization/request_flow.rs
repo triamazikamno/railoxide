@@ -31,6 +31,20 @@ struct Requirements {
 }
 
 impl SpendAuthorizationIntent {
+    fn spend_view<'a>(&self, root: &'a WalletRoot) -> Result<&'a Arc<DesktopViewSession>, String> {
+        let view = root
+            .selected_view_session()
+            .ok_or("Unlock the selected wallet before authorizing a spend.")?;
+        // A global Public signer can act independently. Shield and executor actions
+        // still depend on the selected wallet, even when a global account pays.
+        let private = self.uses_private_wallet() || matches!(self, Self::PublicShield(_));
+        if private || self.hardware_executor_action(root).is_some() {
+            view.require_spending_wallet()
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(view)
+    }
+
     fn required_account<'a>(
         &'a self,
         root: &'a WalletRoot,
@@ -117,10 +131,11 @@ impl SpendAuthorizationIntent {
         terms: Option<&PrivateTerms>,
         cx: &App,
     ) -> Result<Requirements, String> {
+        let view = self.spend_view(root)?;
         let account = self.required_account(root, terms)?;
         self.check_action(root, cx)?;
         let executor = self.hardware_executor_action(root);
-        let hardware = root.selected_wallet_source().is_hardware_derived()
+        let hardware = view.source().is_hardware_derived()
             && (self.uses_private_wallet() || executor.is_some());
         #[cfg(not(feature = "hardware"))]
         if hardware
@@ -171,13 +186,7 @@ impl ReviewTerms {
         intent: &SpendAuthorizationIntent,
         cx: &App,
     ) -> Result<Self, String> {
-        let view = root
-            .view_session
-            .as_ref()
-            .ok_or("Unlock the wallet before authorizing a spend.")?;
-        if root.selected_wallet_id.as_deref() != Some(view.wallet_id()) {
-            return Err("Unlock the selected wallet before authorizing a spend.".into());
-        }
+        let view = intent.spend_view(root)?;
         if root.vault_store.is_none() {
             return Err("Wallet vault storage is unavailable.".into());
         }

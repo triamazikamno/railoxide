@@ -944,13 +944,12 @@ async fn native_shield_stops_at_the_first_estimate_above_its_reviewed_limit() {
 #[tokio::test]
 async fn ordinary_send_signs_its_reviewed_gas_limit_and_refuses_a_larger_estimate() {
     use crate::public_wallet::tests::{
-        TEST_IMPORTED_PRIVATE_KEY, TEST_PASSWORD, public_action_request_parts,
+        TEST_PASSWORD, global_payer_with_view_only_wallet, public_action_request_parts,
     };
 
-    let (root_dir, db, store, view) = public_action_request_parts();
-    let account = store
-        .import_public_account(TEST_PASSWORD, &view, TEST_IMPORTED_PRIVATE_KEY, None, false)
-        .unwrap();
+    let (root_dir, db, store, spender) = public_action_request_parts();
+    // Independently authorized Public sends still work while the Private wallet is view only.
+    let (account, view) = global_payer_with_view_only_wallet(&store, &spender);
     let asset = PublicAssetId::Erc20(Address::repeat_byte(7));
     let mut chain =
         crate::settings::build_effective_chain_configs(&crate::settings::WalletSettings::default())

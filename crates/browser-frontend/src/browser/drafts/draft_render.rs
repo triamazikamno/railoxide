@@ -126,6 +126,33 @@ impl GatewayView {
         )
     }
 
+    fn public_draft_mode(&self, shield: bool, cx: &Context<'_, Self>) -> Div {
+        let unavailable = self.shield_unavailable_reason();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(public_action_mode_group(
+                "draft-mode",
+                shield,
+                unavailable.is_some(),
+                cx.listener(|this, shield, _, cx| {
+                    if *shield && this.shield_unavailable_reason().is_some() {
+                        return;
+                    }
+                    if let Some(form) = &mut this.draft_form {
+                        defaults::select_public_mode(
+                            &mut form.input,
+                            if *shield { "shield" } else { "send" },
+                            this.public_view.mimic_railway_shields_by_default,
+                        );
+                        this.draft_changed(cx);
+                    }
+                }),
+            ))
+            .when_some(unavailable, |this, reason| this.child(note(reason)))
+    }
+
     pub(in crate::browser) fn render_draft_form(&self, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.draft_form else {
             return div();
@@ -191,21 +218,7 @@ impl GatewayView {
                         ),
                 )
             })
-            .child(public_action_mode_group(
-                "draft-mode",
-                shield,
-                false,
-                cx.listener(|this, shield, _, cx| {
-                    if let Some(form) = &mut this.draft_form {
-                        defaults::select_public_mode(
-                            &mut form.input,
-                            if *shield { "shield" } else { "send" },
-                            this.public_view.mimic_railway_shields_by_default,
-                        );
-                        this.draft_changed(cx);
-                    }
-                }),
-            ))
+            .child(self.public_draft_mode(shield, cx))
             .child(
                 div().flex().flex_col().gap_1().child(note("Asset")).child(
                     Select::new(&form.asset)

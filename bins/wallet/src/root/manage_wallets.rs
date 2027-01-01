@@ -23,6 +23,8 @@ use wallet_ops::vault::{
 
 use crate::assets::RailgunActionIcon;
 
+mod proof_maintenance;
+
 use super::vault::{
     WalletOption, vault_error_kind, visible_wallet_metadata, wallet_options_from_metadata,
 };
@@ -32,8 +34,12 @@ use super::{
     participant::remove_private_wallet_participants, secondary_dialog_content_width,
 };
 
+pub(super) const PROOF_MAINTENANCE_LABEL: &str =
+    "Generate and publish proofs of innocence for past and future activity on all chains";
+
 #[derive(Default)]
 pub(super) struct ManageWalletsState {
+    pub(super) changing_proof_maintenance: bool,
     pub(super) editing_wallet_id: Option<Arc<str>>,
     pub(super) deleting_wallet_id: Option<Arc<str>>,
     pub(super) hardware_delete_wallet_id: Option<Arc<str>>,
@@ -52,19 +58,14 @@ enum HardwareDeleteUnlockLifecycle {
 
 impl ManageWalletsState {
     pub(super) const fn root_replacement_is_allowed(&self) -> bool {
-        wallet_root_replacement_is_allowed(self.deleting_wallet_id.is_some())
+        !self.changing_proof_maintenance
+            && wallet_root_replacement_is_allowed(self.deleting_wallet_id.is_some())
     }
 
     pub(super) fn reset_for_open(&mut self) {
-        let deleting_wallet_id = self.deleting_wallet_id.clone();
-        let hardware_delete_wallet_id = self.hardware_delete_wallet_id.clone();
-        let hardware_delete_unlock_lifecycle = self.hardware_delete_unlock_lifecycle;
-        *self = Self {
-            deleting_wallet_id,
-            hardware_delete_wallet_id,
-            hardware_delete_unlock_lifecycle,
-            ..Self::default()
-        };
+        // A new dialog clears its transient state, keeping active work.
+        self.editing_wallet_id = None;
+        self.error = None;
     }
 
     #[cfg_attr(not(any(test, feature = "hardware")), allow(dead_code))]
@@ -251,13 +252,7 @@ pub(super) fn wallet_management_delete_kind(
     target: &WalletMetadataBundle,
     metadata: &[WalletMetadataBundle],
 ) -> WalletManagementDeleteKind {
-    let Some(context) = target.software_context.as_ref() else {
-        return WalletManagementDeleteKind::Wallet;
-    };
-    if target.source.is_hardware_derived()
-        || context.kind != WalletSoftwareContextKind::Standard
-        || context.base_profile_uuid != target.wallet_uuid
-    {
+    if !target.is_standard_base_profile() {
         return WalletManagementDeleteKind::Wallet;
     }
     if metadata.iter().any(|metadata| {
@@ -445,7 +440,7 @@ impl WalletRoot {
             );
             return;
         }
-        if self.manage_wallets.deleting_wallet_id.is_some() {
+        if !self.manage_wallets.root_replacement_is_allowed() {
             return;
         }
         let Some(target) = self
@@ -479,7 +474,7 @@ impl WalletRoot {
             let dialog_width = (window.viewport_size().width * 0.92).min(px(520.0));
             let dialog_max_height = dialog_max_height(window);
             let hardware_delete = target.source.is_hardware_derived();
-            let (body, backup) = wallet_delete_confirmation_copy(hardware_delete);
+            let (body, backup) = wallet_delete_confirmation_copy(target.source);
             window.open_wallet_alert_dialog(cx, move |dialog, _window, _cx| {
                 let confirm_root = root.clone();
                 let cancel_root = root.clone();
@@ -847,7 +842,11 @@ impl WalletRoot {
         cx: &mut Context<'_, Self>,
         mutate: impl FnOnce(&DesktopVaultStore, &ViewUnlock) -> Result<(), VaultError>,
     ) {
-        if self.manage_wallets.deleting_wallet_id.is_some() {
+        if !self.manage_wallets.root_replacement_is_allowed() {
+            self.set_wallet_management_error(
+                "Wait for the current wallet update to finish, then try again.",
+                cx,
+            );
             return;
         }
         let (store, view) = match self.wallet_management_context() {
@@ -1147,7 +1146,13 @@ impl WalletRoot {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .child(wallet_label_content(wallet, is_current)),
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(wallet_label_content(wallet, is_current))
+                    .when(is_current && self.is_view_only_wallet(), |details| {
+                        details.child(self.render_proof_maintenance(root.clone()))
+                    }),
             )
             .child(Self::render_wallet_row_actions(
                 root,
@@ -1155,7 +1160,7 @@ impl WalletRoot {
                 &label,
                 wallet.source,
                 active,
-                self.manage_wallets.deleting_wallet_id.is_some(),
+                !self.manage_wallets.root_replacement_is_allowed(),
             ))
     }
 
@@ -1363,6 +1368,7 @@ pub(super) fn wallet_source_label(wallet: &WalletMetadataBundle) -> String {
     match wallet.source {
         WalletSource::Generated => "Generated wallet".to_owned(),
         WalletSource::Imported => "Imported wallet".to_owned(),
+        WalletSource::ViewOnly => "View only".to_owned(),
         WalletSource::LedgerDerived => hardware_wallet_source_label("Ledger", wallet),
         WalletSource::TrezorDerived => hardware_wallet_source_label("Trezor", wallet),
     }
@@ -1402,8 +1408,13 @@ fn wallet_management_error_message(error: &VaultError) -> Arc<str> {
     }
 }
 
-const fn wallet_delete_confirmation_copy(hardware: bool) -> (&'static str, &'static str) {
-    if hardware {
+const fn wallet_delete_confirmation_copy(source: WalletSource) -> (&'static str, &'static str) {
+    if source.is_view_only() {
+        (
+            "This permanently deletes this view-only wallet and its local sync data.",
+            "Keep a protected copy of the viewing key if you need to restore this wallet. Deleting it cannot revoke access from other copies.",
+        )
+    } else if source.is_hardware_derived() {
         (
             "This permanently deletes the local wallet and its saved data. Your hardware device is not changed.",
             "Restoring this wallet won’t recover accounts imported only into it. Before deleting, open this wallet and use Export private key… in each imported Public account’s menu.",

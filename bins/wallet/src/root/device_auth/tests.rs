@@ -333,13 +333,7 @@ fn add_wallet_device_auth_ignores_results_after_dismissal_reopening_or_wallet_ch
             });
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            let (lease, generation) = root.update(cx, |root, _| {
-                root.device_auth.in_progress = true;
-                (
-                    root.add_wallet_dialog_lease.clone(),
-                    root.active_wallet_generation,
-                )
-            });
+            let auth = root.update(cx, |root, cx| root.begin_add_wallet_auth(cx).unwrap());
             match invalidate {
                 "dismiss" => cx.simulate_keystrokes("escape"),
                 "reopen" => {
@@ -362,7 +356,7 @@ fn add_wallet_device_auth_ignores_results_after_dismissal_reopening_or_wallet_ch
                         });
                     root.vault_error = Some(Arc::from("current form error"));
                     root.device_auth.touch_id_status = DeviceAuthStatus::Enabled;
-                    root.finish_add_wallet_device_auth(&lease, generation, outcome, window, cx);
+                    root.finish_add_wallet_device_auth(&auth, outcome, window, cx);
                     assert!(!root.device_auth.in_progress);
                     assert!(
                         root.add_wallet_device_auth_password.is_none(),
@@ -396,11 +390,9 @@ fn add_wallet_device_auth_ignores_results_after_dismissal_reopening_or_wallet_ch
     cx.run_until_parked();
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
-            let lease = root.add_wallet_dialog_lease.clone();
-            root.device_auth.in_progress = true;
+            let auth = root.begin_add_wallet_auth(cx).unwrap();
             root.finish_add_wallet_device_auth(
-                &lease,
-                root.active_wallet_generation,
+                &auth,
                 DeviceAuthPassword::Password(Zeroizing::new("current authentication".into())),
                 window,
                 cx,
@@ -413,6 +405,70 @@ fn add_wallet_device_auth_ignores_results_after_dismissal_reopening_or_wallet_ch
             assert!(!root.device_auth.in_progress);
             window.close_all_dialogs(cx);
         });
+    });
+    cx.update(|window, _| window.remove_window());
+}
+
+#[gpui::test]
+fn add_wallet_device_auth_submits_only_the_approved_viewing_key_preview(cx: &mut TestAppContext) {
+    const PASSWORD: &str = "public list test password";
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let (root, cx) = crate::root::tests::wallet_view_root(directory.path(), &runtime, cx);
+    root.update_in(cx, WalletRoot::open_add_wallet_dialog);
+    root.update_in(cx, WalletRoot::choose_viewing_key_import);
+    root.update_in(cx, |root, window, cx| {
+        let key = root
+            .vault_store
+            .as_ref()
+            .unwrap()
+            .export_wallet_shareable_viewing_key_for_context(PASSWORD, "preview")
+            .unwrap();
+        root.vault_inputs
+            .viewing_key_import
+            .as_ref()
+            .unwrap()
+            .input
+            .update(cx, |input, cx| {
+                input.set_value(key.as_str(), window, cx);
+            });
+    });
+    root.update_in(cx, WalletRoot::preview_viewing_key);
+    root.update_in(cx, |root, window, cx| {
+        for change_choice in [true, false] {
+            let auth = root.begin_add_wallet_auth(cx).unwrap();
+            if change_choice {
+                root.vault_inputs
+                    .viewing_key_import
+                    .as_mut()
+                    .unwrap()
+                    .proof_maintenance = true;
+            }
+            root.finish_add_wallet_device_auth(
+                &auth,
+                DeviceAuthPassword::Password(Zeroizing::new(PASSWORD.into())),
+                window,
+                cx,
+            );
+            assert!(root.add_wallet_device_auth_password.is_none());
+            if change_choice {
+                assert_eq!(root.selected_wallet_id.as_deref(), Some("preview"));
+            }
+        }
+        assert!(root.vault_inputs.viewing_key_import.is_none());
+        assert!(
+            root.vault_store
+                .as_ref()
+                .unwrap()
+                .list_wallet_metadata(PASSWORD)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.source.is_view_only() && entry.proof_maintenance)
+        );
     });
     cx.update(|window, _| window.remove_window());
 }

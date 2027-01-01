@@ -160,14 +160,7 @@ impl DesktopVaultStore {
         wallet_id: &str,
     ) -> Result<DesktopViewSession, VaultError> {
         let view = self.unlock_view(password)?;
-        self.ensure_password_view_allowed(&view, wallet_id)?;
-        let record = self.encrypted_record(&wallet_view_record_key(wallet_id))?;
-        let bundle = view.decrypt_view_bundle(wallet_id, &record)?;
-        Ok(DesktopViewSession::from_bundle(
-            wallet_id.to_owned(),
-            &bundle,
-            view,
-        ))
+        self.load_view_session_with_view_unlock(&view, wallet_id)
     }
 
     pub fn load_view_session_with_view_session(
@@ -175,14 +168,7 @@ impl DesktopVaultStore {
         view_session: &DesktopViewSession,
         wallet_id: &str,
     ) -> Result<DesktopViewSession, VaultError> {
-        self.ensure_password_view_allowed(&view_session.view, wallet_id)?;
-        let record = self.encrypted_record(&wallet_view_record_key(wallet_id))?;
-        let bundle = view_session.view.decrypt_view_bundle(wallet_id, &record)?;
-        Ok(DesktopViewSession::from_bundle(
-            wallet_id.to_owned(),
-            &bundle,
-            view_session.view.clone_unlock(),
-        ))
+        self.load_view_session_with_view_unlock(&view_session.view, wallet_id)
     }
 
     pub fn load_view_session_with_view_unlock(
@@ -190,13 +176,15 @@ impl DesktopVaultStore {
         view: &ViewUnlock,
         wallet_id: &str,
     ) -> Result<DesktopViewSession, VaultError> {
-        self.ensure_password_view_allowed(view, wallet_id)?;
+        let (source, proof_maintenance) = self.ensure_password_view_allowed(view, wallet_id)?;
         let record = self.encrypted_record(&wallet_view_record_key(wallet_id))?;
         let bundle = view.decrypt_view_bundle(wallet_id, &record)?;
         Ok(DesktopViewSession::from_bundle(
             wallet_id.to_owned(),
             &bundle,
             view.clone_unlock(),
+            source,
+            proof_maintenance,
         ))
     }
 
@@ -205,21 +193,12 @@ impl DesktopVaultStore {
         password: &str,
     ) -> Result<Option<DesktopViewSession>, VaultError> {
         let view = self.unlock_view(password)?;
-        let wallet_ids = self.list_wallet_ids()?;
-        if wallet_ids.is_empty() {
-            return Ok(None);
-        }
-        for wallet_id in wallet_ids {
-            match self.ensure_password_view_allowed(&view, &wallet_id) {
-                Ok(()) => {
-                    let record = self.encrypted_record(&wallet_view_record_key(&wallet_id))?;
-                    let bundle = view.decrypt_view_bundle(&wallet_id, &record)?;
-                    return Ok(Some(DesktopViewSession::from_bundle(
-                        wallet_id, &bundle, view,
-                    )));
-                }
+        for wallet_id in self.list_wallet_ids()? {
+            match self.load_view_session_with_view_unlock(&view, &wallet_id) {
+                Ok(session) => return Ok(Some(session)),
                 Err(
-                    VaultError::HardwareWalletViewRequiresDevice
+                    VaultError::WalletNotFound
+                    | VaultError::HardwareWalletViewRequiresDevice
                     | VaultError::UnsupportedHardwareCustodyBackend(_),
                 ) => {}
                 Err(error) => return Err(error),
@@ -401,6 +380,7 @@ impl DesktopVaultStore {
         view_session: &DesktopViewSession,
         protected_seed_session: Option<&ProtectedSoftwareSeedSession>,
     ) -> Result<(Zeroizing<[u8; 64]>, SoftwareRailgunSpendSigner), VaultError> {
+        view_session.require_spending_wallet()?;
         let wallet_id = view_session.wallet_id();
         let metadata = self.load_wallet_metadata_with_view(&view_session.view, wallet_id)?;
         let Some(context) = metadata.software_context.as_ref() else {
@@ -471,10 +451,13 @@ impl DesktopVaultStore {
         entropy: &[u8],
         metadata: Option<&WalletMetadataBundle>,
     ) -> Result<(StoredWalletRecord, VaultRecordEntries), VaultError> {
-        if metadata
-            .and_then(|metadata| metadata.software_context.as_ref())
-            .is_some_and(|context| context.kind == WalletSoftwareContextKind::Passphrase)
-        {
+        if metadata.is_some_and(|metadata| {
+            !metadata.source.is_software()
+                || metadata
+                    .software_context
+                    .as_ref()
+                    .is_some_and(|context| context.kind == WalletSoftwareContextKind::Passphrase)
+        }) {
             return Err(VaultError::InvalidWalletMetadata);
         }
         let vault_metadata = self.metadata()?;

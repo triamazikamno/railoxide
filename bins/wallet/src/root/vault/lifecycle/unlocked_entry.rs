@@ -101,6 +101,8 @@ impl WalletRoot {
         self.clear_protected_software_seed_session(cx);
         let active = wallet_options_from_metadata(metadata.to_owned());
         if active.is_empty() {
+            self.view_session = None;
+            self.selected_wallet_id = None;
             if let Some(password) = setup_password {
                 self.set_default_wallet_name_from_password(password.as_str(), window, cx);
                 self.setup_password = Some(password);

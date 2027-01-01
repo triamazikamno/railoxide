@@ -16,7 +16,7 @@ use wallet_ops::{
 use super::super::chain_load::{PresenceStatus, WalletStatusCounts};
 use super::super::submission_route::{presence_status_color, status_presence_dot};
 use super::super::ui_helpers::format_binary_bytes;
-use super::super::utxo::{ppoi_workflow_status_detail, ppoi_workflow_status_title};
+use super::super::utxo::PpoiActivity;
 use super::super::{ChainUtxoState, WalletRoot, count_label, rgb_with_alpha};
 use super::poi_retry::PoiArtifactCacheRetryAttempt;
 use super::render_status_hover_note_base;
@@ -49,7 +49,7 @@ impl PpoiStatusHoverCard {
 struct PpoiHoverSnapshot {
     status: PresenceStatus,
     progress: Option<PoiArtifactCacheProgress>,
-    refreshing: bool,
+    activity: PpoiActivity,
     counts: WalletStatusCounts,
     retry: Option<PoiArtifactCacheRetryAttempt>,
 }
@@ -57,12 +57,10 @@ struct PpoiHoverSnapshot {
 impl PpoiHoverSnapshot {
     fn read(root: &WalletRoot) -> Self {
         let state = root.chain_states.get(&root.last_evm_chain);
+        let activity = root.ppoi_activity(state);
         let counts = root.wallet_status_counts(
             state.and_then(ChainUtxoState::snapshot).map(AsRef::as_ref),
-            state.map_or_else(
-                WalletPpoiWorkflowStatus::default,
-                ChainUtxoState::ppoi_workflow_status,
-            ),
+            activity.workflow,
         );
         #[cfg(debug_assertions)]
         if crate::root::private_swap::ui_fixture_ppoi() {
@@ -83,15 +81,17 @@ impl PpoiHoverSnapshot {
                     ready_for_wallet_checks: false,
                     last_error: Some("POI catalog unavailable.".into()),
                 }),
-                refreshing: false,
+                activity: PpoiActivity {
+                    refreshing: false,
+                    ..activity
+                },
                 counts,
                 retry: Some(PoiArtifactCacheRetryAttempt::Refused),
             };
         }
         let status = state.map_or(PresenceStatus::Unknown, |state| {
-            root.ppoi_status_for_state(state, counts)
+            root.ppoi_status_for_state(state, counts, activity)
         });
-        let refreshing = state.is_some_and(ChainUtxoState::poi_refreshing);
         let progress = root.selected_chain_poi_artifact_progress().cloned();
         let retry = root
             .poi_artifact_cache_retry_attempts
@@ -99,7 +99,7 @@ impl PpoiHoverSnapshot {
         Self {
             status,
             progress,
-            refreshing,
+            activity,
             counts,
             retry,
         }
@@ -111,7 +111,7 @@ impl Render for PpoiStatusHoverCard {
         let PpoiHoverSnapshot {
             status,
             progress,
-            refreshing,
+            activity,
             counts,
             retry,
         } = PpoiHoverSnapshot::read(self.root.read(cx));
@@ -133,7 +133,7 @@ impl Render for PpoiStatusHoverCard {
             .text_color(rgb(theme::TEXT))
             .child(render_ppoi_hover_header(
                 status,
-                ppoi_hover_heading(status, progress.as_ref(), refreshing),
+                ppoi_hover_heading(status, progress.as_ref(), activity),
                 event_label,
             ))
             .child(
@@ -142,7 +142,7 @@ impl Render for PpoiStatusHoverCard {
                     .line_height(px(18.0))
                     .text_color(rgb(theme::TEXT_MUTED))
                     .when_some(
-                        ppoi_hover_detail(status, progress.as_ref(), refreshing),
+                        ppoi_hover_detail(status, progress.as_ref(), activity),
                         gpui::ParentElement::child,
                     ),
             )
@@ -155,22 +155,19 @@ impl Render for PpoiStatusHoverCard {
             .when_some(
                 progress.as_ref().filter(|progress| !progress.is_ready()),
                 |this, progress| {
-                    this.child(render_ppoi_artifact_section(&self.root, progress, status, retry))
+                    this.child(render_ppoi_artifact_section(
+                        &self.root, progress, status, retry,
+                    ))
                 },
             )
-            .when(refreshing, |this| {
-                this.child(render_ppoi_hover_note(
-                    "Submitting PPOIs…",
-                    "Submitting sender-created contexts and checking owned outputs. Open Private asset status to review or retry blocked work.",
-                    theme::WARNING,
-                ))
-            })
-            .when(
-                counts.ppoi_workflow_status.has_outstanding() && !refreshing,
-                |this| this.child(render_ppoi_outstanding_note(counts.ppoi_workflow_status)),
-            )
+            .children(render_ppoi_activity_note(activity))
             .when(counts.ppoi_attention_count() > 0, |this| {
-                this.child(render_ppoi_needs_review_note(&self.root, counts, dialog_open))
+                this.child(render_ppoi_needs_review_note(
+                    &self.root,
+                    counts,
+                    dialog_open,
+                    activity.maintenance,
+                ))
             })
     }
 }
@@ -188,12 +185,31 @@ fn render_ppoi_artifact_section(
     }
 }
 
+fn render_ppoi_activity_note(activity: PpoiActivity) -> Option<gpui::Div> {
+    let color = if !activity.maintenance {
+        theme::TEXT_MUTED
+    } else if ppoi_workflow_needs_attention(activity.workflow) {
+        theme::DANGER
+    } else if activity.submitting() || activity.has_outstanding() {
+        theme::WARNING
+    } else {
+        // The hover header already describes a status refresh.
+        return None;
+    };
+    Some(render_ppoi_hover_note(
+        activity.title()?,
+        &activity.expanded_detail()?,
+        color,
+    ))
+}
+
 fn render_ppoi_needs_review_note(
     root: &Entity<WalletRoot>,
     counts: WalletStatusCounts,
     dialog_open: bool,
+    maintenance: bool,
 ) -> gpui::AnyElement {
-    let detail = ppoi_attention_detail(counts);
+    let detail = ppoi_attention_detail(counts, maintenance);
     let color = ppoi_attention_hover_color(counts);
     // Above a dialog the note only informs; its action would close the dialog.
     if dialog_open {
@@ -237,18 +253,6 @@ fn render_ppoi_hover_header(
                     )
                 }),
         )
-}
-
-fn render_ppoi_outstanding_note(status: WalletPpoiWorkflowStatus) -> gpui::Div {
-    render_ppoi_hover_note(
-        ppoi_workflow_status_title(status, false).unwrap_or("Outgoing proof recovery"),
-        &ppoi_workflow_status_detail(status),
-        if ppoi_workflow_needs_attention(status) {
-            theme::DANGER
-        } else {
-            theme::WARNING
-        },
-    )
 }
 
 fn ppoi_list_ready_text(progress: &PoiArtifactCacheProgress) -> String {
@@ -450,7 +454,7 @@ fn render_ppoi_hover_note_base(title: &str, detail: &str, color: u32, bg_alpha: 
 pub(in crate::root) fn ppoi_hover_heading(
     status: PresenceStatus,
     progress: Option<&PoiArtifactCacheProgress>,
-    refreshing: bool,
+    activity: PpoiActivity,
 ) -> &'static str {
     if let Some(progress) = progress {
         if progress.is_error() {
@@ -485,21 +489,19 @@ pub(in crate::root) fn ppoi_hover_heading(
             };
         }
     }
-    if refreshing {
-        return "Submitting PPOIs…";
-    }
-    match status {
+    activity.refresh_title().unwrap_or(match status {
+        _ if !activity.maintenance => "PPOI status",
         PresenceStatus::Healthy => "PPOI ready",
         PresenceStatus::Active => "PPOI action needed",
         PresenceStatus::Error => "PPOI checks blocked",
         PresenceStatus::Unknown => "PPOI status unavailable",
-    }
+    })
 }
 
 pub(in crate::root) fn ppoi_hover_detail(
     status: PresenceStatus,
     progress: Option<&PoiArtifactCacheProgress>,
-    refreshing: bool,
+    activity: PpoiActivity,
 ) -> Option<&'static str> {
     if let Some(progress) = progress {
         if progress.is_error() {
@@ -522,20 +524,22 @@ pub(in crate::root) fn ppoi_hover_detail(
             );
         }
     }
-    if refreshing {
-        return Some(
-            "Submitting sender-created contexts and checking owned private-output PPOI status.",
-        );
-    }
+    Some(wallet_ppoi_detail(status, activity))
+}
+
+const fn wallet_ppoi_detail(status: PresenceStatus, activity: PpoiActivity) -> &'static str {
     match status {
-        PresenceStatus::Healthy => Some("Up to date and following the source."),
+        _ if activity.submitting() => "Sending proofs for this wallet's private transactions.",
+        _ if let Some(detail) = activity.detail() => detail,
+        _ if !activity.maintenance => {
+            "The wallet monitors private outputs under your POI read settings."
+        }
+        PresenceStatus::Healthy => "Up to date and following the source.",
         PresenceStatus::Active => {
-            Some("PPOI data is ready; one or more outputs still need proof submission or recovery.")
+            "PPOI data is ready. Some outputs still need proof submission or recovery."
         }
-        PresenceStatus::Error => Some("PPOI checks are blocked until the artifact cache rebuilds."),
-        PresenceStatus::Unknown => {
-            Some("PPOI source or artifact-cache status is not available yet.")
-        }
+        PresenceStatus::Error => "PPOI checks are blocked until the artifact cache rebuilds.",
+        PresenceStatus::Unknown => "PPOI source or artifact-cache status is not available yet.",
     }
 }
 
@@ -758,7 +762,7 @@ const fn ppoi_attention_hover_color(counts: WalletStatusCounts) -> u32 {
     }
 }
 
-fn ppoi_attention_detail(counts: WalletStatusCounts) -> String {
+fn ppoi_attention_detail(counts: WalletStatusCounts, maintenance: bool) -> String {
     let mut items = Vec::with_capacity(2);
     if counts.blocked_shield_outputs > 0 {
         items.push(count_label(
@@ -776,7 +780,14 @@ fn ppoi_attention_detail(counts: WalletStatusCounts) -> String {
         .unwrap_or(usize::MAX),
     );
     if recovery_attention > 0 {
-        items.push(count_label(recovery_attention, "PPOI output needing retry"));
+        items.push(count_label(
+            recovery_attention,
+            if maintenance {
+                "PPOI output needing retry"
+            } else {
+                "unverified output"
+            },
+        ));
     }
     format!("Review {}", items.join(" and "))
 }

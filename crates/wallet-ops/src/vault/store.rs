@@ -25,14 +25,14 @@ use super::{
     WalletConnectSessionAccountResolution, WalletConnectSessionLifecycleState,
     WalletConnectSessionRecord, WalletKeys, WalletMeta, WalletMetadataBundle,
     WalletPrivateNamespaceId, WalletSoftwareContext, WalletSoftwareContextKind, WalletSource,
-    WalletSpendBundle, WalletSpendSource, WalletStatus, WalletViewBundle, Zeroizing,
-    assign_missing_display_orders, bip39_entropy_from_mnemonic, bip39_mnemonic_from_entropy,
-    bip39_seed_from_mnemonic_zeroizing, broadcaster_banned_record_entry,
-    broadcaster_banned_record_key, broadcaster_favorite_record_entry,
-    broadcaster_favorite_record_key, broadcaster_preference_entry_identity, create_spend_grant,
-    create_with_params, current_vault_version, default_wallet_label_for_metadata,
-    derive_public_evm_address_from_seed, derive_public_evm_private_key_from_seed,
-    derive_tron_private_key_from_seed, derived_public_account_indexes, deserialize_wallet_utxo,
+    WalletSpendBundle, WalletStatus, WalletViewBundle, Zeroizing, assign_missing_display_orders,
+    bip39_entropy_from_mnemonic, bip39_mnemonic_from_entropy, bip39_seed_from_mnemonic_zeroizing,
+    broadcaster_banned_record_entry, broadcaster_banned_record_key,
+    broadcaster_favorite_record_entry, broadcaster_favorite_record_key,
+    broadcaster_preference_entry_identity, create_spend_grant, create_with_params,
+    current_vault_version, default_wallet_label_for_metadata, derive_public_evm_address_from_seed,
+    derive_public_evm_private_key_from_seed, derive_tron_private_key_from_seed,
+    derived_public_account_indexes, deserialize_wallet_utxo,
     ensure_non_evm_address_book_address_available, ensure_private_address_book_address_available,
     ensure_private_address_book_address_available_for_update,
     ensure_public_account_address_available, ensure_public_address_book_address_available,
@@ -81,6 +81,7 @@ mod record_io;
 mod self_broadcast;
 mod software_context;
 mod tron_accounts;
+mod viewing_key;
 mod wallet_metadata;
 mod walletconnect;
 mod wallets;
@@ -90,3 +91,4 @@ pub use gateway::GatewayPermission;
 pub use public_key_export::{PublicAccountFamily, PublicKeyExportError};
 pub use self_broadcast::self_broadcast_accounts;
 pub use software_context::SoftwareContextMatch;
+pub use viewing_key::viewing_key_address;

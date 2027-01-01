@@ -25,13 +25,25 @@ pub struct WalletViewBundle {
 impl WalletViewBundle {
     #[must_use]
     pub fn from_wallet_keys(derivation_index: u32, wallet: &WalletKeys) -> Self {
+        Self::from_viewing_keys(
+            derivation_index,
+            &wallet.viewing,
+            wallet.spending_public_key,
+        )
+    }
+
+    pub(super) fn from_viewing_keys(
+        derivation_index: u32,
+        viewing: &ViewingKeyData,
+        spending_public_key: [U256; 2],
+    ) -> Self {
         Self {
             derivation_index,
-            spending_public_key: wallet.spending_public_key.map(|value| value.to_be_bytes()),
-            viewing_private_key: wallet.viewing.viewing_private_key,
-            viewing_public_key: wallet.viewing.viewing_public_key,
-            nullifying_key: wallet.viewing.nullifying_key.to_be_bytes(),
-            master_public_key: wallet.viewing.master_public_key.to_be_bytes(),
+            spending_public_key: spending_public_key.map(|value| value.to_be_bytes()),
+            viewing_private_key: viewing.viewing_private_key,
+            viewing_public_key: viewing.viewing_public_key,
+            nullifying_key: viewing.nullifying_key.to_be_bytes(),
+            master_public_key: viewing.master_public_key.to_be_bytes(),
         }
     }
 
@@ -76,9 +88,25 @@ pub enum WalletSource {
     Imported,
     LedgerDerived,
     TrezorDerived,
+    ViewOnly,
 }
 
 impl WalletSource {
+    #[must_use]
+    pub const fn is_software(self) -> bool {
+        matches!(self, Self::Generated | Self::Imported)
+    }
+
+    #[must_use]
+    pub const fn is_view_only(self) -> bool {
+        matches!(self, Self::ViewOnly)
+    }
+
+    #[must_use]
+    pub const fn supports_spending(self) -> bool {
+        self.is_software() || self.is_hardware_derived()
+    }
+
     #[must_use]
     pub const fn is_hardware_derived(self) -> bool {
         matches!(self, Self::LedgerDerived | Self::TrezorDerived)
@@ -304,12 +332,6 @@ impl WalletSoftwareContext {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WalletSpendSource {
-    Software,
-    HardwareDerived(HardwareDerivationDescriptor),
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WalletMetadataBundle {
     pub wallet_uuid: String,
@@ -329,9 +351,21 @@ pub struct WalletMetadataBundle {
     pub pending_create_new_chain_ids: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub software_context: Option<WalletSoftwareContext>,
+    /// Opt-in for view-only wallets. Spending wallets always maintain proofs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proof_maintenance: bool,
 }
 
 impl WalletMetadataBundle {
+    #[must_use]
+    pub fn is_standard_base_profile(&self) -> bool {
+        self.source.is_software()
+            && self.software_context.as_ref().is_some_and(|context| {
+                context.kind == WalletSoftwareContextKind::Standard
+                    && context.base_profile_uuid == self.wallet_uuid
+            })
+    }
+
     #[must_use]
     pub fn hardware_derivation_descriptor(&self) -> Option<&HardwareDerivationDescriptor> {
         self.hardware_account
@@ -341,20 +375,16 @@ impl WalletMetadataBundle {
     }
 
     pub(super) fn validate(&self) -> Result<(), VaultError> {
-        if self.source.is_hardware_derived()
-            || self.hardware_descriptor.is_some()
-            || self.hardware_account.is_some()
-        {
-            if self.software_context.is_some() {
-                return Err(VaultError::InvalidWalletMetadata);
-            }
-            return Ok(());
-        }
-
-        let Some(context) = self.software_context.as_ref() else {
+        let has_hardware = self.hardware_derivation_descriptor().is_some();
+        if self.source.is_view_only() && has_hardware {
             return Err(VaultError::InvalidWalletMetadata);
-        };
-        context.validate_for_wallet(&self.wallet_uuid)
+        }
+        let needs_context = self.source.is_software() && !has_hardware;
+        match (&self.software_context, needs_context) {
+            (Some(context), true) => context.validate_for_wallet(&self.wallet_uuid),
+            (None, false) => Ok(()),
+            _ => Err(VaultError::InvalidWalletMetadata),
+        }
     }
 }
 
@@ -1160,6 +1190,8 @@ pub(super) struct WalletMetadataWire {
     pub(super) pending_create_new_chain_ids: BTreeSet<u64>,
     #[serde(default)]
     pub(super) software_context: Option<WalletSoftwareContext>,
+    #[serde(default)]
+    pub(super) proof_maintenance: bool,
 }
 
 pub(super) struct DecodedWalletMetadata {

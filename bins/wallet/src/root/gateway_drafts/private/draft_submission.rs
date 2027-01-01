@@ -79,11 +79,7 @@ impl WalletRoot {
                 && record.view.revision == revision
                 && record.execution.is_none()
                 && record.view.status == GatewayDraftStatus::Ready
-                && record.wallet_generation == self.active_wallet_generation
-                && self
-                    .view_session
-                    .as_ref()
-                    .is_some_and(|wallet| Arc::ptr_eq(wallet, &record.wallet))
+                && record.matches_wallet(self)
         }) else {
             return;
         };

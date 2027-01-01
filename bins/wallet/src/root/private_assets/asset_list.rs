@@ -312,7 +312,7 @@ impl WalletRoot {
                     .gap_3()
                     .py(px(16.0))
                     .when_some(total_balance, |column, total_balance| {
-                        column.child(Self::render_private_balance_hero(
+                        column.child(self.render_private_balance_hero(
                             root.clone(),
                             total_balance,
                             receive_available,
@@ -335,7 +335,7 @@ impl WalletRoot {
                     })
                     .children(assets.iter().cloned().enumerate().map(|(ix, asset)| {
                         Self::render_private_asset_row(
-                            root.clone(),
+                            self.has_spending_wallet().then(|| root.clone()),
                             ix,
                             asset,
                             snapshot,
@@ -385,6 +385,7 @@ impl WalletRoot {
         receive_available: bool,
     ) -> impl IntoElement {
         app_button(id, "Receive")
+            .debug_selector(move || id.to_owned())
             .child(Icon::new(RailgunActionIcon::QrCode).small())
             .outline()
             .when(receive_available, |button| button.bg(rgb(theme::SURFACE)))

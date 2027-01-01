@@ -6,6 +6,9 @@ impl WalletRoot {
         &self,
         cx: &Context<'_, Self>,
     ) {
+        if !self.gateway_private_actions_available() {
+            return;
+        }
         let peers: Vec<_> = self
             .gateway
             .drafts
@@ -46,7 +49,11 @@ impl WalletRoot {
             self.estimate_gateway_private_draft(&peer, cx);
         }
         self.refresh_gateway_private_pickers(cx);
-        // Publish the native submission context while spend approval is pending.
+        self.publish_gateway_private_review(cx);
+    }
+
+    // Publish the native submission context while spend approval is pending.
+    fn publish_gateway_private_review(&self, cx: &Context<'_, Self>) {
         for (execution, asset, recipient, amount) in self
             .send_forms
             .values()
@@ -394,8 +401,7 @@ impl WalletRoot {
                 let mut book = root.gateway.drafts.borrow_mut();
                 let Some(record) = book.records.get_mut(&peer_id).filter(|record| {
                     record.view.draft_id == draft_id && record.view.revision == revision && record.execution.is_none()
-                        && root.active_wallet_generation == record.wallet_generation
-                        && root.view_session.as_ref().is_some_and(|wallet| Arc::ptr_eq(wallet, &record.wallet))
+                        && record.matches_wallet(root)
                 }) else { return };
                 record.estimation = None;
                 let current = matches!(root.chain_states.get(&input.asset.chain_id), Some(ChainUtxoState::Ready { snapshot: current, .. }) if Arc::ptr_eq(&snapshot, current));

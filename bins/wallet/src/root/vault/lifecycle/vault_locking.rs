@@ -9,7 +9,9 @@ impl WalletRoot {
         ) {
             return;
         }
+        self.manage_wallets.changing_proof_maintenance = false;
         self.vault_state = VaultState::UnlockVault;
+        self.has_unavailable_wallets = false;
         self.retire_gateway_unlock();
         self.shutdown_wallet_session_store();
         self.invalidate_governance_context();
@@ -62,14 +64,9 @@ impl WalletRoot {
         self.private_action_form = None;
         self.broadcaster_picker = None;
         self.active_wallet_tab = self.default_wallet_tab();
-        self.setup_password = None;
-        self.clear_add_wallet_password(window, cx);
+        self.clear_wallet_setup_secrets(window, cx);
         self.vault_view_unlock = None;
         self.auto_lock.disarm();
-        self.generated_seed = None;
-        self.vault_inputs
-            .import_mnemonic_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
         self.clear_key_export_dialog_state(window, cx);
         #[cfg(feature = "hardware")]
         {
@@ -88,9 +85,7 @@ impl WalletRoot {
         self.wallet_setup_mode = WalletSetupMode::Choose;
         self.focus_vault_input_on_render = true;
         self.refresh_device_auth_status();
-        for state in self.chain_states.values_mut() {
-            *state = ChainUtxoState::Idle;
-        }
+        self.reset_wallet_chain_states();
         self.sync_utxo_table(cx);
         cx.notify();
     }

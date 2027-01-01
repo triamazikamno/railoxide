@@ -14,7 +14,7 @@ impl WalletRoot {
         let Some(utxo_id) = row.utxo_id else {
             return;
         };
-        if self.blocked_shield_refunds_in_flight.contains(&utxo_id) {
+        if !self.has_spending_wallet() || self.blocked_shield_refunds_in_flight.contains(&utxo_id) {
             return;
         }
         if !blocked_shield_refund_action_available(row) {
@@ -546,12 +546,18 @@ impl WalletRoot {
         spend_authorization: DesktopPrivateSpendAuthorization,
         vault_password: Option<Zeroizing<String>>,
     ) -> Result<BlockedShieldRescueSelfBroadcastRequest, String> {
+        let view_session = self
+            .selected_view_session()
+            .ok_or("Unlock the wallet again.")?;
+        view_session
+            .require_spending_wallet()
+            .map_err(|error| error.to_string())?;
         let origin = self
             .blocked_shield_refund_origin(utxo_id)
             .ok_or("The blocked Shield refund origin is no longer available.")?;
         let password = refund_gas_password(
             origin,
-            self.selected_wallet_source().is_hardware_derived(),
+            view_session.source().is_hardware_derived(),
             &spend_authorization,
             vault_password,
         )?;
@@ -564,10 +570,6 @@ impl WalletRoot {
         let session = self
             .selected_chain_session()
             .ok_or("Open the refund network again.")?;
-        let view_session = self
-            .view_session
-            .clone()
-            .ok_or("Unlock the wallet again.")?;
         let vault_store = self.vault_store.clone().ok_or("Open the vault again.")?;
         let transaction_tracking =
             self.public_transaction_tracking_context(chain_id, &origin.public_account_uuid)?;
@@ -580,7 +582,7 @@ impl WalletRoot {
             transaction_tracking: Some(transaction_tracking),
             chain_id,
             effective_chain,
-            view_session,
+            view_session: Arc::clone(view_session),
             session,
             vault_store,
             protected_software_seed_session: spend_authorization.protected_seed_session(),

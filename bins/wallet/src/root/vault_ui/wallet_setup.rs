@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use ui::dialog::action_first;
 
 impl WalletRoot {
     pub(super) fn render_wallet_setup(&self, root: Entity<Self>) -> gpui::AnyElement {
@@ -7,6 +8,7 @@ impl WalletRoot {
             WalletSetupMode::Choose => self.render_wallet_setup_choice(&root),
             WalletSetupMode::GeneratedReview => self.render_generated_wallet_review(root),
             WalletSetupMode::Import => self.render_import_wallet(root),
+            WalletSetupMode::ViewOnly => self.render_viewing_key_import(root),
             WalletSetupMode::Hardware(device_kind) => {
                 self.render_hardware_wallet_setup(root, device_kind)
             }
@@ -16,69 +18,76 @@ impl WalletRoot {
     fn render_wallet_setup_choice(&self, root: &Entity<Self>) -> gpui::AnyElement {
         let generate_root = root.clone();
         let import_root = root.clone();
-        let hardware = cfg!(feature = "hardware");
-        let mut body = vault_dialog_body(if hardware {
-            "Generate or import a Railgun recovery phrase, or derive a Railgun wallet from a Ledger or Trezor device."
-        } else {
-            "Generate or import a Railgun recovery phrase."
-        });
-        if let Some(error) = self.render_vault_error() {
-            body = body.child(error);
-        }
-
-        body.child(
-            app_button_base("generate-vault-wallet")
-                .primary()
-                .w_full()
-                .child(setup_button_label(
-                    setup_component_icon(IconName::File),
-                    "Generate new wallet",
-                ))
+        let viewing_key_root = root.clone();
+        vault_dialog_column()
+            .gap_2()
+            .children(self.render_vault_error())
+            .child(
+                setup_choice_button(
+                    "generate-vault-wallet",
+                    setup_component_icon(IconName::Plus),
+                    "Create new wallet",
+                )
                 .on_click(move |_event, _window, cx| {
-                    generate_root.update(cx, |root, cx| {
-                        root.choose_generated_wallet(cx);
-                    });
+                    generate_root.update(cx, Self::choose_generated_wallet);
                 }),
-        )
-        .child(
-            app_button_base("import-vault-wallet")
-                .outline()
-                .w_full()
-                .child(setup_button_label(
+            )
+            .child(
+                setup_choice_button(
+                    "import-vault-wallet",
                     setup_embedded_icon(IMPORT_ICON_PATH),
                     "Import recovery phrase",
-                ))
+                )
                 .on_click(move |_event, window, cx| {
-                    import_root.update(cx, |root, cx| {
-                        root.choose_import_wallet(window, cx);
-                    });
+                    import_root.update(cx, |root, cx| root.choose_import_wallet(window, cx));
                 }),
-        )
-        .when(hardware, |body| {
-            let device_button = |id: &'static str, kind, label| {
-                let root = root.clone();
-                app_button_base(id)
-                    .outline()
-                    .w_full()
-                    .child(hardware_wallet_setup_button_label(kind, label))
-                    .on_click(move |_event, window, cx| {
-                        root.update(cx, |root, cx| {
-                            root.choose_hardware_wallet(kind, window, cx);
-                        });
-                    })
-            };
-            body.child(device_button(
+            )
+            .child(
+                setup_choice_button(
+                    "import-viewing-key",
+                    setup_component_icon(IconName::Eye),
+                    "Import viewing key",
+                )
+                .on_click(move |_event, window, cx| {
+                    viewing_key_root
+                        .update(cx, |root, cx| root.choose_viewing_key_import(window, cx));
+                }),
+            )
+            .when(cfg!(feature = "hardware"), |body| {
+                body.children(Self::hardware_setup_choices(root))
+            })
+            .into_any_element()
+    }
+
+    fn hardware_setup_choices(root: &Entity<Self>) -> impl Iterator<Item = Button> {
+        [
+            (
                 "ledger-derived-vault-wallet",
                 HardwareDeviceKind::Ledger,
                 "Ledger-derived wallet",
-            ))
-            .child(device_button(
+            ),
+            (
                 "trezor-derived-vault-wallet",
                 HardwareDeviceKind::Trezor,
                 "Trezor-derived wallet",
-            ))
+            ),
+        ]
+        .into_iter()
+        .map(move |(id, kind, label)| {
+            let root = root.clone();
+            setup_choice_button(id, hardware_device_symbol(kind), label).on_click(
+                move |_event, window, cx| {
+                    root.update(cx, |root, cx| root.choose_hardware_wallet(kind, window, cx));
+                },
+            )
         })
-        .into_any_element()
+    }
+
+    pub(super) fn wallet_name_field(&self, disabled: bool) -> gpui::Div {
+        labeled_field(
+            "Wallet name",
+            app_input(&self.vault_inputs.wallet_name_input).disabled(disabled),
+        )
     }
 
     fn render_generated_wallet_review(&self, root: Entity<Self>) -> gpui::AnyElement {
@@ -100,14 +109,13 @@ impl WalletRoot {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let mut body = vault_dialog_body(
-            "Write this phrase down before continuing. It is shown once and then encrypted into the vault.",
-        );
+        let mut body =
+            vault_dialog_body("Write down your recovery phrase and keep it somewhere safe.");
         if let Some(error) = self.render_vault_error() {
             body = body.child(error);
         }
 
-        body = body.child(app_input(&self.vault_inputs.wallet_name_input));
+        body = body.child(self.wallet_name_field(false));
         if matches!(self.vault_state, VaultState::ViewUnlocked) {
             body = body.child(self.render_add_wallet_password(password_root, false));
         }
@@ -171,26 +179,17 @@ impl WalletRoot {
                     )
                 }),
         )
-        .child(
+        .child(Self::wallet_setup_actions(
+            back_root,
+            "back-generated-wallet",
             app_button("confirm-generated-wallet", "I saved it, create wallet")
                 .primary()
-                .w_full()
                 .on_click(move |_event, window, cx| {
                     confirm_root.update(cx, |root, cx| {
                         root.store_generated_wallet(window, cx);
                     });
                 }),
-        )
-        .child(
-            app_button("back-generated-wallet", "Back")
-                .ghost()
-                .w_full()
-                .on_click(move |_event, window, cx| {
-                    back_root.update(cx, |root, cx| {
-                        root.back_to_wallet_setup_choice(window, cx);
-                    });
-                }),
-        )
+        ))
         .into_any_element()
     }
 
@@ -198,14 +197,9 @@ impl WalletRoot {
         let import_root = root.clone();
         let password_root = root.clone();
         let back_root = root;
-        let mut body = vault_dialog_body(
-            "Paste the recovery phrase. The phrase is validated, converted to canonical entropy, and cleared from the input.",
-        );
-        if let Some(error) = self.render_vault_error() {
-            body = body.child(error);
-        }
-
-        body.child(app_input(&self.vault_inputs.wallet_name_input))
+        vault_dialog_column()
+            .children(self.render_vault_error())
+            .child(self.wallet_name_field(false))
             .when(
                 matches!(self.vault_state, VaultState::ViewUnlocked),
                 |this| this.child(self.render_add_wallet_password(password_root, false)),
@@ -213,26 +207,96 @@ impl WalletRoot {
             .child(ui::controls::app_textarea(
                 &self.vault_inputs.import_mnemonic_input,
             ))
-            .child(
+            .child(Self::wallet_setup_actions(
+                back_root,
+                "back-import-wallet",
                 app_button("store-imported-wallet", "Import wallet")
                     .primary()
-                    .w_full()
                     .on_click(move |_event, window, cx| {
                         import_root.update(cx, |root, cx| {
                             root.store_imported_wallet(window, cx);
                         });
                     }),
-            )
-            .child(
-                app_button("back-import-wallet", "Back")
-                    .ghost()
-                    .w_full()
-                    .on_click(move |_event, window, cx| {
-                        back_root.update(cx, |root, cx| {
-                            root.back_to_wallet_setup_choice(window, cx);
-                        });
-                    }),
-            )
+            ))
             .into_any_element()
+    }
+
+    fn render_viewing_key_import(&self, root: Entity<Self>) -> gpui::AnyElement {
+        let Some(form) = &self.vault_inputs.viewing_key_import else {
+            return self.render_wallet_setup_choice(&root);
+        };
+        let toggle = root.clone();
+        let mut body = vault_dialog_body(
+            "Anyone with this key can always see past and future private activity, but can't spend funds.",
+        )
+        .children(self.render_vault_error())
+        .child(self.wallet_name_field(false))
+        .child(app_masked_input(&form.input, false));
+        if let Some(address) = form.address() {
+            body = body
+                .child(labeled_field(
+                    "Check the private address",
+                    app_strong_text(address.to_owned())
+                        .font_family(ui::theme::APP_MONO_FONT_FAMILY)
+                        .whitespace_normal(),
+                ))
+                .when(
+                    matches!(self.vault_state, VaultState::ViewUnlocked),
+                    |body| body.child(self.render_add_wallet_password(root.clone(), false)),
+                );
+        }
+        let maintenance = gpui_component::switch::Switch::new("view-only-import-maintenance")
+            .small()
+            .checked(form.proof_maintenance)
+            .label(crate::root::manage_wallets::PROOF_MAINTENANCE_LABEL)
+            .on_click(move |enabled, _, cx| {
+                toggle.update(cx, |root, cx| {
+                    if let Some(form) = &mut root.vault_inputs.viewing_key_import {
+                        form.proof_maintenance = *enabled;
+                        cx.notify();
+                    }
+                });
+            });
+        body.child(maintenance)
+            .child(Self::viewing_key_actions(root, form.address().is_some()))
+            .into_any_element()
+    }
+
+    fn viewing_key_actions(root: Entity<Self>, confirming: bool) -> DialogFooter {
+        let submit = root.clone();
+        let action = if confirming {
+            "Confirm address and import"
+        } else {
+            "Preview address"
+        };
+        Self::wallet_setup_actions(
+            root,
+            "back-viewing-key",
+            app_button("submit-viewing-key", action).primary().on_click(
+                move |_event, window, cx| {
+                    submit.update(cx, |root, cx| {
+                        if confirming {
+                            root.confirm_viewing_key_import(window, cx);
+                        } else {
+                            root.preview_viewing_key(window, cx);
+                        }
+                    });
+                },
+            ),
+        )
+    }
+
+    pub(super) fn wallet_setup_back(root: Entity<Self>, id: &'static str) -> Button {
+        app_button(id, "Back").on_click(move |_event, window, cx| {
+            root.update(cx, |root, cx| root.back_to_wallet_setup_choice(window, cx));
+        })
+    }
+
+    fn wallet_setup_actions(
+        root: Entity<Self>,
+        back_id: &'static str,
+        action: Button,
+    ) -> DialogFooter {
+        DialogFooter::new().child(action_first(Self::wallet_setup_back(root, back_id), action))
     }
 }

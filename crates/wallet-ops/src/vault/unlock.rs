@@ -117,7 +117,7 @@ impl ViewUnlock {
             wire.source.is_none() || wire.status.is_none() || missing_display_order;
         let source = wire.source.unwrap_or_default();
         let missing_software_context = wire.software_context.is_none()
-            && !source.is_hardware_derived()
+            && source.is_software()
             && wire.hardware_descriptor.is_none()
             && wire.hardware_account.is_none();
         let metadata = WalletMetadataBundle {
@@ -131,6 +131,7 @@ impl ViewUnlock {
             hardware_account: wire.hardware_account,
             pending_create_new_chain_ids: wire.pending_create_new_chain_ids,
             software_context: wire.software_context,
+            proof_maintenance: wire.proof_maintenance,
         };
         if !missing_software_context {
             metadata.validate()?;

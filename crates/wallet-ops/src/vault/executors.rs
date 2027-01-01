@@ -967,7 +967,8 @@ impl ExecutorStore {
         {
             return Err(ExecutorStoreError::Unavailable);
         }
-        self.vault.validate_executor_source(&self.view)?;
+        self.view.require_spending_wallet()?;
+        self.vault.validate_view_source(&self.view)?;
         Ok(())
     }
 

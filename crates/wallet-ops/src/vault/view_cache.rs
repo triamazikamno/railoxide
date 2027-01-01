@@ -2,8 +2,8 @@ use super::{
     Arc, CacheKeys, DbStore, DeserializeOwned, DesktopEncryptedWalletCacheStore,
     DesktopViewSession, EncryptedRecord, HardwareProfileSession, Instant, KEY_LEN, Mutex,
     RailgunError, Serialize, U256, VaultError, ViewUnlock, ViewingKeyData, WalletCacheError,
-    WalletCacheKey, WalletChainMetadataBundle, WalletMeta, WalletUtxo, WalletViewBundle,
-    WasmModuleCacheKey, deserialize_wallet_utxo, serialize_wallet_utxo,
+    WalletCacheKey, WalletChainMetadataBundle, WalletMeta, WalletSource, WalletUtxo,
+    WalletViewBundle, WasmModuleCacheKey, deserialize_wallet_utxo, serialize_wallet_utxo,
     vault_error_from_wallet_cache, wallet_cache_counts, wallet_utxo_stable_identity,
 };
 use alloy::primitives::FixedBytes;
@@ -19,11 +19,19 @@ use sync_service::{
 
 impl DesktopViewSession {
     #[must_use]
-    pub fn from_bundle(wallet_id: String, bundle: &WalletViewBundle, view: ViewUnlock) -> Self {
+    pub(super) fn from_bundle(
+        wallet_id: String,
+        bundle: &WalletViewBundle,
+        view: ViewUnlock,
+        source: WalletSource,
+        proof_maintenance: bool,
+    ) -> Self {
         let private_view = view.clone_unlock();
         Self {
             session_identity: Arc::new(()),
             wallet_id,
+            source,
+            proof_maintenance: proof_maintenance.into(),
             derivation_index: bundle.derivation_index,
             spending_public_key: bundle.spending_public_key(),
             scan_keys: bundle.scan_keys(),
@@ -34,7 +42,7 @@ impl DesktopViewSession {
     }
 
     #[must_use]
-    pub fn from_hardware_bundle(
+    pub(super) fn from_hardware_bundle(
         wallet_id: String,
         bundle: &WalletViewBundle,
         view: ViewUnlock,
@@ -44,6 +52,8 @@ impl DesktopViewSession {
         Self {
             session_identity: Arc::new(()),
             wallet_id,
+            source: WalletSource::from_hardware_device_kind(hardware_profile_session.device_kind),
+            proof_maintenance: true.into(),
             derivation_index: bundle.derivation_index,
             spending_public_key: bundle.spending_public_key(),
             scan_keys: bundle.scan_keys(),
@@ -56,6 +66,27 @@ impl DesktopViewSession {
     #[must_use]
     pub fn wallet_id(&self) -> &str {
         &self.wallet_id
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> WalletSource {
+        self.source
+    }
+
+    #[must_use]
+    pub fn proof_maintenance_enabled(&self) -> bool {
+        self.source.supports_spending()
+            || self
+                .proof_maintenance
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub const fn require_spending_wallet(&self) -> Result<(), VaultError> {
+        if self.source.supports_spending() {
+            Ok(())
+        } else {
+            Err(VaultError::ViewOnly)
+        }
     }
 
     #[must_use]
@@ -96,6 +127,8 @@ impl DesktopViewSession {
         Self {
             session_identity: Arc::clone(&self.session_identity),
             wallet_id: self.wallet_id.clone(),
+            source: self.source,
+            proof_maintenance: self.proof_maintenance_enabled().into(),
             derivation_index: self.derivation_index,
             spending_public_key: self.spending_public_key,
             scan_keys: self.scan_keys,

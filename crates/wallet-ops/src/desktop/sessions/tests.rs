@@ -345,6 +345,7 @@ async fn offline_poi_data_reset_accepts_database_without_active_owners() {
 #[test]
 fn wallet_session_observation_keeps_ppoi_workflow_separate_from_snapshot() {
     let status = WalletPpoiWorkflowStatus {
+        unchecked: 6,
         awaiting_recovery: 5,
         awaiting_public_txid_data: 0,
         awaiting_poi_data: 0,

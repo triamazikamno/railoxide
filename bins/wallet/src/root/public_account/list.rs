@@ -652,7 +652,7 @@ impl WalletRoot {
                     .child(status.text_sm().whitespace_normal())
                     .child(refresh_controls),
             )
-            .when(!tron, |strip| {
+            .when(self.show_stealth_accounts(), |strip| {
                 strip.child(self.render_stealth_accounts_button(root, cx))
             })
     }
@@ -1137,23 +1137,7 @@ impl WalletRoot {
             rows = rows.children(self.inactive_balance_warning(root, &failed, cx));
         }
         if accounts.is_empty() {
-            let tron = self.tron_selected();
-            let none = self.listed_public_accounts().is_empty();
-            rows = rows.child(
-                app_muted_text(match (tron, none) {
-                    (false, true) => {
-                        "No Public accounts yet. Add a derived account or import a private key."
-                    }
-                    (true, true) => {
-                        "No Tron accounts yet. Add a derived account or import a private key."
-                    }
-                    (_, false) => "No Public accounts match these filters.",
-                })
-                .p_2()
-                .when(tron && none, |text| {
-                    text.debug_selector(|| "public-tron-empty".into())
-                }),
-            );
+            rows = rows.child(self.render_empty_public_accounts());
         } else if open {
             for (index, account) in accounts.iter().enumerate() {
                 rows = rows.child(self.render_public_account_row(

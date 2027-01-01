@@ -80,6 +80,8 @@ fn a_tron_send_the_endpoint_failed_to_take_ends_only_from_solidified_blocks(
         Root::new(wallet, window, cx)
     });
     let root = root.unwrap();
+    // A global import retains its own signing authority while monitoring a Private wallet.
+    root.update_in(cx, select_observer);
     let cases = [
         // No answer, then a solidified block includes it.
         (
@@ -140,15 +142,27 @@ fn selecting_an_evm_chain_stops_a_tron_send_only_before_its_handoff(cx: &mut Tes
         .build()
         .unwrap();
     let _entered = runtime.enter();
-    cx.update(gpui_component::init);
-    let mut root = None;
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let wallet = fixture_root(&path, &runtime, window, cx);
-        root = Some(wallet.clone());
-        Root::new(wallet, window, cx)
+    let (root, cx) = wallet_view_root(&path, &runtime, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1224.), gpui::px(900.)));
+    let (accounts, balances) = root.update_in(cx, |root, _, _| {
+        let ethereum = root.effective_chain_configs.get(1).unwrap().clone();
+        let balances = root.public_balance_snapshot.clone();
+        use_public_only_test_chains(root);
+        root.effective_chain_configs = root
+            .effective_chain_configs
+            .values()
+            .cloned()
+            .chain([ethereum])
+            .collect();
+        // Keep private sync offline when switching back to Ethereum.
+        root.chain_states.insert(
+            1,
+            ChainUtxoState::Loading {
+                progress: crate::root::chain_load::ChainSyncProgress::default(),
+            },
+        );
+        (root.public_accounts.clone(), balances)
     });
-    let root = root.unwrap();
-    root.update_in(cx, |root, _, _| use_public_only_test_chains(root));
     let accepted = || {
         Ok(wallet_ops::tron::http_api::TronBroadcast {
             accepted: true,
@@ -195,7 +209,7 @@ fn selecting_an_evm_chain_stops_a_tron_send_only_before_its_handoff(cx: &mut Tes
         root.stop_public_action_progress(cx);
         assert!(root.public_form.sending);
         assert!(!root.public_form.action_stopped);
-        root.select_chain(10, window, cx);
+        root.select_chain(1, window, cx);
         assert!(root.public_form.sending);
         assert_eq!(
             root.public_form
@@ -210,23 +224,12 @@ fn selecting_an_evm_chain_stops_a_tron_send_only_before_its_handoff(cx: &mut Tes
                 .refreshing_accounts(&scope)
                 .is_empty()
         );
-        // The EVM chain's Shield can't take the slot the handed-off send still owns.
-        let generation = root.public_form.action_generation;
-        root.submit_public_shield_from_form(window, cx);
-        assert!(root.public_form.sending);
-        assert_eq!(
-            root.public_form
-                .action_progress
-                .first()
-                .map(|step| step.status),
-            Some(PublicActionStepStatus::Pending)
-        );
-        assert_eq!(root.public_form.action_generation, generation);
     });
+    try_ethereum_actions_during_tron_send(&root, cx, accounts, balances);
     held.hold.store(false, SeqCst);
     drive_until(cx, &runtime, |cx| !sending(cx));
     root.update_in(cx, |root, window, cx| {
-        assert_eq!(root.selected_network, crate::root::SelectedNetwork::Evm(10));
+        assert_eq!(root.selected_network, crate::root::SelectedNetwork::Evm(1));
         let step = &root.public_form.action_progress[0];
         assert_eq!(step.status, PublicActionStepStatus::Done);
         assert!(step.tx_hash.is_some());
@@ -251,6 +254,43 @@ fn selecting_an_evm_chain_stops_a_tron_send_only_before_its_handoff(cx: &mut Tes
     drop(root);
     cx.run_until_parked();
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn try_ethereum_actions_during_tron_send(
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+    accounts: Vec<PublicAccountMetadata>,
+    balances: Option<Arc<PublicBalanceSnapshot>>,
+) {
+    use crate::root::public_action::PublicActionStepStatus;
+
+    root.update_in(cx, |root, window, cx| {
+        assert!(root.public_shield_session().is_ok());
+        // The EVM chain's Shield can't take the slot the handed-off send still owns.
+        let generation = root.public_form.action_generation;
+        root.submit_public_shield_from_form(window, cx);
+        assert!(root.public_form.sending);
+        assert_eq!(
+            root.public_form
+                .action_progress
+                .first()
+                .map(|step| step.status),
+            Some(PublicActionStepStatus::Pending)
+        );
+        assert_eq!(root.public_form.action_generation, generation);
+
+        // Opening the asset menu's Send switches the dialog away from its default Shield mode.
+        root.public_accounts = accounts;
+        root.public_balance_snapshot = balances;
+        root.reconcile_public_account_selection();
+        root.activate_public_focused_asset(window, cx);
+    });
+    cx.simulate_keystrokes("down down enter");
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.public_form.action_mode, PublicActionMode::Send);
+        assert!(root.public_form.action_task_abort_handle.is_some());
+    });
+    cx.simulate_keystrokes("escape");
 }
 
 #[gpui::test]

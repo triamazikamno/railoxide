@@ -111,6 +111,7 @@ impl WalletRootWidgets {
                 wallet_name_input,
                 add_wallet_password_input,
                 import_mnemonic_input,
+                viewing_key_import: None,
             },
             manage_wallet_label_input,
             hardware_wallet_creation: HardwareWalletCreation {

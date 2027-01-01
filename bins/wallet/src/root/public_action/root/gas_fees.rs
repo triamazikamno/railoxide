@@ -117,20 +117,25 @@ impl WalletRoot {
         cx.notify();
     }
 
+    fn can_refresh_public_action_quote(&self, mode: PublicActionMode) -> bool {
+        #[cfg(debug_assertions)]
+        if public_shield_ui_fixture().is_some() {
+            return false;
+        }
+        !self.public_action_in_flight()
+            && !self.public_form.gas_fee(mode).refreshing
+            && (mode != PublicActionMode::Shield || self.public_shield_session().is_ok())
+    }
+
     pub(in crate::root) fn refresh_public_action_gas_fee_quote(
         &mut self,
         action_mode: PublicActionMode,
         cx: &mut Context<'_, Self>,
     ) {
-        #[cfg(debug_assertions)]
-        if public_shield_ui_fixture().is_some() {
+        if !self.can_refresh_public_action_quote(action_mode) {
             return;
         }
-        let submitting = self.public_form.sending || self.public_form.shielding;
         let gas_fee = self.public_form.gas_fee_mut(action_mode);
-        if submitting || gas_fee.refreshing {
-            return;
-        }
         gas_fee.refresh_id = gas_fee.refresh_id.wrapping_add(1);
         gas_fee.refreshing = true;
         gas_fee.quote_error = None;

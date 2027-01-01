@@ -201,19 +201,13 @@ impl DesktopVaultStore {
         let view_bundle =
             super::WalletViewBundle::from_wallet_keys(railgun_derivation_index, &wallet);
         zeroize_wallet_keys(&mut wallet);
-        let metadata = WalletMetadataBundle {
-            wallet_uuid: context_wallet_uuid.to_owned(),
+        let metadata = passphrase_context_metadata(
+            base_profile,
+            context_wallet_uuid,
+            railgun_derivation_index,
             label,
-            derivation_index: railgun_derivation_index,
-            source: base_profile.source,
-            status: WalletStatus::Active,
             display_order,
-            hardware_descriptor: None,
-            hardware_account: None,
-            pending_create_new_chain_ids: std::collections::BTreeSet::new(),
-            software_context: Some(WalletSoftwareContext::passphrase(base_profile_uuid)),
-        };
-        metadata.validate()?;
+        )?;
         let public_account =
             initial_derived_public_account_from_seed(context_wallet_uuid, &seed, &public_accounts)?;
         let binding = SoftwareSeedSessionBinding::new(
@@ -419,14 +413,32 @@ impl DesktopVaultStore {
     }
 }
 
-fn validate_standard_base_profile(metadata: &WalletMetadataBundle) -> Result<(), VaultError> {
-    let Some(context) = metadata.software_context.as_ref() else {
-        return Err(VaultError::InvalidWalletMetadata);
+pub(super) fn passphrase_context_metadata(
+    base: &WalletMetadataBundle,
+    wallet_uuid: &str,
+    derivation_index: u32,
+    label: String,
+    display_order: u32,
+) -> Result<WalletMetadataBundle, VaultError> {
+    let metadata = WalletMetadataBundle {
+        wallet_uuid: wallet_uuid.to_owned(),
+        label,
+        derivation_index,
+        source: base.source,
+        status: WalletStatus::Active,
+        display_order,
+        hardware_descriptor: None,
+        hardware_account: None,
+        pending_create_new_chain_ids: std::collections::BTreeSet::new(),
+        software_context: Some(WalletSoftwareContext::passphrase(&base.wallet_uuid)),
+        proof_maintenance: false,
     };
-    if metadata.source.is_hardware_derived()
-        || context.kind != WalletSoftwareContextKind::Standard
-        || context.base_profile_uuid != metadata.wallet_uuid
-    {
+    metadata.validate()?;
+    Ok(metadata)
+}
+
+fn validate_standard_base_profile(metadata: &WalletMetadataBundle) -> Result<(), VaultError> {
+    if !metadata.is_standard_base_profile() {
         return Err(VaultError::InvalidWalletMetadata);
     }
     Ok(())

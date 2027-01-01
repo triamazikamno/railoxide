@@ -233,11 +233,11 @@ fn ppoi_state_details_use_concise_user_copy() {
         "Status not yet checked."
     );
     assert_eq!(
-        ppoi_row_state_detail_with_submission(UtxoPpoiState::Missing, false, None),
+        ppoi_row_state_detail_with_submission(UtxoPpoiState::Missing, false, None, true),
         "No proof has been submitted for this output yet. Retrying usually resolves it."
     );
     assert_eq!(
-        ppoi_row_state_detail_with_submission(UtxoPpoiState::Missing, false, Some(1)),
+        ppoi_row_state_detail_with_submission(UtxoPpoiState::Missing, false, Some(1), true),
         "Submission acknowledged; verification is pending."
     );
 }
@@ -270,14 +270,14 @@ fn global_sender_retry_requires_actionable_work() {
 #[test]
 fn ppoi_workflow_status_copy_tracks_automatic_and_actionable_states() {
     let healthy = wallet_ops::WalletPpoiWorkflowStatus::default();
-    assert_eq!(ppoi_workflow_status_title(healthy, false), None);
-    assert_eq!(ppoi_workflow_status_title(healthy, true), None);
+    assert_eq!(ppoi_workflow_status_title(healthy), None);
     assert_eq!(
         ppoi_workflow_status_detail(healthy),
         "Checking proofs from the sending wallet."
     );
 
     let pending = wallet_ops::WalletPpoiWorkflowStatus {
+        unchecked: 0,
         awaiting_recovery: 3,
         awaiting_public_txid_data: 0,
         awaiting_poi_data: 0,
@@ -289,12 +289,8 @@ fn ppoi_workflow_status_copy_tracks_automatic_and_actionable_states() {
         validation_revision: 0,
     };
     assert_eq!(
-        ppoi_workflow_status_title(pending, false),
+        ppoi_workflow_status_title(pending),
         Some("Outgoing proof recovery pending")
-    );
-    assert_eq!(
-        ppoi_workflow_status_title(pending, true),
-        Some("Recovering outgoing proofs…")
     );
     assert_eq!(
         ppoi_workflow_status_detail(pending),
@@ -306,7 +302,7 @@ fn ppoi_workflow_status_copy_tracks_automatic_and_actionable_states() {
         ..pending
     };
     assert_eq!(
-        ppoi_workflow_status_title(attention, false),
+        ppoi_workflow_status_title(attention),
         Some("PPOI submission needs attention")
     );
     let public_wait = wallet_ops::WalletPpoiWorkflowStatus {
@@ -315,7 +311,7 @@ fn ppoi_workflow_status_copy_tracks_automatic_and_actionable_states() {
         ..wallet_ops::WalletPpoiWorkflowStatus::default()
     };
     assert_eq!(
-        ppoi_workflow_status_title(public_wait, false),
+        ppoi_workflow_status_title(public_wait),
         Some("Waiting for public transaction proof data")
     );
     assert_eq!(
@@ -328,15 +324,15 @@ fn ppoi_workflow_status_copy_tracks_automatic_and_actionable_states() {
 #[test]
 fn spent_valid_ppoi_detail_is_historical_not_spendable() {
     assert_eq!(
-        ppoi_row_state_detail_with_submission(UtxoPpoiState::Valid, true, None),
+        ppoi_row_state_detail_with_submission(UtxoPpoiState::Valid, true, None, true),
         "Verified — already spent."
     );
     assert!(
-        !ppoi_row_state_detail_with_submission(UtxoPpoiState::Valid, true, None)
+        !ppoi_row_state_detail_with_submission(UtxoPpoiState::Valid, true, None, true)
             .contains("spendable")
     );
     assert!(
-        ppoi_row_state_detail_with_submission(UtxoPpoiState::Valid, false, None)
+        ppoi_row_state_detail_with_submission(UtxoPpoiState::Valid, false, None, true)
             .contains("spendable")
     );
 }

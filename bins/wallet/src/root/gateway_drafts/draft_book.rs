@@ -2,21 +2,35 @@
 use super::*;
 
 impl DraftRecord {
+    pub(super) fn set_private_picker(&mut self, view_id: String, open: bool, query: &str) {
+        if open {
+            let query = query.trim().to_ascii_lowercase();
+            if let Some(picker) = self
+                .picker
+                .as_mut()
+                .filter(|picker| picker.view_id == view_id)
+            {
+                picker.query = query;
+            } else {
+                self.picker = Some(private::PrivateDraftPicker::new(view_id, query));
+            }
+        } else if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.view_id == view_id)
+        {
+            self.picker = None;
+        }
+    }
+
     fn owns_execution(&self, execution: &GatewayDraftExecution) -> bool {
         self.execution
             .as_ref()
             .is_some_and(|owner| owner.same_execution(execution))
     }
 
-    fn owns_review(
-        &self,
-        wallet: &Arc<DesktopViewSession>,
-        generation: u64,
-        execution: &GatewayDraftExecution,
-    ) -> bool {
-        self.wallet_generation == generation
-            && Arc::ptr_eq(&self.wallet, wallet)
-            && self.owns_execution(execution)
+    fn owns_review(&self, execution: &GatewayDraftExecution) -> bool {
+        self.owns_execution(execution)
             && execution.generation().is_none()
             && execution.snapshot().status == GatewayDraftStatus::Attention
     }
@@ -135,8 +149,7 @@ impl GatewayDraftBook {
             record.view.draft_id == draft_id
                 && record.execution.is_none()
                 && revision > record.view.revision
-                && Arc::ptr_eq(wallet, &record.wallet)
-                && wallet_generation == record.wallet_generation
+                && record.matches_session(wallet, wallet_generation)
                 && std::mem::discriminant(&record.view.input) == std::mem::discriminant(&input)
         }) else {
             return false;
@@ -189,8 +202,7 @@ impl GatewayDraftBook {
         generation: u64,
     ) {
         for record in self.records.values_mut() {
-            if record.wallet_generation == generation
-                && Arc::ptr_eq(&record.wallet, previous)
+            if record.matches_session(previous, generation)
                 && record.execution.as_ref().is_some_and(|execution| {
                     execution.generation().is_some() || execution.has_review_approval()
                 })
@@ -214,10 +226,9 @@ impl GatewayDraftBook {
         execution: &GatewayDraftExecution,
     ) {
         if previous.is_same_wallet_session(refreshed)
-            && let Some(record) = self
-                .records
-                .values_mut()
-                .find(|record| record.owns_review(previous, generation, execution))
+            && let Some(record) = self.records.values_mut().find(|record| {
+                record.matches_session(previous, generation) && record.owns_review(execution)
+            })
         {
             record.wallet = refreshed.clone();
         }
@@ -239,12 +250,15 @@ impl GatewayDraftBook {
         &mut self,
         wallet: Option<&Arc<DesktopViewSession>>,
         generation: u64,
+        selected_chain: u64,
     ) {
         self.records.retain(|_, record| {
-            let keep = wallet.is_some_and(|wallet| Arc::ptr_eq(wallet, &record.wallet))
-                && generation == record.wallet_generation;
+            let keep = wallet.is_some_and(|wallet| record.matches_session(wallet, generation));
             if !keep {
                 retire_record(record);
+            } else if record.view.input.chain_id() != selected_chain {
+                // The extension drops the form on a chain switch and may never send Close.
+                record.picker = None;
             }
             keep
         });
@@ -279,12 +293,7 @@ impl GatewayDraftBook {
         let mut views: Vec<_> = self
             .records
             .values()
-            .filter(|record| {
-                root.view_session
-                    .as_ref()
-                    .is_some_and(|view| Arc::ptr_eq(view, &record.wallet))
-                    && root.active_wallet_generation == record.wallet_generation
-            })
+            .filter(|record| record.matches_wallet(root))
             .map(|record| {
                 let mut view = record.view.clone();
                 if let GatewayDraftPayload::Private(input) = &record.view.input {
@@ -371,13 +380,11 @@ impl WalletRoot {
         &self,
         execution: &GatewayDraftExecution,
     ) -> bool {
-        self.view_session.as_ref().is_some_and(|wallet| {
-            self.gateway
-                .drafts
-                .borrow()
-                .records
-                .values()
-                .any(|record| record.owns_review(wallet, self.active_wallet_generation, execution))
-        })
+        self.gateway
+            .drafts
+            .borrow()
+            .records
+            .values()
+            .any(|record| record.owns_review(execution) && record.accepts_action(self))
     }
 }

@@ -30,7 +30,7 @@ use super::super::{
     WalletRoot, labeled_field, new_masked_input, new_text_input, secondary_dialog_content_width,
     vault_ui::vault_dialog_body,
 };
-use super::{PendingSoftwareProfileOpenStage, VaultState, passphrase_open_action_is_eligible};
+use super::{PendingSoftwareProfileOpenStage, VaultState};
 
 pub(in crate::root) struct OpenPassphraseWalletAuthorizationUi {
     root: Entity<WalletRoot>,
@@ -303,16 +303,9 @@ impl WalletRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(eligible) = self
-            .wallet_metadata
-            .iter()
-            .find(|wallet| wallet.wallet_uuid == target_base_profile_uuid.as_ref())
-        else {
+        let Some(eligible) = self.passphrase_target(&target_base_profile_uuid) else {
             return;
         };
-        if !passphrase_open_action_is_eligible(Some(eligible)) {
-            return;
-        }
         let target_label: Arc<str> = Arc::from(eligible.label.clone());
         self.vault_error = None;
         OpenPassphraseWalletAuthorizationUi::open(

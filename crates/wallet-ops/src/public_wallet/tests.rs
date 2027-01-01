@@ -419,6 +419,29 @@ pub(super) fn public_action_request_parts() -> (
     (root_dir, db, store, view_session)
 }
 
+pub(super) fn global_payer_with_view_only_wallet(
+    store: &DesktopVaultStore,
+    spender: &DesktopViewSession,
+) -> (PublicAccountMetadata, Arc<DesktopViewSession>) {
+    let account = store
+        .import_public_account(
+            TEST_PASSWORD,
+            spender,
+            TEST_IMPORTED_PRIVATE_KEY,
+            None,
+            true,
+        )
+        .unwrap();
+    let key = store
+        .export_wallet_shareable_viewing_key(TEST_PASSWORD, spender.wallet_id())
+        .unwrap();
+    store
+        .import_viewing_key(TEST_PASSWORD, "observer", "Observer", &key, false)
+        .unwrap();
+    let observer = store.load_view_session(TEST_PASSWORD, "observer").unwrap();
+    (account, Arc::new(observer))
+}
+
 /// A chain-1 fee endpoint that reports `chain_id` to identity checks, estimates `estimate` gas
 /// or fails the estimate, and logs each method it receives.
 async fn logged_fee_endpoint(

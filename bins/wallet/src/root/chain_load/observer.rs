@@ -12,7 +12,7 @@ use super::super::utxo::should_focus_utxo_table;
 use super::super::{
     InitialCatchUpFingerprint, InitialSyncObservation, WalletRoot, format_report_chain,
 };
-use super::lifecycle::{InstalledObserverCompletion, InstalledObserverToken};
+use super::lifecycle::InstalledObserverToken;
 use super::status::syncing_progress;
 use super::{
     ChainProgressProjection, ChainSyncProgress, ChainUtxoState, WalletReadinessDisposition,
@@ -142,16 +142,19 @@ impl WalletRoot {
         cx: &Context<'_, Self>,
     ) {
         cx.spawn(async move |this, cx| {
-            Self::observe_chain_session(
+            let result = Self::observe_chain_session(
                 &this,
                 cx,
                 &scope,
                 previous_start_block,
                 result_rx,
                 &mut observer_cancel_rx,
-                observer_completed_tx,
             )
             .await;
+            match result {
+                Ok(()) => { let _ = observer_completed_tx.send(true); }
+                Err(error) => tracing::warn!(chain_id = scope.chain_id, %error, "failed to stop wallet sync observer"),
+            }
         })
         .detach();
     }
@@ -163,9 +166,7 @@ impl WalletRoot {
         previous_start_block: Option<u64>,
         result_rx: oneshot::Receiver<eyre::Result<WalletSession>>,
         observer_cancel_rx: &mut watch::Receiver<bool>,
-        observer_completed_tx: watch::Sender<bool>,
-    ) {
-        let _observer_completion = InstalledObserverCompletion(observer_completed_tx);
+    ) -> eyre::Result<()> {
         let chain_id = scope.chain_id;
         let session = match result_rx.await {
             Ok(Ok(session)) => Arc::new(session),
@@ -187,7 +188,7 @@ impl WalletRoot {
                         cx,
                     );
                 });
-                return;
+                return Ok(());
             }
             Err(error) => {
                 let _ = this.update(cx, |root, cx| {
@@ -199,7 +200,7 @@ impl WalletRoot {
                         cx,
                     );
                 });
-                return;
+                return Ok(());
             }
         };
 
@@ -209,10 +210,7 @@ impl WalletRoot {
             })
             .unwrap_or(false);
         if !is_current {
-            if let Err(error) = session.stop().await {
-                tracing::warn!(chain_id, %error, "failed to stop stale wallet sync session");
-            }
-            return;
+            return session.stop().await;
         }
 
         let mut observation_rx = session.observation_rx.clone();
@@ -243,16 +241,10 @@ impl WalletRoot {
             )
         });
         if !matches!(installed, Ok(true)) {
-            if let Err(error) = session.stop().await {
-                tracing::warn!(chain_id, %error, "failed to stop stale wallet sync session");
-            }
-            return;
+            return session.stop().await;
         }
         if matches!(initial_observation.readiness, WalletReadiness::Failed(_)) {
-            if let Err(error) = session.stop().await {
-                tracing::warn!(chain_id, %error, "failed to stop failed wallet sync session");
-            }
-            return;
+            return session.stop().await;
         }
         if initial_observation.readiness == WalletReadiness::Shutdown {
             let _ = this.update(cx, |root, _cx| {
@@ -263,7 +255,7 @@ impl WalletRoot {
                     &scope.observer_token,
                 );
             });
-            return;
+            return Ok(());
         }
 
         Self::observe_installed_chain_session(
@@ -278,7 +270,7 @@ impl WalletRoot {
             poi_artifact_cache_progress_rx,
             initial_ppoi_workflow_status,
         )
-        .await;
+        .await
     }
 
     fn fail_chain_load_startup(
@@ -479,8 +471,9 @@ impl WalletRoot {
             watch::Receiver<BTreeMap<u64, PoiArtifactCacheProgress>>,
         >,
         mut last_ppoi_workflow_status: WalletPpoiWorkflowStatus,
-    ) {
+    ) -> eyre::Result<()> {
         let chain_id = scope.chain_id;
+        let mut submissions = session.ppoi_submissions_rx.clone();
         loop {
             tokio::select! {
                 changed = observer_cancel_rx.changed() => {
@@ -493,43 +486,24 @@ impl WalletRoot {
                                 &scope.observer_token,
                             );
                         });
-                        if let Err(error) = session.stop().await {
-                            tracing::warn!(
-                                chain_id,
-                                %error,
-                                "failed to stop cancelled wallet sync observer session"
-                            );
-                        }
                         break;
                     }
                 }
                 changed = observation_rx.changed() => {
                     if changed.is_err() {
-                        let session_to_stop = this
-                            .update(cx, |root, cx| {
-                                root.transition_current_installed_observer_to_error(
-                                    scope.wallet_id.as_ref(),
-                                    scope.wallet_generation,
-                                    chain_id,
-                                    scope.lifecycle_generation,
-                                    scope.task_id,
-                                    &scope.observer_token,
-                                    None,
-                                    Arc::from("wallet session observation stream closed"),
-                                    cx,
-                                )
-                            })
-                            .ok()
-                            .flatten();
-                        if let Some(session_to_stop) = session_to_stop
-                            && let Err(error) = session_to_stop.stop().await
-                        {
-                            tracing::warn!(
+                        let _ = this.update(cx, |root, cx| {
+                            root.transition_current_installed_observer_to_error(
+                                scope.wallet_id.as_ref(),
+                                scope.wallet_generation,
                                 chain_id,
-                                %error,
-                                "failed to stop wallet sync session after observation stream closure"
+                                scope.lifecycle_generation,
+                                scope.task_id,
+                                &scope.observer_token,
+                                None,
+                                Arc::from("wallet session observation stream closed"),
+                                cx,
                             );
-                        }
+                        });
                         break;
                     }
                     let observation = observation_rx.borrow_and_update().clone();
@@ -544,27 +518,15 @@ impl WalletRoot {
                     );
                     let disposition = wallet_readiness_disposition(&observation.readiness);
                     if let WalletReadinessDisposition::Error(message) = &disposition {
-                        let session_to_stop = this
-                            .update(cx, |root, cx| {
-                                root.transition_chain_observer_to_error(
-                                    scope,
-                                    ppoi_workflow_status,
-                                    message,
-                                    validation_completed,
-                                    cx,
-                                )
-                            })
-                            .ok()
-                            .flatten();
-                        if let Some(session_to_stop) = session_to_stop
-                            && let Err(error) = session_to_stop.stop().await
-                        {
-                            tracing::warn!(
-                                chain_id,
-                                %error,
-                                "failed to stop terminal wallet sync session"
+                        let _ = this.update(cx, |root, cx| {
+                            root.transition_chain_observer_to_error(
+                                scope,
+                                ppoi_workflow_status,
+                                message,
+                                validation_completed,
+                                cx,
                             );
-                        }
+                        });
                         break;
                     }
                     let ready = matches!(disposition, WalletReadinessDisposition::Ready);
@@ -614,8 +576,13 @@ impl WalletRoot {
                     }
                 }
                 changed = async {
+                    // Both signals wake the current observer. Render reads the live count
+                    // from this session, including early unshields outside regular refresh.
                     match poi_refreshing_rx.as_mut() {
-                        Some(rx) => rx.changed().await,
+                        Some(rx) => tokio::select! {
+                            result = rx.changed() => result,
+                            result = submissions.changed() => result,
+                        },
                         None => std::future::pending().await,
                     }
                 } => {
@@ -655,9 +622,13 @@ impl WalletRoot {
             }
         }
 
+        // A stale update can win the race with cancellation. Retire this observer's
+        // own actor before acknowledging completion, regardless of which branch won.
+        let stop_result = session.stop().await;
         let _ = this.update(cx, |root, _cx| {
             root.finish_chain_load_startup(chain_id, scope.lifecycle_generation, scope.task_id);
         });
+        stop_result
     }
 
     fn transition_chain_observer_to_error(
@@ -667,8 +638,8 @@ impl WalletRoot {
         message: &Arc<str>,
         validation_completed: bool,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Arc<WalletSession>> {
-        let session = self.transition_current_installed_observer_to_error(
+    ) {
+        let transitioned = self.transition_current_installed_observer_to_error(
             scope.wallet_id.as_ref(),
             scope.wallet_generation,
             scope.chain_id,
@@ -679,11 +650,10 @@ impl WalletRoot {
             Arc::clone(message),
             cx,
         );
-        if session.is_some() && validation_completed {
+        if transitioned && validation_completed {
             self.pending_ppoi_validation_toast =
                 Some((Arc::clone(&scope.wallet_id), scope.wallet_generation));
         }
-        session
     }
 
     fn apply_chain_observation(
@@ -942,3 +912,6 @@ impl WalletRoot {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

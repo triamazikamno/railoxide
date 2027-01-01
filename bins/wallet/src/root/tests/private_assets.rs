@@ -558,12 +558,17 @@ fn private_pending_summary_surfaces_sender_recovery_without_assets() {
         &[],
         &snapshot,
         Vec::new(),
-        wallet_ops::WalletPpoiWorkflowStatus {
-            awaiting_recovery: 1,
-            awaiting_public_txid_data: 1,
-            ..wallet_ops::WalletPpoiWorkflowStatus::default()
+        crate::root::utxo::PpoiActivity {
+            workflow: wallet_ops::WalletPpoiWorkflowStatus {
+                awaiting_recovery: 1,
+                awaiting_public_txid_data: 1,
+                ..wallet_ops::WalletPpoiWorkflowStatus::default()
+            },
+            maintenance: true,
+            refreshing: false,
+            in_flight: 0,
         },
-        false,
+        true,
         None,
     )
     .expect("sender workflow summary");
@@ -572,6 +577,25 @@ fn private_pending_summary_surfaces_sender_recovery_without_assets() {
         private_pending_summary_title(&summary),
         "Waiting for public transaction proof data"
     );
+    for refreshing in [false, true] {
+        let paused = private_pending_summary_with_workflow(
+            &[],
+            &snapshot,
+            Vec::new(),
+            crate::root::utxo::PpoiActivity {
+                workflow: wallet_ops::WalletPpoiWorkflowStatus {
+                    unchecked: 1,
+                    ..wallet_ops::WalletPpoiWorkflowStatus::default()
+                },
+                maintenance: false,
+                refreshing,
+                in_flight: 0,
+            },
+            false,
+            None,
+        );
+        assert!(paused.is_none(), "unchecked history alone needs no banner");
+    }
 }
 
 #[test]

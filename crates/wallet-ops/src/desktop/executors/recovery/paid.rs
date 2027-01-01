@@ -22,7 +22,7 @@ use crate::desktop::{
     ApproximateTransactionShape, PUBLIC_BROADCASTER_FEE_ATTEMPTS, PublicBroadcasterDelivery,
     acquire_fee_candidates, approximate_public_broadcaster_gas, artifact_source,
     bounded_public_broadcaster_fee, buffered_gas_price_from_candidates,
-    effective_desktop_chain_config, estimate_public_broadcaster_fee_from_rpc_pool,
+    effective_desktop_chain_config, estimate_public_broadcaster_fee_from_rpc_pool, input_utxos,
     query_rpc_pool_for_route, submit_public_broadcaster_transaction,
     update_transaction_generation_stage,
 };
@@ -564,11 +564,7 @@ impl ExecutorOwner {
             .instrument(span.clone())
             .await
             .map_err(|error| private_fee_build_error(error, purpose))?;
-            let inputs = plan
-                .inputs
-                .iter()
-                .map(|input| input.utxo.clone())
-                .collect::<Vec<_>>();
+            let inputs = input_utxos(&plan.inputs);
             // Even simulation exposes a usable signed payload. Persist it first.
             let issued = trace_step(
                 "paid_issue",

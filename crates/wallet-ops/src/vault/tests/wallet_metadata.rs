@@ -27,3 +27,4 @@ struct ReleasedWalletMetadataWithoutContext {
 mod chains;
 mod creation_and_listing;
 mod management_and_deletion;
+mod view_only;

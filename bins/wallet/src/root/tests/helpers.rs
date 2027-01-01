@@ -319,6 +319,7 @@ pub(super) fn wallet_metadata(
     display_order: u32,
 ) -> WalletMetadataBundle {
     WalletMetadataBundle {
+        proof_maintenance: false,
         wallet_uuid: wallet_uuid.to_string(),
         label: label.to_string(),
         derivation_index: 0,
@@ -328,7 +329,8 @@ pub(super) fn wallet_metadata(
         hardware_descriptor: None,
         hardware_account: None,
         pending_create_new_chain_ids: BTreeSet::new(),
-        software_context: (!source.is_hardware_derived())
+        software_context: source
+            .is_software()
             .then(|| wallet_ops::vault::WalletSoftwareContext::standard(wallet_uuid)),
     }
 }

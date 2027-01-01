@@ -219,13 +219,68 @@ fn ready_wallet_status_text_is_hidden_for_all_ready_states() {
 }
 
 #[test]
-fn active_ppoi_hover_uses_exact_submission_copy() {
+fn passive_ppoi_reads_and_unchecked_history_are_not_submissions() {
+    use crate::root::utxo::PpoiActivity;
+
+    let activity = PpoiActivity {
+        workflow: WalletPpoiWorkflowStatus {
+            unchecked: 3,
+            ..WalletPpoiWorkflowStatus::default()
+        },
+        maintenance: false,
+        refreshing: true,
+        in_flight: 0,
+    };
+    let counts = WalletStatusCounts {
+        ppoi_workflow_status: activity.workflow,
+        ..WalletStatusCounts::default()
+    };
+    assert_eq!(counts.ppoi_status_count(), 0);
+    assert_eq!(counts.ppoi_attention_count(), 0);
     assert_eq!(
-        ppoi_hover_heading(PresenceStatus::Active, None, true),
+        ppoi_presence_status(false, true, false, None, counts),
+        PresenceStatus::Healthy
+    );
+    assert_eq!(
+        ppoi_hover_heading(PresenceStatus::Active, None, activity),
+        "Checking PPOI status…"
+    );
+    assert!(
+        !ppoi_hover_detail(PresenceStatus::Active, None, activity)
+            .unwrap()
+            .contains("Submitting")
+    );
+    assert_eq!(
+        activity.expanded_detail().as_deref(),
+        activity.monitoring_detail()
+    );
+
+    // A queued proof may be waiting on a status read or pacing.
+    let queued = PpoiActivity {
+        workflow: WalletPpoiWorkflowStatus {
+            awaiting_submission: 3,
+            ..WalletPpoiWorkflowStatus::default()
+        },
+        maintenance: true,
+        ..activity
+    };
+    assert_eq!(
+        ppoi_hover_heading(PresenceStatus::Active, None, queued),
+        "Checking PPOI status…"
+    );
+    // An early unshield runs outside the regular job with no durable pending outputs.
+    let submitting = PpoiActivity {
+        workflow: WalletPpoiWorkflowStatus::default(),
+        maintenance: true,
+        refreshing: false,
+        in_flight: 1,
+    };
+    assert_eq!(
+        ppoi_hover_heading(PresenceStatus::Active, None, submitting),
         "Submitting PPOIs…"
     );
     assert_eq!(
-        ppoi_hover_detail(PresenceStatus::Active, None, true),
-        Some("Submitting sender-created contexts and checking owned private-output PPOI status.")
+        ppoi_hover_detail(PresenceStatus::Active, None, submitting),
+        Some("Sending proofs for this wallet's private transactions.")
     );
 }

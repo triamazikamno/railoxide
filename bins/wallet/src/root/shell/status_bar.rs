@@ -80,9 +80,10 @@ impl WalletRoot {
         &self,
         state: &ChainUtxoState,
         counts: WalletStatusCounts,
+        activity: crate::root::utxo::PpoiActivity,
     ) -> PresenceStatus {
         ppoi_presence_status(
-            state.poi_refreshing(),
+            activity.refreshing || activity.submitting(),
             state.poi_refresh_session().is_some(),
             self.poi_read_source.is_indexed_artifacts(),
             self.selected_chain_poi_artifact_progress(),
@@ -114,22 +115,24 @@ impl WalletRoot {
         counts: WalletStatusCounts,
         dialog_open: bool,
     ) -> Vec<gpui::AnyElement> {
-        let ppoi_status = self.ppoi_status_for_state(state, counts);
+        let activity = self.ppoi_activity(Some(state));
+        let ppoi_status = self.ppoi_status_for_state(state, counts, activity);
         let balances_status = self.balances_status_for_state(state);
         let mut chips = Vec::new();
 
+        let ppoi_label = activity.short_title();
         if counts.ppoi_status_count() > 0 {
             chips.push(Self::render_ppoi_status_indicator(
                 root,
                 ppoi_status,
                 counts,
-                "PPOI",
+                ppoi_label,
                 dialog_open,
             ));
         } else {
             chips.push(
                 render_ppoi_status_hover_target(root, "wallet-status-ppoi")
-                    .child(status_presence_text("PPOI", ppoi_status))
+                    .child(status_presence_text(ppoi_label, ppoi_status))
                     .into_any_element(),
             );
         }

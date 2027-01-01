@@ -139,6 +139,21 @@ pub(super) fn centered_message(message: impl Into<SharedString>) -> gpui::Div {
         .child(message)
 }
 
+/// Capture the returned entity in the dialog builder. Programmatic dismissal drops
+/// the builder without running `on_close`.
+pub(super) fn dialog_lifetime(
+    window: &Window,
+    cx: &mut App,
+    cleanup: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> gpui::Entity<()> {
+    use gpui::AppContext as _;
+
+    cx.new(|cx| {
+        cx.on_release_in(window, move |(), window, cx| cleanup(window, cx))
+            .detach();
+    })
+}
+
 pub(super) fn secondary_dialog_content_width(dialog_width: Pixels) -> Pixels {
     (dialog_width - DIALOG_CONTENT_HORIZONTAL_INSET).max(px(0.0))
 }

@@ -15,6 +15,7 @@ pub(in crate::root) enum WalletSetupMode {
     Choose,
     GeneratedReview,
     Import,
+    ViewOnly,
     #[allow(dead_code)]
     Hardware(HardwareDeviceKind),
 }

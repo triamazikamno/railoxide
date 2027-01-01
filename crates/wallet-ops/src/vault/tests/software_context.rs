@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 const PASSPHRASE: &str = "TREZOR";
 const CONTEXT_WALLET_ID: &str = "70617373706872617373652d636f6e74";
 
-fn add_passphrase_context(
+pub(super) fn add_passphrase_context(
     store: &DesktopVaultStore,
     db: &DbStore,
     base_profile_uuid: &str,

@@ -90,12 +90,12 @@ fn hardware_derived_wallet_stores_view_and_descriptor_without_spend_entropy() {
         Err(VaultError::HardwareWalletViewRequiresDevice)
     ));
     let view_session = load_test_hardware_view_session(&store, wallet_id, &descriptor);
-    assert!(matches!(
-        store
-            .wallet_spend_source_for_session(&view_session, wallet_id)
-            .expect("spend source"),
-        WalletSpendSource::HardwareDerived(found) if found == descriptor
-    ));
+    assert!(view_session.proof_maintenance_enabled());
+    view_session
+        .hardware_profile_session()
+        .expect("hardware profile")
+        .verify_descriptor(&descriptor)
+        .expect("hardware review must accept the stored descriptor");
     let mut grant = store
         .create_spend_grant(TEST_PASSWORD)
         .expect("create grant");

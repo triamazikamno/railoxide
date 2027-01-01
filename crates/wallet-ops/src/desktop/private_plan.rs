@@ -78,6 +78,10 @@ pub(super) enum DesktopUnshieldPreparedPlan {
     Composite(CompositeUnshieldPlan),
 }
 
+pub(super) fn input_utxos(inputs: &[railgun_wallet::tx::InputWitness]) -> Vec<Utxo> {
+    inputs.iter().map(|input| input.utxo.clone()).collect()
+}
+
 impl DesktopUnshieldPreparedPlan {
     pub(super) fn chunks(&self) -> &[TransactionPlanChunk] {
         match self {
@@ -88,8 +92,8 @@ impl DesktopUnshieldPreparedPlan {
 
     pub(super) fn input_utxos(&self) -> Vec<Utxo> {
         match self {
-            Self::Single(plan) => plan.inputs.iter().map(|input| input.utxo.clone()).collect(),
-            Self::Composite(plan) => plan.inputs.iter().map(|input| input.utxo.clone()).collect(),
+            Self::Single(plan) => input_utxos(&plan.inputs),
+            Self::Composite(plan) => input_utxos(&plan.inputs),
         }
     }
 

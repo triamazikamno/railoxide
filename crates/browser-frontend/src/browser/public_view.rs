@@ -192,6 +192,36 @@ pub(super) struct HomeForm {
     _subscriptions: Vec<Subscription>,
 }
 
+impl HomeForm {
+    pub(super) fn network_selector(&self) -> Select<ChainSelectItems> {
+        chain_select(&self.chain).small().w_full()
+    }
+
+    fn account_selector(&self, active: Option<&ConnectAccount>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Select::new(&self.account)
+                        .w_full()
+                        .h_16()
+                        .placeholder("Choose public account")
+                        .accessibility_label("Public account")
+                        .search_placeholder("Search accounts"),
+                ),
+            )
+            .when_some(active, |this, account| {
+                this.child(
+                    Clipboard::new("copy-home-address")
+                        .value(account.address.clone())
+                        .tooltip("Copy address"),
+                )
+            })
+    }
+}
+
 pub(super) struct AccountPicker {
     list: Entity<ListState<PickerList>>,
     _subscription: Subscription,
@@ -300,6 +330,16 @@ impl ListDelegate for PickerList {
 }
 
 impl GatewayView {
+    pub(super) fn shield_unavailable_reason(&self) -> Option<&'static str> {
+        if !self.selected_chain_has_railgun() {
+            Some("Shield is unavailable on public-only chains")
+        } else if self.private_view.supported && !self.private_view.actions_supported {
+            Some(railgun_ui::VIEW_ONLY_SHIELD_UNAVAILABLE)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn selected_chain_has_railgun(&self) -> bool {
         self.chains
             .iter()
@@ -547,37 +587,19 @@ impl GatewayView {
         }
         if self.accounts.is_empty() {
             return body
+                .children(self.home_form.as_ref().map(HomeForm::network_selector))
                 .child(note("No public accounts in the active wallet."))
                 .child(summon_desktop_button());
         }
         let Some(form) = &self.home_form else {
             return body.child(note("Waiting for desktop account data."));
         };
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Select::new(&form.account)
-                            .w_full()
-                            .h_16()
-                            .placeholder("Choose public account")
-                            .accessibility_label("Public account")
-                            .search_placeholder("Search accounts"),
-                    ),
-                )
-                .when_some(self.active_account(), |this, account| {
-                    this.child(
-                        Clipboard::new("copy-home-address")
-                            .value(account.address.clone())
-                            .tooltip("Copy address"),
-                    )
-                }),
-        );
-        let Some(account) = self.active_account() else {
-            return body.child(note("Choose an active public account to see its balances."));
+        let account = self.active_account();
+        body = body.child(form.account_selector(account));
+        let Some(account) = account else {
+            return body
+                .child(form.network_selector())
+                .child(note("Choose an active public account to see its balances."));
         };
         let balances = self.public_view.balances(&account.uuid);
         body = body
@@ -588,9 +610,7 @@ impl GatewayView {
                     .to_owned(),
                 "Public balance",
                 rgb(theme::TEXT).into(),
-                ui::wallet_balance::wallet_balance_network(
-                    chain_select(&form.chain).small().w_full(),
-                ),
+                ui::wallet_balance::wallet_balance_network(form.network_selector()),
             ))
             .child(
                 div()
@@ -601,10 +621,10 @@ impl GatewayView {
                             .icon(Icon::empty().path("ui/icons/shield.svg").small())
                             .disabled(
                                 !self.public_view.drafts_supported
-                                    || !self.selected_chain_has_railgun(),
+                                    || self.shield_unavailable_reason().is_some(),
                             )
-                            .when(!self.selected_chain_has_railgun(), |button| {
-                                button.tooltip("Shield is unavailable on public-only chains")
+                            .when_some(self.shield_unavailable_reason(), |button, reason| {
+                                button.tooltip(reason)
                             })
                             .primary()
                             .flex_1()

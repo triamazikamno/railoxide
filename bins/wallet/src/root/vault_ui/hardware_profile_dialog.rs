@@ -27,9 +27,7 @@ impl WalletRoot {
             body = body.child(error);
         }
 
-        body.child(
-            app_input(&self.vault_inputs.wallet_name_input).disabled(self.hardware_wallet_creation.in_progress),
-        )
+        body.child(self.wallet_name_field(self.hardware_wallet_creation.in_progress))
         .when(
             matches!(self.vault_state, VaultState::ViewUnlocked),
             |this| {
@@ -94,17 +92,10 @@ impl WalletRoot {
                 });
             }),
         )
-        .child(
-            app_button("back-hardware-wallet", "Back")
-                .ghost()
-                .w_full()
-                .disabled(self.hardware_wallet_creation.in_progress)
-                .on_click(move |_event, window, cx| {
-                    back_root.update(cx, |root, cx| {
-                        root.back_to_wallet_setup_choice(window, cx);
-                    });
-                }),
-        )
+        .child(DialogFooter::new().child(
+            Self::wallet_setup_back(back_root, "back-hardware-wallet")
+                .disabled(self.hardware_wallet_creation.in_progress),
+        ))
         .into_any_element()
     }
 

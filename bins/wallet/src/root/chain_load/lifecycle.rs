@@ -76,14 +76,6 @@ pub(in crate::root) struct InstalledObserverTaskRegistration {
     pub(in crate::root) completed_tx: watch::Sender<bool>,
 }
 
-pub(super) struct InstalledObserverCompletion(pub(super) watch::Sender<bool>);
-
-impl Drop for InstalledObserverCompletion {
-    fn drop(&mut self) {
-        let _ = self.0.send(true);
-    }
-}
-
 pub(in crate::root) struct WalletSyncLifecycleCleanup {
     startup_tasks: Vec<WalletSyncStartupTask>,
     wallet_tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -133,7 +125,7 @@ impl WalletSyncLifecycle {
         }
     }
 
-    fn current_generation(&self) -> u64 {
+    pub(in crate::root) fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
@@ -359,6 +351,42 @@ impl WalletSyncLifecycleCleanup {
         WalletSyncLifecycleCleanupTask { completed_rx }
     }
 
+    async fn stop_observers(observers: Vec<InstalledObserverControl>) -> usize {
+        let observer_count = observers.len();
+        let observer_cleanup_started_at = Instant::now();
+        tracing::debug!(
+            observer_count,
+            "wallet sync cleanup cancelling installed observers"
+        );
+        let mut completed_observer_count = 0;
+        for (observer_index, mut observer) in observers.into_iter().enumerate() {
+            let _ = observer.cancel_tx.send(true);
+            while !*observer.completed_rx.borrow() {
+                tracing::debug!(
+                    observer_index = observer_index + 1,
+                    observer_count,
+                    elapsed_ms = observer_cleanup_started_at.elapsed().as_millis(),
+                    "wallet sync cleanup waiting for installed observer"
+                );
+                if observer.completed_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            if *observer.completed_rx.borrow() {
+                completed_observer_count += 1;
+            }
+        }
+        tracing::debug!(
+            observer_count,
+            completed_observer_count,
+            elapsed_ms = observer_cleanup_started_at.elapsed().as_millis(),
+            "wallet sync cleanup installed observers cancelled"
+        );
+
+        // A failed stop or dropped observer is not a retirement acknowledgement.
+        observer_count - completed_observer_count
+    }
+
     async fn shutdown_inner(self) -> WalletSyncLifecycleCleanupReport {
         for task in &self.startup_tasks {
             task.join.abort();
@@ -395,36 +423,7 @@ impl WalletSyncLifecycleCleanup {
             }
         }
 
-        let observer_count = self.installed_observers.len();
-        let observer_cleanup_started_at = Instant::now();
-        tracing::debug!(
-            observer_count,
-            "wallet sync cleanup cancelling installed observers"
-        );
-        let mut completed_observer_count = 0;
-        for (observer_index, mut observer) in self.installed_observers.into_iter().enumerate() {
-            let _ = observer.cancel_tx.send(true);
-            while !*observer.completed_rx.borrow() {
-                tracing::debug!(
-                    observer_index = observer_index + 1,
-                    observer_count,
-                    elapsed_ms = observer_cleanup_started_at.elapsed().as_millis(),
-                    "wallet sync cleanup waiting for installed observer"
-                );
-                if observer.completed_rx.changed().await.is_err() {
-                    break;
-                }
-            }
-            if *observer.completed_rx.borrow() {
-                completed_observer_count += 1;
-            }
-        }
-        tracing::debug!(
-            observer_count,
-            completed_observer_count,
-            elapsed_ms = observer_cleanup_started_at.elapsed().as_millis(),
-            "wallet sync cleanup installed observers cancelled"
-        );
+        failed_startup_tasks += Self::stop_observers(self.installed_observers).await;
 
         let shut_down_session_store = if let Some(store) = self
             .session_store
@@ -523,17 +522,25 @@ impl WalletSyncLifecycleCleanupWaitGroup {
     }
 
     async fn wait(self) -> Result<WalletSyncLifecycleCleanupReport, String> {
-        if let Some(cleanup) = self.public_transactions {
-            cleanup.wait().await?;
-        }
+        let mut error = if let Some(cleanup) = self.public_transactions {
+            cleanup.wait().await.err()
+        } else {
+            None
+        };
         let mut combined = WalletSyncLifecycleCleanupReport::default();
         for task in self.tasks {
-            let report = task.wait().await?;
+            let report = match task.wait().await {
+                Ok(report) => report,
+                Err(failure) => {
+                    error.get_or_insert(failure);
+                    continue;
+                }
+            };
             combined.stopped_startup_tasks += report.stopped_startup_tasks;
             combined.failed_startup_tasks += report.failed_startup_tasks;
             combined.shut_down_session_store |= report.shut_down_session_store;
         }
-        Ok(combined)
+        error.map_or(Ok(combined), Err)
     }
 }
 

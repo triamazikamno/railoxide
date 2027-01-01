@@ -59,7 +59,7 @@ impl SwitchPhase {
 impl WalletRoot {
     fn gateway_switch_source_is_current(&self, request: &GatewayWalletSwitchRequest) -> bool {
         self.gateway.handle.is_some()
-            && self.manage_wallets.deleting_wallet_id.is_none()
+            && self.root_replacement_is_allowed()
             && self.gateway.desktop_state.as_ref().is_some_and(|state| {
                 let (wallet, generation, _) = &*state.borrow();
                 request.source_is_current(wallet, *generation)

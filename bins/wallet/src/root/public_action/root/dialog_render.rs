@@ -132,7 +132,7 @@ impl WalletRoot {
                 .child(ui::controls::public_action_mode_group(
                     "wallet-public-action-mode-toggle",
                     mode == PublicActionMode::Shield,
-                    submitting || !self.selected_chain_has_railgun(),
+                    submitting || self.public_shield_session().is_err(),
                     move |shield, window, cx| {
                         let mode = if *shield {
                             PublicActionMode::Shield
@@ -144,10 +144,8 @@ impl WalletRoot {
                         });
                     },
                 ))
-                .when(!self.selected_chain_has_railgun(), |content| {
-                    content.child(app_muted_text(
-                        "Shield is unavailable: this chain has no Railgun deployment.",
-                    ))
+                .when_some(self.public_shield_session().err(), |content, reason| {
+                    content.child(app_muted_text(reason).whitespace_normal())
                 })
         });
 

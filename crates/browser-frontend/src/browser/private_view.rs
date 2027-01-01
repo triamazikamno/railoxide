@@ -135,6 +135,17 @@ impl PrivateView {
             .iter()
             .find(|wallet| Some(&wallet.wallet_id) == self.selected_wallet_choice.as_ref())
     }
+
+    fn empty_message(&self) -> Option<&'static str> {
+        if self.wallet().is_none() || self.state != "ready" || !self.assets.is_empty() {
+            return None;
+        }
+        Some(if self.actions_supported {
+            "No private assets on this network. Receive private funds, or use Shield from Public to move funds into this wallet."
+        } else {
+            "No private assets on this network. Use Receive to share your private address."
+        })
+    }
 }
 
 pub(super) struct PrivateForm {
@@ -357,11 +368,9 @@ impl GatewayView {
                     .flex()
                     .flex_col()
                     .child(ui::wallet_balance::wallet_balance_network(
-                        div().w_full().children(
-                            self.home_form
-                                .as_ref()
-                                .map(|form| chain_select(&form.chain).small().w_full()),
-                        ),
+                        div()
+                            .w_full()
+                            .children(self.home_form.as_ref().map(HomeForm::network_selector)),
                     ))
                     .child(self.render_private_sync()),
             ))
@@ -403,8 +412,12 @@ impl GatewayView {
                     .justify_start(),
             );
         }
-        if view.wallet().is_some() && view.state == "ready" && view.assets.is_empty() {
-            body = body.child(ui::private_assets::private_message("No private assets on this network. Receive private funds, or use Shield from Public to move funds into this wallet.", None).h_auto().justify_start());
+        if let Some(message) = view.empty_message() {
+            body = body.child(
+                ui::private_assets::private_message(message, None)
+                    .h_auto()
+                    .justify_start(),
+            );
         }
         if let Some(pending) = &view.pending {
             body = body.child(ui::private_assets::private_pending_status(
@@ -419,46 +432,55 @@ impl GatewayView {
                     ),
             ));
         }
-        body = body.children(view.assets.iter().map(|asset| {
-            let asset_id = asset.id.clone();
-            let row = ui::private_assets::PrivateAssetRow {
-                compact: true,
-                label: asset.symbol.clone().into(),
-                icon: asset
-                    .icon
-                    .clone()
-                    .map(|path| SharedString::from(path).into()),
-                primary: asset.usd.as_ref().unwrap_or(&asset.amount).clone().into(),
-                secondary: asset
-                    .usd
-                    .as_ref()
-                    .map(|_| format!("{} {}", asset.amount, asset.symbol).into()),
-                pending_verification: asset.pending_verification.clone().map(Into::into),
-                pending_incoming: asset.pending_incoming.clone().map(Into::into),
-                pending_outgoing: asset.pending_outgoing.clone().map(Into::into),
-                actions: None,
-            }
-            .into_div();
-            app_button_base(SharedString::from(format!(
-                "private-send-asset-{}",
-                asset.id
-            )))
-            .disabled(!view.actions_supported)
-            .ghost()
-            .w_full()
-            .h_auto()
-            .accessibility_label(format!("Send {}", asset.symbol))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_private_draft("private_send", Some(asset_id.clone()), window, cx);
-            }))
-            .child(row)
-        }));
+        body = body.children(
+            view.assets
+                .iter()
+                .map(|asset| self.render_private_asset(asset, cx)),
+        );
         body.child(
             div()
                 .mt_auto()
                 .pt_2()
                 .child(summon_desktop_button().ghost().small()),
         )
+    }
+
+    fn render_private_asset(&self, asset: &PrivateAsset, cx: &Context<'_, Self>) -> AnyElement {
+        let row = ui::private_assets::PrivateAssetRow {
+            compact: true,
+            label: asset.symbol.clone().into(),
+            icon: asset
+                .icon
+                .clone()
+                .map(|path| SharedString::from(path).into()),
+            primary: asset.usd.as_ref().unwrap_or(&asset.amount).clone().into(),
+            secondary: asset
+                .usd
+                .as_ref()
+                .map(|_| format!("{} {}", asset.amount, asset.symbol).into()),
+            pending_verification: asset.pending_verification.clone().map(Into::into),
+            pending_incoming: asset.pending_incoming.clone().map(Into::into),
+            pending_outgoing: asset.pending_outgoing.clone().map(Into::into),
+            actions: None,
+        }
+        .into_div();
+        if !self.private_view.actions_supported {
+            return row.into_any_element();
+        }
+        let asset_id = asset.id.clone();
+        app_button_base(SharedString::from(format!(
+            "private-send-asset-{}",
+            asset.id
+        )))
+        .ghost()
+        .w_full()
+        .h_auto()
+        .accessibility_label(format!("Send {}", asset.symbol))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_private_draft("private_send", Some(asset_id.clone()), window, cx);
+        }))
+        .child(row)
+        .into_any_element()
     }
 
     fn open_private_receive(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

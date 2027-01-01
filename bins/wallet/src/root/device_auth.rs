@@ -35,7 +35,9 @@ use wallet_ops::vault::{DesktopVaultStore, DeviceAuthStatus, VaultError};
 use zeroize::Zeroizing;
 
 use super::actions::DEVICE_AUTH_BUTTON_KEY_CONTEXT;
-use super::{VaultState, WalletRoot, new_masked_input, secondary_dialog_content_width};
+use super::{
+    VaultState, WalletRoot, WalletSetupMode, new_masked_input, secondary_dialog_content_width,
+};
 use crate::assets::RailgunActionIcon;
 
 const ENABLE_DEVICE_AUTH_DIALOG_WIDTH: Pixels = px(420.0);
@@ -110,6 +112,23 @@ pub(in crate::root) enum DeviceAuthPassword {
     /// The prompt was dismissed; leave the form as it was.
     Cancelled,
     Failed(Arc<str>),
+}
+
+struct AddWalletAuth {
+    lease: Weak<Cell<bool>>,
+    generation: u64,
+    target: AddWalletAuthTarget,
+}
+
+#[derive(PartialEq, Eq)]
+enum AddWalletAuthTarget {
+    PasswordField,
+    ViewingKey {
+        input: gpui::EntityId,
+        address: String,
+        label: String,
+        proof_maintenance: bool,
+    },
 }
 
 impl DeviceAuthPrompt {
@@ -422,8 +441,38 @@ impl WalletRoot {
         }
     }
 
-    /// Authenticates the add-wallet password field. The user still
-    /// picks the action, such as confirming a saved recovery phrase.
+    // Only the previewed viewing-key import is ready to submit. Other flows
+    // still require a choice, such as confirming a saved recovery phrase.
+    fn add_wallet_auth_target(&self, cx: &App) -> Option<AddWalletAuthTarget> {
+        if self.wallet_setup_mode != WalletSetupMode::ViewOnly {
+            return Some(AddWalletAuthTarget::PasswordField);
+        }
+        let form = self.vault_inputs.viewing_key_import.as_ref()?;
+        Some(AddWalletAuthTarget::ViewingKey {
+            input: form.input.entity_id(),
+            address: form.address()?.to_owned(),
+            label: self
+                .vault_inputs
+                .wallet_name_input
+                .read(cx)
+                .value()
+                .to_string(),
+            proof_maintenance: form.proof_maintenance,
+        })
+    }
+
+    fn begin_add_wallet_auth(&mut self, cx: &mut Context<'_, Self>) -> Option<AddWalletAuth> {
+        let target = self.add_wallet_auth_target(cx)?;
+        self.device_auth.in_progress = true;
+        self.vault_error = None;
+        cx.notify();
+        Some(AddWalletAuth {
+            lease: self.add_wallet_dialog_lease.clone(),
+            generation: self.active_wallet_generation,
+            target,
+        })
+    }
+
     pub(in crate::root) fn authorize_add_wallet_with_device_auth(
         &mut self,
         method: DeviceAuthMethod,
@@ -442,26 +491,23 @@ impl WalletRoot {
             cx.notify();
             return;
         };
-        self.device_auth.in_progress = true;
-        self.vault_error = None;
-        let lease = self.add_wallet_dialog_lease.clone();
-        let generation = self.active_wallet_generation;
-        cx.notify();
+        let Some(auth) = self.begin_add_wallet_auth(cx) else {
+            return;
+        };
         prompt.run(
             method,
             DEVICE_AUTH_REASON_ADD_WALLET,
             window,
             cx,
             move |root, outcome, window, cx| {
-                root.finish_add_wallet_device_auth(&lease, generation, outcome, window, cx);
+                root.finish_add_wallet_device_auth(&auth, outcome, window, cx);
             },
         );
     }
 
     fn finish_add_wallet_device_auth(
         &mut self,
-        lease: &Weak<Cell<bool>>,
-        generation: u64,
+        auth: &AddWalletAuth,
         outcome: DeviceAuthPassword,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -471,10 +517,14 @@ impl WalletRoot {
             self.refresh_device_auth_status();
         }
         cx.notify();
-        if !lease.upgrade().is_some_and(|open| open.get())
-            || self.active_wallet_generation != generation
+        if !auth.lease.upgrade().is_some_and(|open| open.get())
+            || self.active_wallet_generation != auth.generation
             || !matches!(self.vault_state, VaultState::ViewUnlocked)
         {
+            return;
+        }
+        // The user can edit the import or go Back while the OS prompt is open.
+        if self.add_wallet_auth_target(cx).as_ref() != Some(&auth.target) {
             return;
         }
         match outcome {
@@ -483,6 +533,10 @@ impl WalletRoot {
                     .add_wallet_password_input
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.add_wallet_device_auth_password = Some(password);
+                if matches!(auth.target, AddWalletAuthTarget::ViewingKey { .. }) {
+                    self.confirm_viewing_key_import(window, cx);
+                    self.add_wallet_device_auth_password = None;
+                }
             }
             DeviceAuthPassword::Cancelled => {}
             DeviceAuthPassword::Failed(message) => {

@@ -153,7 +153,7 @@ impl WalletRoot {
         let root = cx.entity();
         // A Tron asset offers Send alone.
         let tron = self.tron_selected();
-        let shield = !tron && self.selected_chain_has_railgun();
+        let shield = !tron && self.public_shield_session().is_ok();
         let chain = self
             .effective_chain_configs
             .get(self.last_evm_chain)
@@ -220,8 +220,7 @@ impl WalletRoot {
                                 return;
                             }
                             root.open_public_action_dialog(uuid.clone(), asset, window, cx);
-                            root.public_form.action_mode = mode;
-                            root.refresh_public_action_gas_fee_quote(mode, cx);
+                            root.set_public_action_mode(mode, window, cx);
                             cx.notify();
                         });
                     },

@@ -2,6 +2,27 @@
 use super::*;
 
 impl WalletRoot {
+    pub(super) fn show_stealth_accounts(&self) -> bool {
+        !self.tron_selected() && self.has_spending_wallet()
+    }
+
+    pub(super) fn render_empty_public_accounts(&self) -> impl IntoElement {
+        let none = self.listed_public_accounts().is_empty();
+        let tron = self.tron_selected();
+        let message = if !none {
+            "No Public accounts match these filters."
+        } else if !self.has_spending_wallet() {
+            "No global accounts. Select a spending wallet to add or import an account."
+        } else if tron {
+            "No Tron accounts yet. Add a derived account or import a private key."
+        } else {
+            "No Public accounts yet. Add a derived account or import a private key."
+        };
+        app_muted_text(message).p_2().when(tron && none, |text| {
+            text.debug_selector(|| "public-tron-empty".into())
+        })
+    }
+
     pub(in crate::root) fn render_public_wallet_body(
         &self,
         root: &Entity<Self>,
@@ -9,7 +30,7 @@ impl WalletRoot {
         cx: &gpui::App,
     ) -> gpui::AnyElement {
         // With Tron selected the same list shows Tron accounts; stealth accounts are EVM only.
-        if !self.tron_selected()
+        if self.show_stealth_accounts()
             && let Some(view) = self.stealth_accounts_body()
         {
             return view.into_any_element();
@@ -43,7 +64,9 @@ impl WalletRoot {
                                     .debug_selector(|| "public-walletconnect".into())
                                     .child(self.render_walletconnect_toolbar_button(root)),
                             )
-                            .child(self.render_public_add_account_dropdown(root)),
+                            .when(self.has_spending_wallet(), |row| {
+                                row.child(self.render_public_add_account_dropdown(root))
+                            }),
                     )
                     .child(self.render_public_accounts_summary(root, cx))
                     .children(self.public_form.error.as_ref().map(|message| {

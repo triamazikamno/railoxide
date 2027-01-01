@@ -42,6 +42,7 @@ use super::spend_authorization::SpendAuthorizationIntent;
 use super::tokens::parse_address;
 use super::{WalletRoot, format_send_amount_input, public_balance_amount_label};
 
+mod admission;
 mod draft_book;
 mod draft_commands;
 mod private;

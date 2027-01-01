@@ -309,22 +309,7 @@ fn inactive_stealth_account_explains_send_and_shield_refusals_on_the_form(
             root.public_form.send_error
         );
 
-        root.effective_token_registry =
-            build_effective_token_registry(&WalletSettings::default()).unwrap();
-        let token = root
-            .effective_chain_configs
-            .get(1)
-            .unwrap()
-            .wrapped_native_token
-            .unwrap();
-        let asset = PublicAssetId::Erc20(token);
-        let form = &mut root.public_form;
-        form.action_mode = PublicActionMode::Shield;
-        form.selected_asset = Some(asset);
-        form.shield_amount_input
-            .update(cx, |input, cx| input.set_value("0.1", window, cx));
-        form.shield_gas_fee.quote = Some(PublicActionGasFeeQuote::from_rpc_gas_price(100));
-        form.shield_gas_fee_route = Some((asset, PublicShieldTransactionProfile::Railoxide));
+        fill_token_shield(root, window, cx);
         root.submit_public_shield_from_form(window, cx);
         assert!(!window.has_active_dialog(cx) && !root.public_form.shielding);
         assert!(
@@ -334,6 +319,62 @@ fn inactive_stealth_account_explains_send_and_shield_refusals_on_the_form(
                 .is_some_and(|error| error.contains("inactive")),
             "{:?}",
             root.public_form.shield_error
+        );
+    });
+}
+
+fn fill_token_shield(
+    root: &mut WalletRoot,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<'_, WalletRoot>,
+) {
+    root.effective_token_registry =
+        build_effective_token_registry(&WalletSettings::default()).unwrap();
+    let token = root
+        .effective_chain_configs
+        .get(1)
+        .unwrap()
+        .wrapped_native_token
+        .unwrap();
+    let asset = PublicAssetId::Erc20(token);
+    let form = &mut root.public_form;
+    form.action_mode = PublicActionMode::Shield;
+    form.selected_asset = Some(asset);
+    form.shield_amount_input
+        .update(cx, |input, cx| input.set_value("0.1", window, cx));
+    form.shield_gas_fee.quote = Some(PublicActionGasFeeQuote::from_rpc_gas_price(100));
+    form.shield_gas_fee_route = Some((asset, PublicShieldTransactionProfile::Railoxide));
+}
+
+#[gpui::test]
+fn extension_shield_stays_on_ethereum_while_the_desktop_shows_tron(cx: &mut gpui::TestAppContext) {
+    use crate::root::spend_authorization::tests::with_payer_session;
+    use wallet_ops::gateway::GatewayDraftExecution;
+
+    with_payer_session(cx, |root, window, cx| {
+        root.public_form.selected_account_uuid = Some("account-0".into());
+        fill_token_shield(root, window, cx);
+        let mut draft = root.public_shield_draft(cx).unwrap();
+        root.selected_network = crate::root::SelectedNetwork::Tron;
+        assert!(root.public_shield_draft(cx).is_none());
+
+        let execution = GatewayDraftExecution::default();
+        root.register_test_gateway_execution(&execution);
+        draft.gateway_execution = Some(execution.clone());
+        assert!(root.gateway_review_current(&execution));
+        assert!(execution.approve_review());
+        root.submit_public_shield_authorized(
+            draft,
+            wallet_ops::DesktopPrivateSpendAuthorization::VaultPassword(
+                zeroize::Zeroizing::default(),
+            ),
+            window,
+            cx,
+        );
+        assert!(root.tron_selected());
+        assert_eq!(
+            execution.generation(),
+            Some(root.public_form.action_generation)
         );
     });
 }

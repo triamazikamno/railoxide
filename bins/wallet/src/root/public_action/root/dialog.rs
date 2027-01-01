@@ -1,6 +1,35 @@
 use super::*;
 
 impl WalletRoot {
+    pub(in crate::root) fn shield_wallet_session(
+        &self,
+    ) -> Result<&Arc<DesktopViewSession>, &'static str> {
+        let wallet = self
+            .selected_view_session()
+            .ok_or("Unlock the selected wallet to Shield.")?;
+        if !wallet.source().supports_spending() {
+            return Err(railgun_ui::VIEW_ONLY_SHIELD_UNAVAILABLE);
+        }
+        Ok(wallet)
+    }
+
+    pub(in crate::root) fn public_shield_session(
+        &self,
+    ) -> Result<&Arc<DesktopViewSession>, &'static str> {
+        self.shield_session_on_chain(self.selected_evm_chain())
+    }
+
+    pub(in crate::root) fn shield_session_on_chain(
+        &self,
+        chain_id: Option<u64>,
+    ) -> Result<&Arc<DesktopViewSession>, &'static str> {
+        let wallet = self.shield_wallet_session()?;
+        if chain_id.is_none_or(|id| self.effective_chain_configs.railgun(id).is_err()) {
+            return Err("Shield is unavailable: this chain has no Railgun deployment.");
+        }
+        Ok(wallet)
+    }
+
     /// After a Public action succeeds, only the account that submitted it changed.
     pub(in crate::root) fn refresh_public_action_submitter(
         &self,
@@ -28,7 +57,7 @@ impl WalletRoot {
                 cx,
             );
         }
-        self.public_form.action_mode = if self.selected_chain_has_railgun() {
+        self.public_form.action_mode = if self.public_shield_session().is_ok() {
             PublicActionMode::Shield
         } else {
             PublicActionMode::Send
@@ -256,17 +285,22 @@ impl WalletRoot {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.clear_trezor_app_passphrase_input(window, cx);
         self.clear_trezor_pin_matrix_prompt(cx);
-        self.public_form.send_error = None;
         self.public_form.public_send_kind = PublicSendKind::Transfer;
         self.public_form.advanced_send_estimate = None;
         self.public_form.advanced_send_estimate_invalidated = false;
         self.invalidate_advanced_public_send_estimate();
-        self.public_form.shield_error = None;
         self.public_form.native_shield_preparation.invalidate();
         self.public_form.max_key = None;
         // The dialog's operation ends; a submitted draft keeps its own clone.
         self.public_form.operation = None;
-        if !self.public_form.sending && !self.public_form.shielding {
+        self.clear_public_action_form_feedback();
+    }
+
+    fn clear_public_action_form_feedback(&mut self) {
+        self.public_form.send_error = None;
+        self.public_form.shield_error = None;
+        // A dismissed transaction can still own the shared progress and submission task.
+        if !self.public_action_in_flight() {
             self.clear_public_action_progress_state();
         }
     }
@@ -293,16 +327,14 @@ impl WalletRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if mode == PublicActionMode::Shield && !self.selected_chain_has_railgun() {
+        if mode == PublicActionMode::Shield && self.public_shield_session().is_err() {
             return;
         }
         if self.public_form.action_mode == mode {
             return;
         }
         self.public_form.action_mode = mode;
-        self.public_form.send_error = None;
-        self.public_form.shield_error = None;
-        self.clear_public_action_progress_state();
+        self.clear_public_action_form_feedback();
         self.refresh_public_action_gas_fee_quote(mode, cx);
         cx.defer_in(window, |root, window, cx| {
             root.focus_public_action_dialog_input(window, cx);

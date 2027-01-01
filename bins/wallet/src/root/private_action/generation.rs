@@ -3,6 +3,39 @@ use ui::controls::AppNoticeTone;
 use wallet_ops::gateway::GatewayDraftExecution;
 use zeroize::Zeroizing;
 
+impl WalletRoot {
+    fn admit_private_generation(
+        &self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        self.has_spending_wallet()
+            && !self.confirm_private_input_pin_admission(kind, key, window, cx)
+    }
+
+    fn private_draft_view(
+        &mut self,
+        kind: DeliveryFormKind,
+        key: UnshieldAssetKey,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Arc<DesktopViewSession>> {
+        let reason = match self.selected_view_session() {
+            Some(view) => match view.require_spending_wallet() {
+                Ok(()) => return Some(view.clone()),
+                Err(error) => error.to_string(),
+            },
+            None => "Unlock the selected wallet before spending".to_owned(),
+        };
+        match kind {
+            DeliveryFormKind::Send => self.set_send_form_error(key, reason, cx),
+            DeliveryFormKind::Unshield => self.set_unshield_form_error(key, reason, cx),
+        }
+        None
+    }
+}
+
 /// A pinned form reached a path off its pinned notes without the user accepting the risk.
 const PINNED_FORM_LEFT_BROADCASTER: &str = "An earlier proof for this payment may still go through. Submit again to choose whether to continue.";
 
