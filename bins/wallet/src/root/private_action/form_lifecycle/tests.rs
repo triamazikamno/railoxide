@@ -538,6 +538,109 @@ fn assert_costlier_retry_is_reviewed(
     dismiss_review(cx);
     continue_failed_attempt(kind, key, 5, root, cx);
     assert!(!submission_opened_review(kind, key, root, cx));
+    assert_unconfirmed_payment_is_reviewed(kind, key, root, cx);
+}
+
+/// An earlier payment to the form's recipient that isn't confirmed needs a review despite a
+/// remembered approval, unless the form's pin makes the next attempt conflict with it.
+fn assert_unconfirmed_payment_is_reviewed(
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    root: &Entity<WalletRoot>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let note = |position| wallet_ops::SelectedInputIdentity { tree: 0, position };
+    let submit = |cx: &mut gpui::VisualTestContext, pinned: &[u64]| {
+        root.update_in(cx, |root, window, cx| {
+            with_form!(root, kind, key, |form| {
+                form.error = None;
+                // The last attempt's fee, which needs no review of its own.
+                form.cost_estimate = Some(quote(key.token, 4));
+                form.input_pin = Some(wallet_ops::PublicBroadcasterInputPin {
+                    inputs: pinned.iter().copied().map(note).collect(),
+                    overridden: false,
+                });
+            });
+            match kind {
+                DeliveryFormKind::Send => root.generate_send_calldata_from_form(key, window, cx),
+                DeliveryFormKind::Unshield => {
+                    root.generate_unshield_calldata_from_form(key, window, cx);
+                }
+            }
+        });
+        submission_opened_review(kind, key, root, cx)
+    };
+    root.update(cx, |root, cx| {
+        let recipient = with_form!(root, kind, key, |form| {
+            form.recipient_input.read(cx).value().to_string()
+        });
+        journal_unconfirmed_payment(root, kind, key, &recipient, &[1, 2]);
+    });
+
+    assert!(!submit(cx, &[1]), "the next attempt spends note 1 too");
+    assert!(
+        submit(cx, &[1, 3]),
+        "the next attempt may spend only note 3"
+    );
+    cx.update(|window, cx| {
+        let review = window.debug_a11y_tree_json().unwrap();
+        assert!(review.contains("the recipient could be paid twice"));
+        window.close_dialog(cx);
+    });
+}
+
+/// Journals a submitted payment of 5 to `recipient` that spends the notes at `positions`.
+fn journal_unconfirmed_payment(
+    root: &WalletRoot,
+    kind: DeliveryFormKind,
+    key: UnshieldAssetKey,
+    recipient: &str,
+    positions: &[u64],
+) {
+    use wallet_ops::vault::{
+        ActivityAsset, ActivityCounterparty, ActivityDirection, ActivityEntry, ActivityInput,
+        ActivityJournal, ActivityKind, ActivityLeg, ActivityMatch, ActivityNetwork, ActivityOwner,
+    };
+    let view = root.selected_view_session().unwrap();
+    let (kind, counterparty) = match kind {
+        DeliveryFormKind::Send => (
+            ActivityKind::PrivateSend,
+            ActivityCounterparty::Private(recipient.to_owned()),
+        ),
+        DeliveryFormKind::Unshield => (
+            ActivityKind::Unshield,
+            ActivityCounterparty::Evm(recipient.parse().unwrap()),
+        ),
+    };
+    let entry = ActivityEntry {
+        owner: ActivityOwner::Wallet(view.wallet_id().to_owned()),
+        legs: vec![ActivityLeg {
+            asset: ActivityAsset::Token(key.token),
+            amount: U256::from(5),
+            direction: ActivityDirection::Out,
+        }],
+        counterparty: Some(counterparty),
+        match_key: ActivityMatch::Inputs(
+            positions
+                .iter()
+                .map(|&position| ActivityInput { tree: 0, position })
+                .collect(),
+        ),
+        ..crate::root::tests::activity::entry(ActivityNetwork::Evm(key.chain_id), kind, 1)
+    };
+    ActivityJournal::new(root.vault_store.as_ref().unwrap().db(), Arc::clone(view))
+        .unwrap()
+        .append(&entry)
+        .unwrap();
+}
+
+fn quote(token: Address, fee: u64) -> PublicBroadcasterCostEstimate {
+    PublicBroadcasterCostEstimate {
+        fee_amount: U256::from(fee),
+        max_receiver_amount: U256::from(1_000),
+        max_entered_amount: U256::from(1_000),
+        ..crate::root::tests::test_broadcaster_estimate(token)
+    }
 }
 
 /// Confirms "Continue anyway" on an attempt submitted with a fee of 4, over a form quote of
@@ -549,12 +652,6 @@ fn continue_failed_attempt(
     root: &Entity<WalletRoot>,
     cx: &mut gpui::VisualTestContext,
 ) {
-    let quote = |fee: u64| PublicBroadcasterCostEstimate {
-        fee_amount: U256::from(fee),
-        max_receiver_amount: U256::from(1_000),
-        max_entered_amount: U256::from(1_000),
-        ..crate::root::tests::test_broadcaster_estimate(key.token)
-    };
     root.update_in(cx, |root, window, cx| {
         let _ = crate::root::spend_authorization::tests::remember_spend(
             root,
@@ -564,7 +661,7 @@ fn continue_failed_attempt(
             form.custom_fee_amount = None;
             form.estimating_cost = false;
             form.error = None;
-            form.cost_estimate = Some(quote(fee));
+            form.cost_estimate = Some(quote(key.token, fee));
             form.generation_id
         });
         root.start_private_broadcaster_progress(
@@ -574,7 +671,7 @@ fn continue_failed_attempt(
             "TEST".into(),
             None,
             String::new(),
-            Some(quote(4)),
+            Some(quote(key.token, 4)),
             Duration::from_mins(2),
             cx,
         );

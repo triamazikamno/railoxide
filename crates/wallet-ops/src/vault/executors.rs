@@ -22,7 +22,7 @@ pub use swap_admission::*;
 pub use swap_use::*;
 
 use super::{
-    DesktopVaultStore, DesktopViewSession, EncryptedRecord, RecordKind, VaultError,
+    ActivityInput, DesktopVaultStore, DesktopViewSession, EncryptedRecord, RecordKind, VaultError,
     wallet_view_record_key,
 };
 use crate::DesktopWalletVaultDbExt as _;
@@ -576,6 +576,23 @@ impl ExecutorRecord {
     pub fn issued(&self) -> &[IssuedExecutorPayload] {
         &self.issued
     }
+
+    /// Whether an Activity entry created at `created_at` that spends `inputs` may be for one of
+    /// this operation's payloads. A shared note isn't enough, since an older payment may have
+    /// spent it too, so an entry from before the reservation is never this operation's.
+    #[must_use]
+    pub fn may_have_journaled(&self, created_at: u64, inputs: &[ActivityInput]) -> bool {
+        self.created_at
+            .is_some_and(|reserved| created_at >= reserved)
+            && self
+                .issued
+                .iter()
+                .flat_map(|payload| payload.context().inputs())
+                .any(|&ExecutorInputIdentity { tree, position, .. }| {
+                    inputs.contains(&ActivityInput { tree, position })
+                })
+    }
+
     #[must_use]
     pub const fn nonce_observation(&self) -> Option<ExecutorNonceObservation> {
         self.nonce_observation

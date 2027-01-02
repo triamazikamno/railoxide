@@ -215,11 +215,7 @@ fn private_status(
 ) -> ActivityStatus {
     let spent: Option<Vec<&UtxoOutput>> = inputs
         .iter()
-        .map(|input| {
-            utxos.iter().find(|note| {
-                note.tree == input.tree && note.position == input.position && note.is_spent
-            })
-        })
+        .map(|&input| spent_note(utxos, input))
         .collect();
     let recorded = final_step_status(entry, true);
     if let Some(spent) = spent.filter(|spent| !spent.is_empty()) {
@@ -253,6 +249,62 @@ fn private_status(
         failed @ ActivityStatus::Failed { .. } => failed,
         _ if entry.relay_timed_out => ActivityStatus::Unconfirmed,
         _ => ActivityStatus::Submitted,
+    }
+}
+
+/// The note `input` names, if `utxos` has it as spent.
+fn spent_note(utxos: &[UtxoOutput], input: ActivityInput) -> Option<&UtxoOutput> {
+    utxos
+        .iter()
+        .find(|note| note.tree == input.tree && note.position == input.position && note.is_spent)
+}
+
+/// The private payments of `token` to `recipient` in `entries` that may still execute: no
+/// outcome is recorded, none of their notes is spent in `utxos`, and `excludes`, which gets the
+/// entry and its notes, doesn't rule them out. One spent note is enough, because the payment
+/// either went through or can't any more.
+// shortcut: a batch that partly executed isn't returned, track its transactions' notes
+// separately if that should warn. A timed-out stealth-account attempt whose sibling won the
+// nonce keeps warning until one of its notes is spent, because entries don't name their
+// operation, store the operation in the entry if that should stop.
+#[must_use]
+pub fn unconfirmed_private_payments<'a>(
+    entries: &'a [ActivityEntry],
+    utxos: &[UtxoOutput],
+    token: Address,
+    recipient: &ActivityCounterparty,
+    excludes: impl Fn(&ActivityEntry, &[ActivityInput]) -> bool,
+) -> Vec<&'a ActivityEntry> {
+    entries
+        .iter()
+        .filter(|entry| {
+            let ActivityMatch::Inputs(inputs) = &entry.match_key else {
+                return false;
+            };
+            entry
+                .legs
+                .iter()
+                .any(|leg| leg.asset == ActivityAsset::Token(token))
+                && entry
+                    .counterparty
+                    .as_ref()
+                    .is_some_and(|counterparty| same_recipient(counterparty, recipient))
+                && final_step_status(entry, true) == ActivityStatus::Submitted
+                && !inputs
+                    .iter()
+                    .any(|&input| spent_note(utxos, input).is_some())
+                && !excludes(entry, inputs)
+        })
+        .collect()
+}
+
+/// A private address entered with and without a chain names the same recipient.
+fn same_recipient(a: &ActivityCounterparty, b: &ActivityCounterparty) -> bool {
+    match (a, b) {
+        (ActivityCounterparty::Private(a), ActivityCounterparty::Private(b)) => {
+            a == b || master_public_key(a).is_some_and(|key| master_public_key(b) == Some(key))
+        }
+        _ => a == b,
     }
 }
 

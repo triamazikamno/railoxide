@@ -43,7 +43,11 @@ fn close(root: Entity<WalletRoot>, cx: &mut VisualTestContext, path: &std::path:
     std::fs::remove_dir_all(path).unwrap();
 }
 
-fn entry(network: ActivityNetwork, kind: ActivityKind, created_at: u64) -> ActivityEntry {
+pub(in crate::root) fn entry(
+    network: ActivityNetwork,
+    kind: ActivityKind,
+    created_at: u64,
+) -> ActivityEntry {
     ActivityEntry {
         id: ActivityEntryId::random().unwrap(),
         owner: ActivityOwner::Wallet("preview".to_owned()),

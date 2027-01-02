@@ -296,6 +296,7 @@ impl WalletRoot {
                 return;
             }
         };
+        let summary = self.with_unconfirmed_unshield_warning(summary, key, draft, Some(operation));
         let approval = Arc::new(ExecutorUnshieldApproval {
             operation,
             binding: ExecutorUnshieldBinding::from_draft(draft),

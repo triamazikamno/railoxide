@@ -15,7 +15,7 @@ use crate::vault::{
 use crate::{
     ActivityConfirmation, ActivityStatus, ActivityUtxoClassification, ReceivedKind, StatusInputs,
     SwapRowRecipient, UtxoOutput, UtxoPpoiState, entry_status, is_in_flight, received_rows,
-    resolve_counterparty,
+    resolve_counterparty, unconfirmed_private_payments,
 };
 
 pub(crate) fn activity_entry(
@@ -59,6 +59,68 @@ const fn included(block: u64, success: bool) -> ActivityAttemptOutcome {
         timestamp: block * 10,
         success,
     }
+}
+
+/// An earlier payment warns only while it could still execute alongside the next one.
+#[test]
+fn unconfirmed_private_payments_are_those_that_may_still_execute() {
+    let token = Address::repeat_byte(0x11);
+    let recipient = ActivityCounterparty::Evm(Address::repeat_byte(0x33));
+    let payment = |position: u64, outcome| ActivityEntry {
+        legs: vec![ActivityLeg {
+            asset: ActivityAsset::Token(token),
+            amount: U256::from(5),
+            direction: ActivityDirection::Out,
+        }],
+        counterparty: Some(recipient.clone()),
+        ..activity_entry(
+            ActivityKind::Unshield,
+            ActivityMatch::Inputs(vec![
+                ActivityInput { tree: 0, position },
+                ActivityInput {
+                    tree: 0,
+                    position: position + 1,
+                },
+            ]),
+            vec![activity_attempt(0xaa, ActivityStep::Main, outcome)],
+        )
+    };
+    // A broadcaster's answer names a hash that proves nothing, and a timeout names none.
+    let submitted = payment(0, None);
+    let timed_out = ActivityEntry {
+        attempts: Vec::new(),
+        relay_timed_out: true,
+        ..payment(10, None)
+    };
+    let superseded = payment(20, None);
+    let other_recipient = ActivityEntry {
+        counterparty: Some(ActivityCounterparty::Evm(Address::repeat_byte(0x44))),
+        ..payment(30, None)
+    };
+    let mut other_token = payment(40, None);
+    other_token.legs[0].asset = ActivityAsset::Token(Address::repeat_byte(0x22));
+    let entries = [
+        submitted.clone(),
+        timed_out.clone(),
+        superseded,
+        other_recipient,
+        other_token,
+        payment(50, Some(included(1, true))),
+        payment(60, Some(ActivityAttemptOutcome::Dropped)),
+        payment(70, None),
+    ];
+    // A retry spent one of the superseded payment's two notes.
+    let mut note = received_note(21, 0x01, 1, ActivityUtxoClassification::PrivateOutput);
+    spend(&mut note, 0x02, 2);
+    // A local lock expires, so it proves nothing.
+    let mut locked = received_note(0, 0x01, 1, ActivityUtxoClassification::PrivateOutput);
+    locked.local_pending_spent = true;
+
+    let unconfirmed =
+        unconfirmed_private_payments(&entries, &[note, locked], token, &recipient, |_, inputs| {
+            inputs.iter().any(|input| input.position == 70)
+        });
+    assert_eq!(unconfirmed, [&submitted, &timed_out]);
 }
 
 /// A note of 5 of token `0x11…` created in transaction `source` at block and time `timestamp`.

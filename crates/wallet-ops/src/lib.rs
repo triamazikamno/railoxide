@@ -136,7 +136,7 @@ pub mod vault;
 pub use activity::{
     ActivityConfirmation, ActivityStatus, ReceivedKind, ReceivedRow, StatusInputs, SwapRow,
     SwapRowRecipient, entry_status, has_unread_received, is_in_flight, owned_hashes, received_rows,
-    resolve_counterparty, swap_rows,
+    resolve_counterparty, swap_rows, unconfirmed_private_payments,
 };
 #[cfg(debug_assertions)]
 pub use amount_privacy::wallet_note_for_ui_fixture;

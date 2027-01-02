@@ -130,6 +130,7 @@ mod render_forms;
 mod render_helpers;
 mod self_broadcast;
 mod types;
+mod unconfirmed_payments;
 mod unshield_payout;
 
 pub(super) use delivery::*;

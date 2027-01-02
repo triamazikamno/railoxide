@@ -883,7 +883,7 @@ fn asset_amount(asset: ActivityAsset, amount: U256, input: &ActivityRowsInput<'_
     }
 }
 
-fn relative_age(time: u64) -> String {
+pub(in crate::root) fn relative_age(time: u64) -> String {
     ui::format::format_relative_age(Duration::from_secs(now_unix().saturating_sub(time)))
 }
 

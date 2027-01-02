@@ -93,6 +93,8 @@ Public broadcasters help submit private transactions without using your own publ
 
 A private send or unshield that takes several transactions goes to the broadcaster as one batch. A broadcaster can submit only part of it, for example just the transaction that pays its fee, and still report the batch as submitted. Unshields that pay out the native token or add a gas top-up are bound into one execution and can't be split. The send review warns when a batch can be split, unless a remembered spend approval skips the review. Before sending again after such a send, check what arrived, since part of the batch may already have gone through.
 
+A broadcaster can also report a send as submitted without sending it, and send it later. When you pay the same recipient in the same token while an earlier send or unshield isn't confirmed, the review warns that the recipient could be paid twice. A remembered spend approval doesn't skip that review. There is no warning after a broadcaster refuses a send, or after you clear the earlier one from Activity.
+
 RailOxide also monitors public broadcaster availability through Waku. In proxy mode, embedded Waku libp2p transports are disabled to prevent proxy bypass.
 
 ## Block Builder Sponsorship

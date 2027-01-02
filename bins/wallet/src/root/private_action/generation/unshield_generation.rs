@@ -104,6 +104,7 @@ impl WalletRoot {
             summary
         }
         .with_privacy_hints(self.unshield_privacy_presentation(key));
+        let summary = self.with_unconfirmed_unshield_warning(summary, key, &draft, None);
         self.request_spend_authorization(intent, summary, window, cx);
     }
 

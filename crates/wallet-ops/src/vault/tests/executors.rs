@@ -547,6 +547,14 @@ async fn executor_payload_handoff_is_durable_and_does_not_duplicate_on_retry() {
         b"original"
     );
     assert!(records[0].reserved_inputs()[0].matches(&input));
+    // An older payment may have spent the same note, so sharing it isn't enough.
+    let reserved = records[0].created_at().unwrap();
+    let spent = [ActivityInput {
+        tree: 2,
+        position: 3,
+    }];
+    assert!(records[0].may_have_journaled(reserved, &spent));
+    assert!(!records[0].may_have_journaled(reserved - 1, &spent));
 
     // Nonce advancement resolves every payload at the consumed nonce and names none of
     // them. It does not release their inputs.

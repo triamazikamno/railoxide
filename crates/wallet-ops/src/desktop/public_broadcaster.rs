@@ -160,7 +160,8 @@ pub struct PublicBroadcasterInputPin {
 
 impl PublicBroadcasterInputPin {
     /// The notes an attempt must share at least one of, unless the pin is overridden.
-    pub(crate) fn active(pin: Option<&Self>) -> Option<&[SelectedInputIdentity]> {
+    #[must_use]
+    pub fn active(pin: Option<&Self>) -> Option<&[SelectedInputIdentity]> {
         pin.filter(|pin| !pin.overridden)
             .map(|pin| pin.inputs.as_slice())
     }

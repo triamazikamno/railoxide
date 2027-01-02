@@ -75,6 +75,7 @@ impl WalletRoot {
             summary
         }
         .with_privacy_hints(self.send_privacy_presentation(key));
+        let summary = self.with_unconfirmed_send_warning(summary, key, &draft);
         self.request_spend_authorization(intent, summary, window, cx);
     }
 
