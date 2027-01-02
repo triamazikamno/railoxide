@@ -67,16 +67,16 @@ arti-client = "0.48"
 tor-rtcompat = "0.48"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
-broadcaster-core = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-local-db = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-merkletree = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-poi = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-public-broadcaster-protocol = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-railgun-wallet = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-sync-service = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-trustless-artifacts = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-waku = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
-waku-relay = { git = "https://github.com/triamazikamno/railgun-rust", rev = "70a72d2e2fc772a4b405afbce557312837bb2fb4" }
+broadcaster-core = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+local-db = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+merkletree = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+poi = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+public-broadcaster-protocol = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+railgun-wallet = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+sync-service = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+trustless-artifacts = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+waku = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
+waku-relay = { git = "https://github.com/triamazikamno/railgun-rust", rev = "0777edd98ccd7d05e1fe2f43a9a36d9093b7dff8" }
 
 [profile.release]
 opt-level = 3
